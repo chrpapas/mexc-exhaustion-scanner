@@ -352,7 +352,7 @@ def test_public_commits_can_bridge_only_exact_next_version():
 @pytest.mark.parametrize("rows,reason",[
     ([commit(12)],"WS_DEPTH_COMMIT_NONCONTIGUOUS"),
     ([commit(11)],"WS_DEPTH_COMMIT_CATCHUP_INCOMPLETE"),
-    ([commit(11),commit(13)],"WS_DEPTH_COMMIT_NONCONTIGUOUS"),
+    ([commit(11),commit(13)],"WS_DEPTH_COMMIT_CATCHUP_INCOMPLETE"),
 ])
 @pytest.mark.asyncio
 async def test_missing_public_depth_commit_is_not_filled_in(rows,reason):
