@@ -80,6 +80,77 @@ class V40FencedPendingProof:
     database_writes:int=0
 
 
+
+def classify_verified_pending_rows(
+    rows:Any,*,signal_id:int|None=None,
+    external_oid:str|None=None,require_claim:bool=False,
+)->V40FencedPendingProof:
+    """Pure, explicit exact-owner proof; can run in ONE existing DB snapshot."""
+    halt=lambda code:V40FencedPendingProof(code)
+    if type(rows) not in (list,tuple) or len(rows)!=1:
+        return halt("V40_FENCED_PENDING_NOT_UNIQUE")
+    r=rows[0]
+    if (
+        type(r["signal_id"]) is not int
+        or r["signal_id"]<=0
+        or type(r["symbol"]) is not str
+        or not r["symbol"].endswith("_USDT")
+        or type(r["external_oid"]) is not str
+        or not 8<=len(r["external_oid"])<=128
+        or (signal_id is not None and
+            r["signal_id"]!=signal_id)
+        or (external_oid is not None and
+            r["external_oid"]!=external_oid)
+        or r["slot_state"]!="SUBMITTING"
+        or r["intent_state"]!="SUBMITTING"
+        or r["intent_exchange_order_id"] not in (None,"")
+        or r["lease_current"] is not True
+        or type(r["lease_holder_id"]) is not str
+        or not r["lease_holder_id"]
+        or type(r["lease_fencing_token"]) is not int
+        or r["lease_fencing_token"]<=0
+    ):
+        return halt("V40_FENCED_PENDING_OWNER_OR_STATE_INVALID")
+    try:
+        slot_age=float(r["slot_age_s"])
+        intent_age=float(r["intent_age_s"])
+    except (TypeError,ValueError):
+        return halt("V40_FENCED_PENDING_CLOCK_INVALID")
+    if not (
+        -1<=slot_age<=8 and -1<=intent_age<=8
+    ):
+        return halt("V40_FENCED_PENDING_EXPIRED")
+    claimed=(r["claim_state"]=="POST_POSSIBLE_UNRESOLVED"
+        and r["claim_external_oid"]==r["external_oid"])
+    no_claim=r["claim_state"] is None and r["claim_external_oid"] is None
+    if (
+        not (claimed or no_claim)
+        or type(r["slot_count"]) is not int
+        or r["slot_count"]!=1
+        or type(r["intent_count"]) is not int
+        or r["intent_count"]!=1
+        or type(r["claim_count"]) is not int
+        or r["claim_count"]!=(1 if claimed else 0)
+        or any(
+            type(r[name]) is not int or r[name]!=0
+            for name in (
+                "checkpoint_count","unresolved_stops",
+                "legacy_parents","legacy_children",
+            )
+        )
+    ):
+        return halt("V40_FENCED_PENDING_COMPETING_MUTATION")
+    if require_claim and not claimed:
+        return halt("V40_FENCED_PENDING_MISSING_DISPATCH_CLAIM")
+    return V40FencedPendingProof(
+        "V40_FENCED_PENDING_SINGLE_FRESH_CLAIM_OBSERVED"
+        if claimed else "V40_FENCED_PENDING_SINGLE_FRESH_STAGED",
+        signal_id=r["signal_id"],symbol=r["symbol"],
+        exact_pre_post_staged=True,exact_post_claimed=claimed,
+        age_seconds=max(slot_age,intent_age),
+    )
+
+
 async def read_fenced_pending_proof(
     pool:Any,*,signal_id:int|None=None,
     external_oid:str|None=None,require_claim:bool=False,
@@ -128,67 +199,9 @@ async def read_fenced_pending_proof(
                     if grants is not False:
                         return halt("V40_FENCED_PENDING_GUARDIAN_ROLE_UNSAFE")
                 rows=await conn.fetch(_PENDING_SQL)
-                if type(rows) not in (list,tuple) or len(rows)!=1:
-                    return halt("V40_FENCED_PENDING_NOT_UNIQUE")
-                r=rows[0]
-                if (
-                    type(r["signal_id"]) is not int
-                    or r["signal_id"]<=0
-                    or type(r["symbol"]) is not str
-                    or not r["symbol"].endswith("_USDT")
-                    or type(r["external_oid"]) is not str
-                    or not 8<=len(r["external_oid"])<=128
-                    or (signal_id is not None and
-                        r["signal_id"]!=signal_id)
-                    or (external_oid is not None and
-                        r["external_oid"]!=external_oid)
-                    or r["slot_state"]!="SUBMITTING"
-                    or r["intent_state"]!="SUBMITTING"
-                    or r["intent_exchange_order_id"] not in (None,"")
-                    or r["lease_current"] is not True
-                    or type(r["lease_holder_id"]) is not str
-                    or not r["lease_holder_id"]
-                    or type(r["lease_fencing_token"]) is not int
-                    or r["lease_fencing_token"]<=0
-                ):
-                    return halt("V40_FENCED_PENDING_OWNER_OR_STATE_INVALID")
-                try:
-                    slot_age=float(r["slot_age_s"])
-                    intent_age=float(r["intent_age_s"])
-                except (TypeError,ValueError):
-                    return halt("V40_FENCED_PENDING_CLOCK_INVALID")
-                if not (
-                    -1<=slot_age<=8 and -1<=intent_age<=8
-                ):
-                    return halt("V40_FENCED_PENDING_EXPIRED")
-                claimed=(r["claim_state"]=="POST_POSSIBLE_UNRESOLVED"
-                    and r["claim_external_oid"]==r["external_oid"])
-                no_claim=r["claim_state"] is None and r["claim_external_oid"] is None
-                if (
-                    not (claimed or no_claim)
-                    or type(r["slot_count"]) is not int
-                    or r["slot_count"]!=1
-                    or type(r["intent_count"]) is not int
-                    or r["intent_count"]!=1
-                    or type(r["claim_count"]) is not int
-                    or r["claim_count"]!=(1 if claimed else 0)
-                    or any(
-                        type(r[name]) is not int or r[name]!=0
-                        for name in (
-                            "checkpoint_count","unresolved_stops",
-                            "legacy_parents","legacy_children",
-                        )
-                    )
-                ):
-                    return halt("V40_FENCED_PENDING_COMPETING_MUTATION")
-                if require_claim and not claimed:
-                    return halt("V40_FENCED_PENDING_MISSING_DISPATCH_CLAIM")
-                return V40FencedPendingProof(
-                    "V40_FENCED_PENDING_SINGLE_FRESH_CLAIM_OBSERVED"
-                    if claimed else "V40_FENCED_PENDING_SINGLE_FRESH_STAGED",
-                    signal_id=r["signal_id"],symbol=r["symbol"],
-                    exact_pre_post_staged=True,exact_post_claimed=claimed,
-                    age_seconds=max(slot_age,intent_age),
+                return classify_verified_pending_rows(
+                    rows,signal_id=signal_id,
+                    external_oid=external_oid,require_claim=require_claim,
                 )
     except Exception:
         return halt("V40_FENCED_PENDING_SQL_UNAVAILABLE")
