@@ -157,7 +157,7 @@ async def test_readonly_ws_diagnostic_subscribes_before_rest_and_confirms_contin
         clock_ms=lambda:2100,
     )
     assert urls==["wss://contract.mexc.com/edge?Trans-Protocol=Protobuf"]
-    assert ws.sent==[{"method":"sub.depth","param":{"symbol":SYM,"compress":False}}]
+    assert ws.sent==[{"method":"sub.depth","param":{"symbol":SYM,"compress":True}}]
     assert len(http.calls)==2
     assert http.calls[0][0]=="/api/v1/contract/depth/"+SYM
     assert result["status"]=="V40_DEPTH_WS_CONTIGUOUS_REST_MATCH_READONLY"
