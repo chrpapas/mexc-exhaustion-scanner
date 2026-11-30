@@ -620,12 +620,16 @@ async def run(
                 # Long-running Render Python workers can buffer stdout,
                 # hiding the guardian's 5-second GET-only heartbeats.
                 sys.stdout.flush()
-            # If a historical critical incident remains latched but the
-            # current signed GET is healthy, keep observing every cycle.
-            # Never silently clear the durable latch or give trade approval.
-            # A fresh unsafe observation still halts this worker immediately.
-            if not healthy:
-                return report
+            # The durable incident/outbox has already committed the
+            # critical alert BEFORE this point. Do not restart this Render
+            # worker for every recurrence of the *same* unsafe account
+            # state: keep running independent GET/SQL observations so the
+            # operator gets fresh evidence and recovery can be monitored.
+            # The sticky critical latch and final POST gate still prohibit
+            # ALL new entries, including after a subsequent healthy read.
+            #
+            # A database/outbox failure above still raises and exits 2.
+            # --once returns the current critical report (CLI exit 2).
             if max_cycles is not None and cycle>=max_cycles:
                 return report
             await pause(float(interval))
