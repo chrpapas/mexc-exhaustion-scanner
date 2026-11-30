@@ -212,7 +212,7 @@ async def diagnose_futures_ws_depth(
         ) as ws:
             await ws.send(json.dumps({
                 "method":"sub.depth",
-                "param":{"symbol":symbol,"compress":False},
+                "param":{"symbol":symbol,"compress":True},
             },separators=(",",":")))
             # After subscribe, capture a real REST snapshot. Any pushes
             # arriving during this GET queue at the WS; versions <= seed
