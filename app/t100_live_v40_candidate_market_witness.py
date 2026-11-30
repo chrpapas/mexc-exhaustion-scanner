@@ -20,6 +20,7 @@ import asyncio
 import json
 import math
 import re
+import time
 from dataclasses import dataclass
 from decimal import Decimal as D, InvalidOperation
 from typing import Any, Callable, Protocol
@@ -219,6 +220,19 @@ class V40ExactDepth:
     live_authorization: bool=False
 
 
+async def _complete_independent_gets(*reads:Any)->tuple[Any,...]:
+    """Run GET-only reads in one bounded batch; drain ALL failures safely.
+
+    Never let an unfinished sibling request leak into a later bookend.
+    A failed or cancelled GET is never interpreted as an empty inventory.
+    """
+    results=await asyncio.gather(*reads,return_exceptions=True)
+    for result in results:
+        if isinstance(result,BaseException):
+            raise result
+    return tuple(results)
+
+
 class MexcV40CandidateMarketWitness:
     """Read-only current-market source; never issues a live mutation permit."""
 
@@ -228,6 +242,7 @@ class MexcV40CandidateMarketWitness:
         clock_ms: Callable[[],int],
         max_book_age_ms: int=1500,
         max_cycle_ms: int=5000,
+        timing_sink: Callable[[dict[str,Any]],None]|None=None,
     ) -> None:
         if (
             type(private) is not ReadOnlyMexcProbe
@@ -236,6 +251,7 @@ class MexcV40CandidateMarketWitness:
             or not 0<max_book_age_ms<=2000
             or type(max_cycle_ms) is not int
             or not 0<max_cycle_ms<=5000
+            or timing_sink is not None and not callable(timing_sink)
         ):
             raise ValueError("V40_MARKET_WITNESS_CONFIG_INVALID")
         self.private=private
@@ -243,6 +259,7 @@ class MexcV40CandidateMarketWitness:
         self.clock_ms=clock_ms
         self.max_book_age_ms=max_book_age_ms
         self.max_cycle_ms=max_cycle_ms
+        self._timing_sink=timing_sink
 
     async def _public_data(
         self, path: str, params: dict[str,str]|None=None,
@@ -260,15 +277,21 @@ class MexcV40CandidateMarketWitness:
             raise V40CandidateMarketHalted("MARKET_PUBLIC_ENVELOPE_INVALID")
         return raw["data"]
 
-    async def _account(self) -> tuple[list[dict[str,Any]],list[dict[str,Any]],dict[str,int],list[dict[str,Any]],int]:
-        positions=await self.private.raw_open_positions()
-        stops=await self.private.raw_open_stops()
-        counts=await self.private.raw_open_order_counts()
-        assets=await self.private.raw_account_assets()
-        # Current MEXC docs say positionMode=1 is hedge; this is a
-        # PRIVATE GET not an assumed default of order/create.
-        mode=await self.private.raw_position_mode()
-        return positions,stops,counts,assets,mode
+    async def _account(
+        self, read:Callable[[str,Any],Any],prefix:str,
+    )->tuple[list[dict[str,Any]],list[dict[str,Any]],dict[str,int],list[dict[str,Any]],int]:
+        # All five signed GETs are independent AND read-only. Complete the
+        # first full batch before taking the contract/risk/depth snapshot.
+        # Complete the second full batch AFTER risk/leverage bookends.
+        # All original 5-field inventory, hedge and USDT economic
+        # before/after comparisons below remain strictly unchanged.
+        return await _complete_independent_gets(
+            read(prefix+".positions",self.private.raw_open_positions()),
+            read(prefix+".stops",self.private.raw_open_stops()),
+            read(prefix+".counts",self.private.raw_open_order_counts()),
+            read(prefix+".assets",self.private.raw_account_assets()),
+            read(prefix+".mode",self.private.raw_position_mode()),
+        )
 
     async def _observe(
         self, signal: V40SourceCandidate,
@@ -282,27 +305,64 @@ class MexcV40CandidateMarketWitness:
         started=self.clock_ms()
         if type(started) is not int or started<=0:
             raise V40CandidateMarketHalted("MARKET_CLOCK_INVALID")
-        try:
-            before=await self._account()
-            public=await self._public_data(
-                _COUNTRY_PATH,{"symbol":signal.symbol},
+        timings:list[dict[str,Any]]=[]
+        network_start=time.perf_counter_ns()
+        async def read(name:str,operation:Any)->Any:
+            t=time.perf_counter_ns()
+            try:
+                return await operation
+            finally:
+                # Static labels only, no URLs, payloads, credentials or IDs.
+                timings.append({
+                    "step":name,
+                    "latency_ms":round((time.perf_counter_ns()-t)/1e6,2),
+                })
+        async def signed_bookends()->tuple[Any,...]:
+            before=await self._account(read,"before")
+            # This is the initial signed config BEFORE the depth sample.
+            public,risks,leverage=await _complete_independent_gets(
+                read("contract.country",self._public_data(
+                    _COUNTRY_PATH,{"symbol":signal.symbol},
+                )),
+                read("config.before.risk",self.private.raw_account_risk_limits(signal.symbol)),
+                read("config.before.leverage",self.private.raw_position_leverage(signal.symbol)),
             )
-            risks=await self.private.raw_account_risk_limits(signal.symbol)
-            leverage=await self.private.raw_position_leverage(signal.symbol)
-            depth=await self._public_data(
+            depth=await read("depth.initial",self._public_data(
                 _DEPTH_PREFIX+signal.symbol,{"limit":"100"},
+            ))
+            # Independently recheck both settings AFTER the sample.
+            risks_after,leverage_after=await _complete_independent_gets(
+                read("config.after.risk",self.private.raw_account_risk_limits(signal.symbol)),
+                read("config.after.leverage",self.private.raw_position_leverage(signal.symbol)),
             )
-            # The risk_limit GET is a liquidation-tier cap, while
-            # position/leverage is the authoritative short-side setting.
-            # Require both signed GETs to remain stable across the book
-            # observation; otherwise the sizing assumptions may be stale.
-            risks_after=await self.private.raw_account_risk_limits(signal.symbol)
-            leverage_after=await self.private.raw_position_leverage(signal.symbol)
-            after=await self._account()
+            after=await self._account(read,"after")
+            return before,public,risks,leverage,depth,risks_after,leverage_after,after
+        try:
+            (before,public,risks,leverage,depth,risks_after,
+             leverage_after,after)=await asyncio.wait_for(
+                signed_bookends(),timeout=self.max_cycle_ms/1000,
+            )
+        except asyncio.TimeoutError:
+            raise V40CandidateMarketHalted("MARKET_TOTAL_CYCLE_STALE") from None
         except V40CandidateMarketHalted:
             raise
         except Exception:
             raise V40CandidateMarketHalted("MARKET_SIGNED_GET_FAILED") from None
+        finally:
+            if self._timing_sink is not None:
+                try:
+                    self._timing_sink({
+                        "status":"V40_MARKET_GET_TIMINGS",
+                        "symbol":signal.symbol,
+                        "network_elapsed_ms":round(
+                            (time.perf_counter_ns()-network_start)/1e6,2,
+                        ),
+                        "requests":timings,
+                        "exchange_posts":0,
+                    })
+                except Exception:
+                    # Telemetry must never influence a live risk decision.
+                    pass
         ended=self.clock_ms()
         if (
             type(ended) is not int or ended<started
