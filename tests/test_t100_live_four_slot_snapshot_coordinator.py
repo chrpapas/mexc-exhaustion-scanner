@@ -135,6 +135,43 @@ class FourSlotSnapshotTests(unittest.IsolatedAsyncioTestCase):
             completeness=self.completeness,
         )
 
+    async def test_exact_single_staged_intent_is_flat_pending_not_closed_trade(self):
+        self.reset(0)
+        self.ledger.first=replace(self.ledger.first,intents=[{
+            "symbol":"TAG_USDT","external_oid":"t100v1e756",
+            "exchange_order_id":None,"volume_contracts":D("1"),
+            "stop_price":D("175"),"state":"SUBMITTING",
+        }])
+        self.ledger.last=copy.deepcopy(self.ledger.first)
+        result=await self.coordinator.inspect()
+        self.assertEqual(
+            result.status,"FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING",
+        )
+        self.assertEqual(result.occupied_slots,0)
+        self.assertTrue(result.inventory["account_wide_completeness_verified"])
+        self.assertTrue(result.critical_inventory_hash)
+        self.assertTrue(result.ledger_hash)
+        self.assertFalse(result.entry_allowed)
+        self.assertFalse(result.live_authorization)
+        self.assertEqual(self.venue.positions_reads,2)
+        self.assertEqual(self.venue.stop_reads,2)
+
+    async def test_dirty_or_nonflat_staged_intent_never_becomes_flat_pending(self):
+        self.reset(0)
+        self.ledger.first=replace(self.ledger.first,intents=[{
+            "symbol":"TAG_USDT","external_oid":"t100v1e756",
+            "exchange_order_id":None,"volume_contracts":D("1"),
+            "stop_price":D("175"),"state":"SUBMITTING",
+        }])
+        self.ledger.last=copy.deepcopy(self.ledger.first)
+        self.completeness.result["open_order_counts"]["sumCount"]=1
+        self.completeness.result["open_order_counts"]["limitOrderCount"]=1
+        result=await self.coordinator.inspect()
+        self.assertNotEqual(
+            result.status,"FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING",
+        )
+        self.assertFalse(result.entry_allowed)
+
     async def test_three_slots_match_order_position_stop_and_checkpoint(self):
         r = await self.coordinator.inspect()
         self.assertEqual(r.status, "NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING")

@@ -183,6 +183,7 @@ _SAFE_OBSERVER_DETAILS=frozenset({
     "V40_GUARDIAN_HEDGE_MODE_SIGNED_GET_FAILED_HALT",
     "V40_GUARDIAN_SNAPSHOT_RUNTIME_EXCEPTION_HALT",
     "V40_GUARDIAN_UNOWNED_OR_UNKNOWN_PENDING_MUTATION_HALT",
+    "V40_GUARDIAN_FENCED_PENDING_PROVENANCE_UNVERIFIED_HALT",
     "V40_GUARDIAN_OWNED_CROSS_AUDIT_FAILED_HALT",
     "V40_GUARDIAN_OWNED_CROSS_OR_NATIVE_SL_UNVERIFIED_HALT",
     "V40_GUARDIAN_MULTI_OWNED_AUDIT_RUNTIME_HALT",
@@ -328,6 +329,24 @@ def config(env:Mapping[str,str])->tuple[str,str,str,int]:
 
 
 def _status_for_outbox(heartbeat:V40CanaryGuardianHeartbeat)->str:
+    # Only the independent proof of a 0-position, fully bookended account
+    # with EXACT one fresh leader-fenced SQL-staged entry avoids a false
+    # critical incident during the short normal dispatch transition.
+    # It does NOT grant another entry or permit clearing a previous latch.
+    if (
+        type(heartbeat) is V40CanaryGuardianHeartbeat
+        and heartbeat.status=="V40_GUARDIAN_FENCED_STAGED_FLAT_NONAUTHORIZING"
+        and heartbeat.monitored_account_flat is True
+        and heartbeat.inventory_two_signed_get_bookends is True
+        and heartbeat.hedge_mode_verified is True
+        and heartbeat.ledger_provenance_verified is True
+        and heartbeat.fenced_staged_guardian_verified is True
+        and heartbeat.incident_alert is False
+        and heartbeat.entry_allowed is False
+        and heartbeat.live_authorization is False
+        and heartbeat.mexc_posts==heartbeat.database_writes==0
+    ):
+        return "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING"
     if (
         type(heartbeat) is V40CanaryGuardianHeartbeat
         and heartbeat.status==
@@ -546,6 +565,7 @@ async def run(
             healthy=code in (
                 "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
                 "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
+                "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
             )
             # Commit incident state BEFORE Discord and before continuing.
             state=await outbox.observe(status=code,alert=not healthy)

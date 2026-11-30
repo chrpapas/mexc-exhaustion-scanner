@@ -44,8 +44,19 @@ class PostgresV40GuardianPostGate:
             raise ValueError("V40_GUARDIAN_POST_GATE_POOL_REQUIRED")
         self.pool=pool
 
-    async def verify(self)->V40GuardianPostGateEvidence:
+    async def verify(
+        self,*,signal_id:int|None=None,external_oid:str|None=None,
+    )->V40GuardianPostGateEvidence:
         halt=lambda code:V40GuardianPostGateEvidence(code)
+        # Without a pinned signal+OID this is the original FLAT standby
+        # gate; no generic caller may obtain a pending entry clearance.
+        claimed=signal_id is not None or external_oid is not None
+        if claimed and (
+            type(signal_id) is not int or signal_id<=0
+            or type(external_oid) is not str
+            or not 8<=len(external_oid)<=128
+        ):
+            return halt("V40_GUARDIAN_CLAIM_PIN_INVALID_NO_POST")
         try:
             async with self.pool.acquire() as conn:
                 async with conn.transaction(
@@ -77,8 +88,14 @@ class PostgresV40GuardianPostGate:
                     )
                     if (
                         state is None
-                        or state["last_status"]!=
-                            "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+                        or state["last_status"] not in (
+                            (
+                                "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
+                                "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
+                            ) if claimed else (
+                                "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
+                            )
+                        )
                         or state["last_alert"] is not False
                         or state["critical_latched"] is not False
                         or type(state["revision"]) is not int
@@ -107,8 +124,32 @@ class PostgresV40GuardianPostGate:
                         or outbox["pending_total"]!=0
                     ):
                         return halt("V40_GUARDIAN_POST_GATE_OUTBOX_HALT")
+                    if claimed:
+                        # Same restricted, read-only REPEATABLE READ
+                        # transaction as guardian and outbox checks.
+                        # SQL must prove EXACTLY one active claim, one
+                        # own staged intent, current leader, and <=8s age.
+                        from app.t100_v40_fenced_pending_guardian import (
+                            _PENDING_SQL,classify_verified_pending_rows,
+                        )
+                        evidence=classify_verified_pending_rows(
+                            await conn.fetch(_PENDING_SQL),
+                            signal_id=signal_id,external_oid=external_oid,
+                            require_claim=True,
+                        )
+                        if not (
+                            evidence.exact_pre_post_staged is True
+                            and evidence.exact_post_claimed is True
+                        ):
+                            return halt(
+                                "V40_GUARDIAN_CLAIM_OR_FENCE_UNVERIFIED_NO_POST"
+                            )
             return V40GuardianPostGateEvidence(
-                status="V40_GUARDIAN_POST_GATE_CURRENT_FLAT_UNLATCHED_NONAUTHORIZING",
+                status=(
+                    "V40_GUARDIAN_POST_GATE_EXACT_CLAIM_UNLATCHED_NONAUTHORIZING"
+                    if claimed else
+                    "V40_GUARDIAN_POST_GATE_CURRENT_FLAT_UNLATCHED_NONAUTHORIZING"
+                ),
                 state_verified=True,
                 outbox_verified=True,
                 guardian_fresh=True,
