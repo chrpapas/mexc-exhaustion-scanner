@@ -50,6 +50,13 @@ class PostgresV40GuardianLedgerReader:
             raise V40GuardianLedgerHalted("V40_GUARDIAN_POOL_MISSING")
         self.pool=pool
 
+    async def audit_verified_tag756_no_dispatch_abort(self):
+        """Independently SELECT-only certify a reviewed NONTRADE abort."""
+        from app.t100_v40_tag756_no_dispatch_abort import read_verified_tag_abort
+        return await read_verified_tag_abort(
+            self.pool,guardian_role=True,
+        )
+
     async def read_snapshot(self)->LedgerSnapshot:
         try:
             async with self.pool.acquire() as conn:
