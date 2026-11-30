@@ -250,10 +250,16 @@ async def run_real_first_canary_cycle(
             signed_get=V40FirstPilotGetOnly(
                 signed_http,api_key=key,api_secret=secret,
             )
+            # Redacted one-record-per-observation telemetry. Each row
+            # contains ONLY static GET-group names and latency numbers,
+            # never credentials, signed URLs, balances or response bodies.
+            def emit_get_timings(row:dict[str,Any])->None:
+                print(json.dumps(row,sort_keys=True),flush=True)
             market=MexcV40CandidateMarketWitness(
                 private=ReadOnlyMexcProbe(signed_get),
                 public=public_http,
                 clock_ms=lambda:int(time.time()*1000),
+                timing_sink=emit_get_timings,
             )
             async def permissions():
                 return await read_v40_key_permissions_signed_get(
@@ -271,6 +277,7 @@ async def run_real_first_canary_cycle(
             witness=V40FirstCanaryRiskWitness(
                 market=market,get_permissions=permissions,
                 get_daily_loss=daily_loss,get_runtime_journal=journal,
+                timing_sink=emit_get_timings,
             )
             gate=PostgresV40GuardianPostGate(runtime_pool)
             parity=load_verified_frozen_v40_entry_parity()
