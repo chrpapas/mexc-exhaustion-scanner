@@ -39,6 +39,7 @@ class FakeConnection:
         }
         self.outbox={"critical_total":0,"pending_total":0}
         self.queries=[]
+        self.pending_rows=None
     def transaction(self,**kwargs):
         assert kwargs=={"isolation":"repeatable_read","readonly":True}
         return Context(self)
@@ -49,6 +50,12 @@ class FakeConnection:
         if "transaction_read_only" in sql:return self.readonly
         if "transaction_isolation" in sql:return self.isolation
         raise AssertionError("unexpected query")
+    async def fetch(self,sql,*args):
+        assert not args
+        assert "t100_live_v40_slot_reservations" in sql
+        assert self.pending_rows is not None
+        self.queries.append(sql)
+        return self.pending_rows
     async def fetchrow(self,sql,*args):
         assert args==(ACTIVE_REVIEWED_SCOPE,)
         self.queries.append(sql)
@@ -131,3 +138,58 @@ def test_query_error_or_secret_never_leaks():
     assert out.status=="V40_GUARDIAN_POST_GATE_DATABASE_UNAVAILABLE_NO_POST"
     assert "PRIVATE_DATABASE_CONNECTION_STRING" not in repr(out)
     assert out.mexc_posts==0
+
+
+
+def _claimed_row():
+    from decimal import Decimal as D
+    return {
+        "signal_id":756,"symbol":"TAG_USDT","external_oid":"t100v1e756",
+        "slot_state":"SUBMITTING","intent_state":"SUBMITTING",
+        "intent_exchange_order_id":None,
+        "claim_state":"POST_POSSIBLE_UNRESOLVED",
+        "claim_external_oid":"t100v1e756",
+        "lease_holder_id":"v40-first-canary-render-once",
+        "lease_fencing_token":7,"lease_current":True,
+        "slot_age_s":D("0.25"),"intent_age_s":D("0.25"),
+        "slot_count":1,"intent_count":1,"claim_count":1,
+        "checkpoint_count":0,"unresolved_stops":0,
+        "legacy_parents":0,"legacy_children":0,
+    }
+
+
+def test_post_gate_accepts_only_exact_current_claim_under_unlatched_guardian():
+    conn=FakeConnection()
+    conn.pending_rows=[_claimed_row()]
+    conn.state["last_status"]="OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING"
+    result=asyncio.run(PostgresV40GuardianPostGate(FakePool(conn)).verify(
+        signal_id=756,external_oid="t100v1e756",
+    ))
+    assert result.status=="V40_GUARDIAN_POST_GATE_EXACT_CLAIM_UNLATCHED_NONAUTHORIZING"
+    assert result.guardian_fresh and result.critical_latch_absent
+    assert result.mexc_posts==result.database_writes==0
+    assert not result.entry_allowed and not result.live_authorization
+
+
+@pytest.mark.parametrize("bad",[
+    "bad_claim","wrong_signal","extra_intent","old_claim","latched","pending_alert",
+])
+def test_post_gate_refuses_claim_drift_or_critical_even_if_wallet_flat(bad):
+    conn=FakeConnection()
+    conn.pending_rows=[_claimed_row()]
+    if bad=="bad_claim":
+        conn.pending_rows[0]["claim_state"]=None
+    if bad=="extra_intent":
+        conn.pending_rows[0]["intent_count"]=2
+    if bad=="old_claim":
+        conn.pending_rows[0]["slot_age_s"]=99
+    if bad=="latched":
+        conn.state["critical_latched"]=True
+    if bad=="pending_alert":
+        conn.outbox["pending_total"]=1
+    result=asyncio.run(PostgresV40GuardianPostGate(FakePool(conn)).verify(
+        signal_id=755 if bad=="wrong_signal" else 756,
+        external_oid="t100v1e756",
+    ))
+    assert result.status!="V40_GUARDIAN_POST_GATE_EXACT_CLAIM_UNLATCHED_NONAUTHORIZING"
+    assert not result.entry_allowed and not result.live_authorization
