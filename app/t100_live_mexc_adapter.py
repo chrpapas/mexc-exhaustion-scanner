@@ -126,11 +126,18 @@ class LiveMexcAdapter:
             # unacknowledged alert fails BEFORE the venue request.
             if type(self.guardian_gate) is not PostgresV40GuardianPostGate:
                 raise RuntimeError("V40_CANARY_GUARDIAN_GATE_MISSING_NO_POST")
-            gate=await self.guardian_gate.verify()
+            # This is already AFTER the irreversible durable dispatch
+            # claim. The normal empty-journal/flat standby gate is
+            # inappropriate now: require the EXACT signal-bound claim,
+            # no competing SQL mutation, fresh guardian and unlatched
+            # outbox in the SAME read-only DB transaction.
+            gate=await self.guardian_gate.verify(
+                signal_id=intent.signal_id,external_oid=intent.external_oid,
+            )
             if (
                 type(gate) is not V40GuardianPostGateEvidence
                 or gate.status!=(
-                    "V40_GUARDIAN_POST_GATE_CURRENT_FLAT_UNLATCHED_NONAUTHORIZING"
+                    "V40_GUARDIAN_POST_GATE_EXACT_CLAIM_UNLATCHED_NONAUTHORIZING"
                 )
                 or gate.state_verified is not True
                 or gate.outbox_verified is not True
