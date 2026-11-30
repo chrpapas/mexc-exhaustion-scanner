@@ -820,7 +820,7 @@ class V40OneShotCoordinator:
             refreshed, terms_new=await self.witness.inspect(selected.signal)
             if terms_new!=selected.terms:
                 return V40OneShotReport(
-                    "V40_CONTRACT_TERMS_CHANGED_AFTER_STAGE_NO_POST",
+                    "V40_CONTRACT_TERMS_CHANGED_BEFORE_STAGE_NO_POST",
                     signal_id=selected.signal.signal_id,
                 )
             # Recalculate frozen V40 admission using *current* equity and
@@ -828,7 +828,7 @@ class V40OneShotCoordinator:
             # to the old notional after adverse portfolio changes.
             if type(refreshed) is not V40CurrentRiskEvidence:
                 return V40OneShotReport(
-                    "V40_REFRESHED_RISK_EVIDENCE_INVALID_NO_POST",
+                    "V40_REFRESHED_RISK_EVIDENCE_INVALID_BEFORE_STAGE_NO_POST",
                     signal_id=selected.signal.signal_id,
                 )
             try:
@@ -852,7 +852,7 @@ class V40OneShotCoordinator:
                    revised.intent.notional_usdt
             ):
                 return V40OneShotReport(
-                    "V40_REFRESHED_V40_CAPACITY_OR_COLLATERAL_REJECTS_POST",
+                    "V40_REFRESHED_CAPACITY_OR_COLLATERAL_NO_STAGE",
                     signal_id=selected.signal.signal_id,
                 )
             # The exact *already staged* contract quantity is quoted on
@@ -873,7 +873,7 @@ class V40OneShotCoordinator:
                 )
             except Exception:
                 return V40OneShotReport(
-                    "V40_EXACT_EXECUTABLE_DEPTH_OR_ACCOUNT_UNVERIFIED_FREEZE",
+                    "V40_EXACT_DEPTH_UNVERIFIED_BEFORE_STAGE_NO_POST",
                     signal_id=selected.signal.signal_id,
                 )
             # Renew and prove fresh sized depth BEFORE any durable attempt;
@@ -959,7 +959,7 @@ class V40OneShotCoordinator:
                     final_valid=False
                 if not final_valid:
                     return V40OneShotReport(
-                        "V40_FINAL_STAGE2_CHANGED_OR_EXPIRED_NO_POST_RECONCILE",
+                        "V40_FINAL_STAGE2_CHANGED_OR_EXPIRED_BEFORE_STAGE",
                         signal_id=selected.signal.signal_id,
                             )
             if is_four_slot_portfolio and not verified_exact_portfolio_post_context(
@@ -970,7 +970,7 @@ class V40OneShotCoordinator:
                 # explicit operator reconciliation; NEVER silently reuse
                 # the adapter with a stale/currently unverified leverage.
                 return V40OneShotReport(
-                    "V40_PORTFOLIO_FROZEN_CONTEXT_OR_MARGIN_MISMATCH_NO_POST",
+                    "V40_PORTFOLIO_CONTEXT_MARGIN_MISMATCH_BEFORE_STAGE",
                     signal_id=selected.signal.signal_id,
                 )
 
