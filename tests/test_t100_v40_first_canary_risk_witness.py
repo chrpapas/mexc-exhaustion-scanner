@@ -201,3 +201,21 @@ def test_market_or_sql_failure_never_exposes_credentials():
     with pytest.raises(V40CanaryRiskHalted) as error:
         asyncio.run(witness.inspect(signal()))
     assert "PRIVATE_MEXC" not in str(error.value)
+
+
+
+def test_only_exact_certified_nontrade_abort_preserves_live_risk_no_mutations():
+    reviewed=replace(
+        journal(),
+        status="V40_FIRST_POSITION_ONLY_REVIEWED_NO_DISPATCH_ABORT_AND_READONLY",
+        v40_no_prior_claims_or_slots=False,
+        sole_reviewed_no_dispatch_abort_verified=True,
+    )
+    r=evaluate(journal=reviewed)
+    assert r.status=="V40_FIRST_FLAT_CANARY_CURRENT_RISK_OBSERVED_NONAUTHORIZING"
+    assert r.current_risk.no_unresolved_mutations is True
+    assert not r.live_authorization and r.mexc_posts==0
+    bad=replace(reviewed,sole_reviewed_no_dispatch_abort_verified=False)
+    r=evaluate(journal=bad)
+    assert r.status=="V40_CANARY_RISK_DURABLE_MUTATIONS_NOT_CLEAR"
+    assert not r.entry_allowed
