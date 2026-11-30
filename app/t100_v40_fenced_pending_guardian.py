@@ -33,6 +33,8 @@ SELECT
     i.exchange_order_id AS intent_exchange_order_id,
     c.state AS claim_state,
     c.external_oid AS claim_external_oid,
+    c.holder_id AS claim_holder_id,
+    c.fencing_token AS claim_fencing_token,
     l.holder_id AS lease_holder_id,
     l.fencing_token AS lease_fencing_token,
     l.lease_expires_at > clock_timestamp() AS lease_current,
@@ -120,9 +122,19 @@ def classify_verified_pending_rows(
         -1<=slot_age<=8 and -1<=intent_age<=8
     ):
         return halt("V40_FENCED_PENDING_EXPIRED")
-    claimed=(r["claim_state"]=="POST_POSSIBLE_UNRESOLVED"
-        and r["claim_external_oid"]==r["external_oid"])
-    no_claim=r["claim_state"] is None and r["claim_external_oid"] is None
+    claimed=(
+        r["claim_state"]=="POST_POSSIBLE_UNRESOLVED"
+        and r["claim_external_oid"]==r["external_oid"]
+        and r["claim_holder_id"]==r["lease_holder_id"]
+        and type(r["claim_fencing_token"]) is int
+        and r["claim_fencing_token"]==r["lease_fencing_token"]
+    )
+    no_claim=(
+        r["claim_state"] is None
+        and r["claim_external_oid"] is None
+        and r["claim_holder_id"] is None
+        and r["claim_fencing_token"] is None
+    )
     if (
         not (claimed or no_claim)
         or type(r["slot_count"]) is not int
