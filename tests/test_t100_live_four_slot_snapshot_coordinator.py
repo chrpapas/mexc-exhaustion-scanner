@@ -137,11 +137,11 @@ class FourSlotSnapshotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_exact_single_staged_intent_is_flat_pending_not_closed_trade(self):
         self.reset(0)
-        self.ledger.first.intents=[{
+        self.ledger.first=replace(self.ledger.first,intents=[{
             "symbol":"TAG_USDT","external_oid":"t100v1e756",
             "exchange_order_id":None,"volume_contracts":D("1"),
             "stop_price":D("175"),"state":"SUBMITTING",
-        }]
+        }])
         self.ledger.last=copy.deepcopy(self.ledger.first)
         result=await self.coordinator.inspect()
         self.assertEqual(
@@ -158,11 +158,11 @@ class FourSlotSnapshotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dirty_or_nonflat_staged_intent_never_becomes_flat_pending(self):
         self.reset(0)
-        self.ledger.first.intents=[{
+        self.ledger.first=replace(self.ledger.first,intents=[{
             "symbol":"TAG_USDT","external_oid":"t100v1e756",
             "exchange_order_id":None,"volume_contracts":D("1"),
             "stop_price":D("175"),"state":"SUBMITTING",
-        }]
+        }])
         self.ledger.last=copy.deepcopy(self.ledger.first)
         self.completeness.result["open_order_counts"]["sumCount"]=1
         self.completeness.result["open_order_counts"]["limitOrderCount"]=1
