@@ -236,7 +236,7 @@ async def attempt_one_real_v40_first_signal(
             signal_reader_pool=source.pool,
             executor_runtime_pool=executor_runtime_pool,
             signed_get=signed_get,public_get=public_get,
-            timing_sink=key_and_risk.market._timing_sink,
+            timing_sink=getattr(key_and_risk.market,"_timing_sink",None),
         )
         stage="SNAPSHOT"
         pre=await getonly.coordinator.snapshots.inspect()
@@ -323,7 +323,7 @@ async def attempt_one_real_v40_first_signal(
             signal_reader_pool=source.pool,
             executor_runtime_pool=executor_runtime_pool,
             signed_get=signed_get,public_get=public_get,
-            timing_sink=key_and_risk.market._timing_sink,
+            timing_sink=getattr(key_and_risk.market,"_timing_sink",None),
             live_transport=adapter,permit=permit,
             risk_witness=key_and_risk,
         )
