@@ -47,9 +47,11 @@ def clean_gate():
     gate=PostgresV40GuardianPostGate(
         SimpleNamespace(acquire=lambda:None),
     )
-    async def verified():
+    async def verified(*,signal_id=None,external_oid=None):
+        assert signal_id==496
+        assert external_oid==intent().external_oid
         return V40GuardianPostGateEvidence(
-            status="V40_GUARDIAN_POST_GATE_CURRENT_FLAT_UNLATCHED_NONAUTHORIZING",
+            status="V40_GUARDIAN_POST_GATE_EXACT_CLAIM_UNLATCHED_NONAUTHORIZING",
             state_verified=True,outbox_verified=True,guardian_fresh=True,
             critical_latch_absent=True,
         )
@@ -160,7 +162,7 @@ def test_guardian_latched_stale_or_unavailable_refuses_exchange_post(
 ):
     monkeypatch.setattr(m,"require_certified_transport_permit",lambda x:x)
     gate=clean_gate()
-    async def failed():
+    async def failed(**_):
         return V40GuardianPostGateEvidence(status=bad_status)
     gate.verify=failed
     client,_,send=call(intent(),permit(),guardian_gate=gate)
