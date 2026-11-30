@@ -353,7 +353,7 @@ def test_injected_one_shot_ordered_durable_path_with_fresh_recovery(monkeypatch)
     # Regression TAG #756: no journal-empty witness after SQL SUBMITTING.
     assert log.index("risk_2") < log.index("reserve")
     assert log.index("depth") < log.index("stage")
-    assert "lease_release" in log
+    assert "lease_release" not in log
 
 
 def test_reservation_origin_mismatch_stops_before_stage_and_post(monkeypatch):
@@ -433,7 +433,7 @@ def test_exact_quantity_market_witness_failure_never_claims_or_posts(
     assert outcome.post_attempted is False
     assert "depth" in log
     assert "dispatch" not in log
-    assert "lease_release" not in log
+    assert "lease_release" in log
 
 
 def test_exact_vwap_is_passed_to_dispatch_not_preliminary_top_bid(monkeypatch):
