@@ -813,56 +813,15 @@ class V40OneShotCoordinator:
                     "V40_PRE_RESERVATION_MODELED_SL75_LOSS_CAP_REJECTED",
                     signal_id=selected.signal.signal_id,
                 )
-            # Fresh lease and critical account after GET-heavy selection.
-            await self.leaders.require_current(lease)
-            observed_at=datetime.now(timezone.utc)
-            reservation_mutation_may_exist=True
-            reserved=await self.reservations.reserve(
-                plan=selected.plan,witness=pre,lease=lease,
-                observed_at=observed_at,
-                signal_id=selected.signal.signal_id,
-                symbol=selected.signal.symbol,
-            )
-            # No POST and no automatic retry after *any* subsequent
-            # reservation or staging ambiguity.
-            if (
-                type(reserved) is not SlotReservation
-                or reserved.external_oid!=selected.intent.external_oid
-                or reserved.signal_id!=selected.signal.signal_id
-                or reserved.symbol!=selected.signal.symbol
-            ):
-                return V40OneShotReport(
-                    "V40_RESERVED_ORIGIN_MISMATCH_MANUAL_RECOVERY_ONLY",
-                    signal_id=selected.signal.signal_id,
-                    reserved=True,
-                )
-            stage=await self.journal.stage(
-                intent=selected.intent,witness=pre,lease=lease,
-                observed_at=observed_at,
-                contract_size=selected.terms.contract_size,
-                volume_step=selected.terms.volume_step,
-                price_tick=selected.terms.price_tick,
-                strict_entry_contract_archive=is_four_slot_portfolio,
-            )
-            if (
-                type(stage) is not DurableAttemptStage
-                or stage.external_oid!=selected.intent.external_oid
-                or stage.signal_id!=selected.signal.signal_id
-            ):
-                return V40OneShotReport(
-                    "V40_STAGED_ORIGIN_UNVERIFIED_RECONCILIATION_ONLY",
-                    signal_id=selected.signal.signal_id,
-                    reserved=True,staged=True,
-                )
-
-            # Re-read live depth/collateral before any possible entry,
-            # preserving immutable prepared lots and original signal.
+            # Refresh all signed market, risk, collateral and independent
+            # EMPTY-JOURNAL evidence BEFORE any reservation or attempt.
+            # The old order staged the intent first, causing this very
+            # witness to reject its own SUBMITTING journal record.
             refreshed, terms_new=await self.witness.inspect(selected.signal)
             if terms_new!=selected.terms:
                 return V40OneShotReport(
                     "V40_CONTRACT_TERMS_CHANGED_AFTER_STAGE_NO_POST",
                     signal_id=selected.signal.signal_id,
-                    reserved=True,staged=True,
                 )
             # Recalculate frozen V40 admission using *current* equity and
             # marked exposure; the earlier reservation does NOT entitle us
@@ -871,7 +830,6 @@ class V40OneShotCoordinator:
                 return V40OneShotReport(
                     "V40_REFRESHED_RISK_EVIDENCE_INVALID_NO_POST",
                     signal_id=selected.signal.signal_id,
-                    reserved=True,staged=True,
                 )
             try:
                 revised_ceiling=pilot_ceiling
@@ -896,7 +854,6 @@ class V40OneShotCoordinator:
                 return V40OneShotReport(
                     "V40_REFRESHED_V40_CAPACITY_OR_COLLATERAL_REJECTS_POST",
                     signal_id=selected.signal.signal_id,
-                    reserved=True,staged=True,
                 )
             # The exact *already staged* contract quantity is quoted on
             # fresh MEXC signed/public GET data, never substituted with
@@ -918,13 +875,11 @@ class V40OneShotCoordinator:
                 return V40OneShotReport(
                     "V40_EXACT_EXECUTABLE_DEPTH_OR_ACCOUNT_UNVERIFIED_FREEZE",
                     signal_id=selected.signal.signal_id,
-                    reserved=True,staged=True,
                 )
-            # After SUBMITTING, a lost lease is an ambiguity requiring
-            # reconciliation; NEVER run a second entry attempt.
+            # Renew and prove fresh sized depth BEFORE any durable attempt;
+            # later DB mutations never trigger a fresh EMPTY-JOURNAL witness.
             await self.leaders.renew(lease)
-            # Revalidate age at the *last* no-write boundary. If the
-            # fencing/renew path took too long, never claim a new POST.
+            # Avoid irreversible SQL writes when the preflight aged out.
             try:
                 sized_risk=verify_fresh_exact_depth(
                     signal=selected.signal,intent=selected.intent,
@@ -935,15 +890,9 @@ class V40OneShotCoordinator:
                 return V40OneShotReport(
                     "V40_EXACT_EXECUTABLE_DEPTH_STALE_AFTER_LEASE_FREEZE",
                     signal_id=selected.signal.signal_id,
-                    reserved=True,staged=True,
                 )
-            # The scanner may have invalidated the Stage2 entry while
-            # the leader, SQL stage and multi-bookend MEXC GETs ran. The
-            # first real canary MUST re-read the same genuine source row
-            # immediately before the irreversible exchange dispatch claim.
-            # Never substitute a new candidate or send a late POST. This
-            # second read is restricted READ ONLY; a decline leaves the
-            # staged identity for explicit reconciliation, not retry.
+            # Repeat the frozen signal identity before making ANY durable
+            # reservation. A stale signal must not strand a SUBMITTING row.
             if self.initial_pilot_only or is_four_slot_portfolio:
                 try:
                     final_tape=await self.source.latest_candidates(
@@ -1012,9 +961,7 @@ class V40OneShotCoordinator:
                     return V40OneShotReport(
                         "V40_FINAL_STAGE2_CHANGED_OR_EXPIRED_NO_POST_RECONCILE",
                         signal_id=selected.signal.signal_id,
-                        reserved=True,staged=True,
-                        claim_may_exist=False,
-                    )
+                            )
             if is_four_slot_portfolio and not verified_exact_portfolio_post_context(
                 snapshot=pre,selected=selected,sized_risk=sized_risk,
                 caps=caps,context=getattr(self.transport,"context",None),
@@ -1025,8 +972,70 @@ class V40OneShotCoordinator:
                 return V40OneShotReport(
                     "V40_PORTFOLIO_FROZEN_CONTEXT_OR_MARGIN_MISMATCH_NO_POST",
                     signal_id=selected.signal.signal_id,
+                )
+
+            # All signed GET, immutable source and strategy checks are
+            # finished before reservation. The only post-stage actions are
+            # fencing, fast in-memory freshness verification, DB claim and
+            # a single certified POST (with independent guardian gate).
+            # Reserve and stage ONLY after the complete GET/SQL preflight,
+            # including the second journal-empty witness, succeeds.
+            await self.leaders.require_current(lease)
+            observed_at=datetime.now(timezone.utc)
+            reservation_mutation_may_exist=True
+            reserved=await self.reservations.reserve(
+                plan=selected.plan,witness=pre,lease=lease,
+                observed_at=observed_at,
+                signal_id=selected.signal.signal_id,
+                symbol=selected.signal.symbol,
+            )
+            # No POST and no automatic retry after *any* subsequent
+            # reservation or staging ambiguity.
+            if (
+                type(reserved) is not SlotReservation
+                or reserved.external_oid!=selected.intent.external_oid
+                or reserved.signal_id!=selected.signal.signal_id
+                or reserved.symbol!=selected.signal.symbol
+            ):
+                return V40OneShotReport(
+                    "V40_RESERVED_ORIGIN_MISMATCH_MANUAL_RECOVERY_ONLY",
+                    signal_id=selected.signal.signal_id,
+                    reserved=True,
+                )
+            stage=await self.journal.stage(
+                intent=selected.intent,witness=pre,lease=lease,
+                observed_at=observed_at,
+                contract_size=selected.terms.contract_size,
+                volume_step=selected.terms.volume_step,
+                price_tick=selected.terms.price_tick,
+                strict_entry_contract_archive=is_four_slot_portfolio,
+            )
+            if (
+                type(stage) is not DurableAttemptStage
+                or stage.external_oid!=selected.intent.external_oid
+                or stage.signal_id!=selected.signal.signal_id
+            ):
+                return V40OneShotReport(
+                    "V40_STAGED_ORIGIN_UNVERIFIED_RECONCILIATION_ONLY",
+                    signal_id=selected.signal.signal_id,
                     reserved=True,staged=True,
-                    claim_may_exist=False,
+                )
+
+            # Last non-GET check after SQL stage; any timeout freezes this
+            # immutable attempt for reconciliation. NEVER re-run the
+            # first-canary journal-empty witness against our own staged row.
+            await self.leaders.require_current(lease)
+            try:
+                sized_risk=verify_fresh_exact_depth(
+                    signal=selected.signal,intent=selected.intent,
+                    risk=refreshed,terms=selected.terms,caps=caps,
+                    quote=quote,depth=depth,now_ms=self.clock_ms(),
+                )
+            except V40CoordinatorHalted:
+                return V40OneShotReport(
+                    "V40_EXACT_DEPTH_STALE_AFTER_STAGE_RECONCILE_ONLY",
+                    signal_id=selected.signal.signal_id,
+                    reserved=True,staged=True,
                 )
             dispatch=await dispatch_one_staged_v40(
                 plan=selected.plan,intent=selected.intent,stage=stage,
