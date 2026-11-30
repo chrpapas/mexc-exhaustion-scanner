@@ -135,13 +135,23 @@ class V40ReadOnlyDepthBook:
         if end<=self.version:
             # Old push already represented by the current REST snapshot.
             return False
-        if (
-            begin!=self.version+1
-            or end<begin
-            or ts<self.timestamp
-            or not 0<=now_ms-ts<=1500
-        ):
-            self._invalidate("WS_DEPTH_GAP_OR_STALE_CLOCK")
+        # A compressed/merged update may cover earlier versions ALREADY
+        # represented by the REST seed. It is still contiguous if its
+        # version interval INCLUDES the exact next unrepresented version.
+        # The merged quantity at each changed price is absolute at 'end'.
+        # Reject an actual gap (begin>next), rather than requiring the
+        # compressed range to begin exactly at next.
+        if begin>self.version+1 or end<self.version+1:
+            self._invalidate("WS_DEPTH_VERSION_GAP")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        if end<begin:
+            self._invalidate("WS_DEPTH_VERSION_RANGE_INVALID")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        if ts<self.timestamp:
+            self._invalidate("WS_DEPTH_TIMESTAMP_REGRESSED")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        if not 0<=now_ms-ts<=1500:
+            self._invalidate("WS_DEPTH_CLOCK_STALE")
             raise V40DepthWsUntrusted(self.invalid_reason)
         try:
             bids=_levels(data.get("bids"),zero=True)
