@@ -50,6 +50,7 @@ class V40RuntimeJournalObservation:
     v40_tables_observed: bool = False
     v40_dispatch_state_unresolved_absent: bool = False
     v40_no_prior_claims_or_slots: bool = False
+    sole_reviewed_no_dispatch_abort_verified: bool = False
     legacy_unresolved_absent: bool = False
     first_position_journal_clear: bool = False
     entry_allowed: bool = False
@@ -93,22 +94,43 @@ async def inspect_runtime_journal(conn:Any)->V40RuntimeJournalObservation:
         slots=await conn.fetchval(
             "SELECT count(*) FROM public.t100_live_v40_slot_reservations"
         )
-        if type(slots) is not int or slots!=0:
+        if type(slots) is not int or slots not in (0,1):
             return blocked("V40_RUNTIME_JOURNAL_PRIOR_SLOT_REVIEW_REQUIRED")
+        prior_abort=False
+        if slots==1:
+            # No generic RELEASED/CLOSED history is implicitly trusted.
+            # This one verified reviewed abort is a NONTRADE, never fill.
+            from app.t100_v40_tag756_no_dispatch_abort import (
+                select_verified_tag_abort,
+            )
+            prior=await select_verified_tag_abort(conn)
+            if prior.verified is not True:
+                return blocked("V40_RUNTIME_JOURNAL_ABORT_NOT_CERTIFIED")
+            prior_abort=True
         legacy=await conn.fetchrow(BASE_UNRESOLVED_SQL)
         if (
             legacy is None
-            or any(type(legacy[f]) is not int or legacy[f]!=0
-                   for f in BASE_FIELDS)
+            or any(
+                type(legacy[f]) is not int
+                or legacy[f] != (
+                    1 if prior_abort and f=="open_intents" else 0
+                )
+                for f in BASE_FIELDS
+            )
         ):
             return blocked("V40_RUNTIME_JOURNAL_BASE_MUTATIONS_UNRESOLVED")
         return V40RuntimeJournalObservation(
-            status="V40_FIRST_POSITION_JOURNAL_EMPTY_AND_READONLY_VERIFIED",
+            status=(
+                "V40_FIRST_POSITION_ONLY_REVIEWED_NO_DISPATCH_ABORT_AND_READONLY"
+                if prior_abort else
+                "V40_FIRST_POSITION_JOURNAL_EMPTY_AND_READONLY_VERIFIED"
+            ),
             runtime_role_verified=True,
             repeatable_read_readonly_verified=True,
             v40_tables_observed=True,
             v40_dispatch_state_unresolved_absent=True,
-            v40_no_prior_claims_or_slots=True,
+            v40_no_prior_claims_or_slots=not prior_abort,
+            sole_reviewed_no_dispatch_abort_verified=prior_abort,
             legacy_unresolved_absent=True,
             first_position_journal_clear=True,
         )
