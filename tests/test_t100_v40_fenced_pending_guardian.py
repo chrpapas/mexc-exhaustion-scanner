@@ -16,6 +16,8 @@ def pending(*,claim=False,**changes):
         "intent_exchange_order_id":None,
         "claim_state":"POST_POSSIBLE_UNRESOLVED" if claim else None,
         "claim_external_oid":"t100v1e756" if claim else None,
+        "claim_holder_id":"v40-first-canary-render-once" if claim else None,
+        "claim_fencing_token":7 if claim else None,
         "lease_holder_id":"v40-first-canary-render-once",
         "lease_fencing_token":7,"lease_current":True,
         "slot_age_s":D("0.35"),"intent_age_s":D("0.35"),
@@ -70,6 +72,8 @@ def test_final_post_requires_pinned_exact_durable_claim():
     {"claim_state":"POST_POSSIBLE_UNRESOLVED","claim_external_oid":"wrong"},
     {"symbol":"WRONG"},
     {"lease_fencing_token":0},
+    {"claim_holder_id":"ATTACKER"},
+    {"claim_fencing_token":8},
 ])
 def test_any_mutation_drift_expired_lease_or_wrong_provenance_fails_closed(overrides):
     report=classify_verified_pending_rows([pending(claim=True,**overrides)])
