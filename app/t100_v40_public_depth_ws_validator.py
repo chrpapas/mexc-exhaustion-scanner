@@ -20,7 +20,11 @@ import re
 import time
 from typing import Any,Callable
 
-_WS_HOST="wss://contract.mexc.com/edge"
+from app.t100_v40_public_depth_pb_decoder import (
+    V40PbDepthInvalid,decode_mexc_futures_depth_protobuf,
+)
+
+_WS_HOST="wss://contract.mexc.com/edge?Trans-Protocol=Protobuf"
 _DEPTH_PREFIX="/api/v1/contract/depth/"
 
 
@@ -231,20 +235,76 @@ async def diagnose_futures_ws_depth(
                     frame=await asyncio.wait_for(ws.recv(),timeout=remaining)
                 except asyncio.TimeoutError:
                     break
-                if type(frame) is not str or len(frame)>262144:
-                    raise V40DepthWsUntrusted("WS_DEPTH_JSON_FRAME_INVALID")
+                # MEXC futures migrates binary pushes to Protobuf by
+                # Dec 1 2026. Client uplink still uses JSON; subscription
+                # ACK and PONG may remain text, but trading depth MUST be
+                # a binary ContractWrapper.depthMerge. No JSON price fallback.
+                if type(frame) is str:
+                    if len(frame)>8192:
+                        raise V40DepthWsUntrusted("WS_PB_ACK_OVERSIZED")
+                    try:
+                        control=json.loads(frame)
+                    except (ValueError,TypeError):
+                        raise V40DepthWsUntrusted("WS_PB_CONTROL_INVALID") from None
+                    if (
+                        type(control) is dict and
+                        control.get("channel") in (
+                            "rs.sub.depth","pong",
+                        )
+                    ):
+                        continue
+                    raise V40DepthWsUntrusted("WS_PB_UNEXPECTED_TEXT_FRAME")
                 try:
-                    push=json.loads(frame)
-                except (ValueError,TypeError):
-                    raise V40DepthWsUntrusted("WS_DEPTH_JSON_FRAME_INVALID") from None
+                    push=decode_mexc_futures_depth_protobuf(
+                        frame,symbol=symbol,
+                    )
+                except V40PbDepthInvalid:
+                    raise V40DepthWsUntrusted("WS_PB_DEPTH_DECODE_UNVERIFIED") from None
                 if book.apply_push(push,now_ms=clock()):
-                    book.validated_readonly_depth(now_ms=clock())
+                    current=book.validated_readonly_depth(now_ms=clock())
+                    # Second REST snapshot is a read-only independent check,
+                    # not proof of identical book if versions differ.
+                    compare=await http.get(
+                        _DEPTH_PREFIX+symbol,params={"limit":"100"},
+                    )
+                    compare.raise_for_status()
+                    rest=compare.json()
+                    if (
+                        type(rest) is not dict or rest.get("success") is not True
+                        or rest.get("code")!=0 or type(rest.get("data")) is not dict
+                    ):
+                        raise V40DepthWsUntrusted("WS_REST_COMPARE_INVALID")
+                    other=rest["data"]
+                    same=(type(other.get("version")) is int
+                          and other["version"]==book.version)
+                    book_match=False
+                    if same:
+                        try:
+                            ws_bid=current["bids"][0]
+                            ws_ask=current["asks"][0]
+                            rest_bid=other["bids"][0]
+                            rest_ask=other["asks"][0]
+                            book_match=(
+                                D(str(ws_bid[0]))==D(str(rest_bid[0]))
+                                and D(str(ws_bid[1]))==D(str(rest_bid[1]))
+                                and D(str(ws_ask[0]))==D(str(rest_ask[0]))
+                                and D(str(ws_ask[1]))==D(str(rest_ask[1]))
+                            )
+                        except (KeyError,IndexError,ValueError,InvalidOperation,
+                                TypeError):
+                            book_match=False
                     return {
-                        "status":"V40_DEPTH_WS_CONTIGUOUS_FRESH_READONLY",
+                        "status":(
+                            "V40_DEPTH_WS_CONTIGUOUS_REST_MATCH_READONLY"
+                            if same and book_match else
+                            "V40_DEPTH_WS_CONTIGUOUS_REST_UNMATCHED_READONLY"
+                        ),
                         "symbol":symbol,
                         "updates":book.continuous_updates,
                         "version":book.version,
                         "book_age_ms":clock()-book.timestamp,
+                        "rest_same_version":same,
+                        "rest_top_levels_match":book_match,
                         "exchange_posts":0,
                         "entry_allowed":False,"live_authorization":False,
                     }

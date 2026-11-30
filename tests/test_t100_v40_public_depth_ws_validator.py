@@ -8,6 +8,10 @@ import pytest
 from app.t100_v40_public_depth_ws_validator import (
     V40ReadOnlyDepthBook,V40DepthWsUntrusted,diagnose_futures_ws_depth,
 )
+from app.t100_v40_public_depth_pb_decoder import (
+    decode_mexc_futures_depth_protobuf,make_mexc_pb_depth_test_frame,
+    V40PbDepthInvalid,
+)
 
 SYM="EXAMPLE_USDT"
 SEED={
@@ -101,16 +105,23 @@ def test_non_depth_messages_do_not_confer_validity():
 
 
 class FakeResponse:
+    def __init__(self,depth):self.depth=deepcopy(depth)
     def raise_for_status(self):pass
     def json(self):
-        return {"success":True,"code":0,"data":deepcopy(SEED)}
+        return {"success":True,"code":0,"data":deepcopy(self.depth)}
 
 
 class FakeHTTP:
-    def __init__(self):self.calls=[]
+    def __init__(self,*,second_version=11):
+        self.calls=[]
+        self.second_version=second_version
     async def get(self,path,*,params=None):
         self.calls.append((path,params))
-        return FakeResponse()
+        depth=deepcopy(SEED)
+        if len(self.calls)==2:
+            depth["version"]=self.second_version
+            depth["timestamp"]=2050
+        return FakeResponse(depth)
 
 
 class FakeWs:
@@ -123,7 +134,14 @@ class FakeWs:
     async def send(self,payload):self.sent.append(json.loads(payload))
     async def recv(self):
         self.calls+=1
-        return json.dumps(self.message)
+        if type(self.message) is str:
+            return self.message
+        d=self.message["data"]
+        return make_mexc_pb_depth_test_frame(
+            symbol=self.message["symbol"],ts=self.message["ts"],
+            begin=d["begin"],end=d["end"],
+            bids=d["bids"],asks=d["asks"],
+        )
 
 
 @pytest.mark.asyncio
@@ -138,11 +156,13 @@ async def test_readonly_ws_diagnostic_subscribes_before_rest_and_confirms_contin
         SYM,http=http,connect=connect,
         clock_ms=lambda:2100,
     )
-    assert urls==["wss://contract.mexc.com/edge"]
+    assert urls==["wss://contract.mexc.com/edge?Trans-Protocol=Protobuf"]
     assert ws.sent==[{"method":"sub.depth","param":{"symbol":SYM,"compress":False}}]
-    assert len(http.calls)==1
+    assert len(http.calls)==2
     assert http.calls[0][0]=="/api/v1/contract/depth/"+SYM
-    assert result["status"]=="V40_DEPTH_WS_CONTIGUOUS_FRESH_READONLY"
+    assert result["status"]=="V40_DEPTH_WS_CONTIGUOUS_REST_MATCH_READONLY"
+    assert result["rest_same_version"] is True
+    assert result["rest_top_levels_match"] is True
     assert result["entry_allowed"] is False
     assert result["live_authorization"] is False
     assert result["exchange_posts"]==0
@@ -158,3 +178,77 @@ async def test_diagnostic_rejects_gap_without_secret_or_order_mutation():
     assert result["status"]=="WS_DEPTH_GAP_OR_STALE_CLOCK"
     assert result["exchange_posts"]==0
     assert not result["entry_allowed"]
+
+
+
+def test_binary_proto_depth_merges_official_wrapper_fields():
+    frame=make_mexc_pb_depth_test_frame(
+        symbol=SYM,ts=2050,begin=11,end=12,
+        bids=[["99.9","7",2]],asks=[["100.2","5",1]],
+    )
+    parsed=decode_mexc_futures_depth_protobuf(frame,symbol=SYM)
+    assert parsed["channel"]=="push.depth"
+    assert parsed["symbol"]==SYM
+    assert parsed["data"]["begin"]==11
+    assert parsed["data"]["end"]==12
+    assert parsed["data"]["bids"]==[["99.9","7",2]]
+    assert parsed["data"]["asks"]==[["100.2","5",1]]
+
+
+@pytest.mark.parametrize("frame",[
+    b"",b"{}",
+    make_mexc_pb_depth_test_frame(
+        symbol="WRONG_USDT",ts=2050,begin=11,end=11,
+        bids=[],asks=[],
+    ),
+    make_mexc_pb_depth_test_frame(
+        symbol=SYM,ts=2050,begin=0,end=0,
+        bids=[],asks=[],
+    ),
+])
+def test_proto_binary_invalid_or_wrong_identity_never_becomes_book(frame):
+    with pytest.raises(V40PbDepthInvalid):
+        decode_mexc_futures_depth_protobuf(frame,symbol=SYM)
+
+
+@pytest.mark.asyncio
+async def test_json_depth_push_is_not_accepted_after_protobuf_migration():
+    ws=FakeWs(json.dumps(update()))
+    result=await diagnose_futures_ws_depth(
+        SYM,http=FakeHTTP(),connect=lambda *a,**k:ws,
+        clock_ms=lambda:2100,
+    )
+    assert result["status"]=="WS_PB_UNEXPECTED_TEXT_FRAME"
+    assert result["exchange_posts"]==0
+    assert not result["entry_allowed"]
+
+
+@pytest.mark.asyncio
+async def test_protobuf_ws_book_differs_from_rest_version_without_claiming_parity():
+    ws=FakeWs(update())
+    http=FakeHTTP(second_version=12)
+    report=await diagnose_futures_ws_depth(
+        SYM,http=http,connect=lambda *a,**k:ws,
+        clock_ms=lambda:2100,
+    )
+    assert report["status"]=="V40_DEPTH_WS_CONTIGUOUS_REST_UNMATCHED_READONLY"
+    assert report["rest_same_version"] is False
+    assert report["rest_top_levels_match"] is False
+    assert not report["live_authorization"]
+
+
+@pytest.mark.asyncio
+async def test_text_subscription_ack_does_not_count_as_market_depth():
+    class AckThenPush(FakeWs):
+        async def recv(self):
+            if self.calls==0:
+                self.calls+=1
+                return json.dumps({"channel":"rs.sub.depth","data":"success"})
+            return await super().recv()
+    ws=AckThenPush(update())
+    report=await diagnose_futures_ws_depth(
+        SYM,http=FakeHTTP(),connect=lambda *a,**k:ws,
+        clock_ms=lambda:2100,
+    )
+    assert report["status"]=="V40_DEPTH_WS_CONTIGUOUS_REST_MATCH_READONLY"
+    assert not report["entry_allowed"]

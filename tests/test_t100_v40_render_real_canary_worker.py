@@ -326,3 +326,62 @@ def test_uncertain_order_outcome_never_enters_quarantine(monkeypatch):
     assert asyncio.run(m.run_live_worker(
         valid_env(),max_cycles=3,cycle=cycle,
     ))==2
+
+
+
+def test_pb_ws_shadow_starts_one_public_probe_per_signal_not_order(monkeypatch,capsys):
+    env=valid_env()
+    env["T100_V40_PB_WS_DEPTH_SHADOW_ENABLED"]="true"
+    seen=[]
+    async def fake_readonly_probe(symbol):
+        seen.append(symbol)
+        await asyncio.sleep(0)
+    monkeypatch.setattr(m,"_read_only_pb_depth_shadow",fake_readonly_probe)
+    monkeypatch.setattr(
+        m,"validate_live_worker_config",
+        lambda env,review=None:m.V40CanaryWorkerStatus(
+            "V40_REAL_WORKER_RELEASE_CONFIG_VERIFIED_NEEDS_CURRENT_SIGNED_EVIDENCE",
+            release_review_complete=True,
+        ),
+    )
+    n=[0]
+    async def cycle(env,**kwargs):
+        n[0]+=1
+        if n[0]==1:
+            return m.V40CanaryWorkerStatus(
+                "V40_FIRST_CANARY_CURRENT_RISK_DEPTH_OR_ACCOUNT_HALT",
+                signal_id=852,symbol="EXAMPLE_USDT",
+                order_post_may_have_occurred=False,
+            )
+        return m.V40CanaryWorkerStatus(
+            "V40_FIRST_CANARY_REJECTED_SIGNAL_NO_RETRY",
+            signal_id=852,symbol="EXAMPLE_USDT",
+            order_post_may_have_occurred=False,
+        )
+    async def pause(_):
+        await asyncio.sleep(.01)
+    assert asyncio.run(m.run_live_worker(
+        env,max_cycles=2,cycle=cycle,pause=pause,
+    ))==0
+    assert seen.count("BTC_USDT")==1
+    assert seen.count("EXAMPLE_USDT")==1
+    assert "V40_PUBLIC_WS_PB_SHADOW_ENABLED_NONAUTHORIZING" in capsys.readouterr().out
+
+
+def test_pb_ws_shadow_flag_is_off_by_default_and_cannot_change_live_release(monkeypatch):
+    called=[]
+    async def forbidden(symbol):
+        called.append(symbol)
+    monkeypatch.setattr(m,"_read_only_pb_depth_shadow",forbidden)
+    async def never(env,**kwargs):
+        return m.V40CanaryWorkerStatus("V40_FIRST_CANARY_WAIT_FOR_GENUINE_STAGE2")
+    monkeypatch.setattr(
+        m,"validate_live_worker_config",
+        lambda env,review=None:m.V40CanaryWorkerStatus(
+            "V40_REAL_WORKER_RELEASE_CONFIG_VERIFIED_NEEDS_CURRENT_SIGNED_EVIDENCE",
+            release_review_complete=True,
+        ),
+    )
+    assert asyncio.run(m.run_live_worker(valid_env(),max_cycles=1,cycle=never))==0
+    assert called==[]
+    assert not m.validate_live_worker_config(valid_env()).entry_allowed

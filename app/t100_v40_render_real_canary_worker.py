@@ -336,6 +336,41 @@ async def run_real_first_canary_cycle(
             await runtime_pool.close()
 
 
+async def _read_only_pb_depth_shadow(symbol:str)->None:
+    """One public WS+REST observation with no MEXC key/POST or SQL access.
+
+    Independent task: never feeds pricing, grants a permit, retries a
+    rejected signal, or delays the protected-entry or emergency-exit path.
+    """
+    try:
+        import httpx
+        from app.t100_v40_public_depth_ws_validator import (
+            diagnose_futures_ws_depth,
+        )
+        async with httpx.AsyncClient(
+            base_url="https://api.mexc.com",trust_env=False,
+            follow_redirects=False,timeout=httpx.Timeout(5.),
+        ) as http:
+            report=await asyncio.wait_for(
+                diagnose_futures_ws_depth(
+                    symbol,http=http,timeout_s=5.,
+                ),
+                timeout=12.,
+            )
+    except BaseException:
+        report={
+            "status":"WS_PB_SHADOW_UNKNOWN_OR_TIMED_OUT",
+            "symbol":symbol,"exchange_posts":0,
+            "entry_allowed":False,"live_authorization":False,
+        }
+    # Only fixed statuses/symbol + numeric age/versions. Never print raw
+    # WS packets, unsigned URLs, response bodies or private account data.
+    print(json.dumps({
+        "status":"V40_PUBLIC_WS_PB_SHADOW_REPORT",
+        "result":report,
+    },sort_keys=True),flush=True)
+
+
 async def run_live_worker(
     env:Mapping[str,str],*,max_cycles:int|None=None,
     cycle:Callable[...,Awaitable[V40CanaryWorkerStatus]]=run_real_first_canary_cycle,
@@ -359,6 +394,25 @@ async def run_live_worker(
     },sort_keys=True),flush=True)
     count=0
     rejected_signal_ids:set[int]=set()
+    # Shadow-only: 1 public BTC transport heartbeat every ~5 minutes,
+    # plus one observation for each genuinely discovered market candidate.
+    # No persistent book is passed to the price/order adapter. The normal
+    # signed REST checks and kill switches remain fully authoritative.
+    shadow_enabled=env.get("T100_V40_PB_WS_DEPTH_SHADOW_ENABLED")=="true"
+    shadow_tasks:set[asyncio.Task[None]]=set()
+    shadowed_signals:set[int]=set()
+    def shadow(symbol:str)->None:
+        if not shadow_enabled or len(shadow_tasks)>=2:
+            return
+        task=asyncio.create_task(_read_only_pb_depth_shadow(symbol))
+        shadow_tasks.add(task)
+        task.add_done_callback(shadow_tasks.discard)
+    if shadow_enabled:
+        print(json.dumps({
+            "status":"V40_PUBLIC_WS_PB_SHADOW_ENABLED_NONAUTHORIZING",
+            "exchange_posts":0,"entry_allowed":False,
+            "live_authorization":False,
+        },sort_keys=True),flush=True)
     quarantinable_pre_post_statuses=frozenset((
         "V40_FIRST_CANARY_CURRENT_RISK_DEPTH_OR_ACCOUNT_HALT",
         "V40_FIRST_CANARY_GENUINE_VOL30_SKIP",
@@ -368,6 +422,9 @@ async def run_live_worker(
         "V40_FIRST_CANARY_FINAL_GUARDIAN_PRECHECK_HALT",
     ))
     while max_cycles is None or count<max_cycles:
+        if shadow_enabled and count%20==0:
+            # BTC is a PUBLIC transport heartbeat, never a T100 signal.
+            shadow("BTC_USDT")
         # Only empty source is retried. Account/error/unknown outcomes exit.
         try:
             if rejected_signal_ids:
@@ -381,6 +438,15 @@ async def run_live_worker(
         if type(report) is not V40CanaryWorkerStatus:
             report=_redact("V40_REAL_WORKER_UNTRUSTED_CYCLE_RESULT_HALT")
         print(json.dumps(asdict(report),sort_keys=True),flush=True)
+        if (
+            shadow_enabled and type(report.signal_id) is int
+            and report.signal_id>0
+            and type(report.symbol) is str
+            and report.symbol.endswith("_USDT")
+            and report.signal_id not in shadowed_signals
+        ):
+            shadowed_signals.add(report.signal_id)
+            shadow(report.symbol)
         # Notification failures are operationally visible, but cannot
         # authorize/retry orders or interfere with stop reconciliation.
         notice=trader_notice(report)
