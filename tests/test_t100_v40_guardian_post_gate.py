@@ -149,6 +149,8 @@ def _claimed_row():
         "intent_exchange_order_id":None,
         "claim_state":"POST_POSSIBLE_UNRESOLVED",
         "claim_external_oid":"t100v1e756",
+        "claim_holder_id":"v40-first-canary-render-once",
+        "claim_fencing_token":7,
         "lease_holder_id":"v40-first-canary-render-once",
         "lease_fencing_token":7,"lease_current":True,
         "slot_age_s":D("0.25"),"intent_age_s":D("0.25"),
