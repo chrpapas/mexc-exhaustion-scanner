@@ -85,19 +85,35 @@ class V40ReadOnlyDepthBook:
         self.bids.clear()
         self.asks.clear()
 
-    def seed_rest(self,snapshot:dict[str,Any],*,now_ms:int)->None:
-        """REST snapshot MUST be captured after the WS subscription was sent."""
+    def seed_rest(
+        self,snapshot:dict[str,Any],*,now_ms:int,
+        max_seed_age_ms:int=1500,
+    )->None:
+        """REST snapshot MUST be captured after the WS subscription was sent.
+
+        A historical seed can be used ONLY by a read-only WS reconstruction.
+        It never establishes a fresh tradable book: only a continuous stream
+        of exchange-versioned commits and a <=1500ms final push can do that.
+        """
         if self.invalid_reason is not None:
             raise V40DepthWsUntrusted("WS_DEPTH_RESEED_NEW_INSTANCE_REQUIRED")
         if (
             type(snapshot) is not dict
             or type(snapshot.get("version")) is not int
             or snapshot["version"]<=0
-            or type(snapshot.get("timestamp")) is not int
-            or type(now_ms) is not int
-            or not 0<=now_ms-snapshot["timestamp"]<=1500
         ):
-            self._invalidate("WS_DEPTH_REST_SEED_STALE_OR_INVALID")
+            self._invalidate("WS_DEPTH_REST_SEED_VERSION_INVALID")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        if (
+            type(snapshot.get("timestamp")) is not int
+            or type(now_ms) is not int
+            or type(max_seed_age_ms) is not int
+            or not 0<max_seed_age_ms<=30000
+        ):
+            self._invalidate("WS_DEPTH_REST_SEED_TIMESTAMP_INVALID")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        if not 0<=now_ms-snapshot["timestamp"]<=max_seed_age_ms:
+            self._invalidate("WS_DEPTH_REST_SEED_STALE")
             raise V40DepthWsUntrusted(self.invalid_reason)
         try:
             bids=_levels(snapshot.get("bids"))
@@ -283,7 +299,12 @@ async def diagnose_futures_ws_depth(
                 or type(raw.get("data")) is not dict
             ):
                 raise V40DepthWsUntrusted("WS_DEPTH_REST_ENVELOPE_UNVERIFIED")
-            book.seed_rest(raw["data"],now_ms=clock())
+            # Historical PUBLIC REST seed for version reconstruction
+            # only. The maintained WS book still requires its own
+            # <=1500ms timestamp and complete contiguous update chain.
+            book.seed_rest(
+                raw["data"],now_ms=clock(),max_seed_age_ms=30000,
+            )
             deadline=time.monotonic()+timeout_s
             recovered=False
             while time.monotonic()<deadline:
