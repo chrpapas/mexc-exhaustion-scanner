@@ -386,3 +386,30 @@ async def test_real_shape_rest_commits_recover_pb_gap_and_match_final_rest_book(
     )
     assert result["exchange_posts"]==0
     assert result["entry_allowed"] is False
+
+
+
+def test_readonly_historical_rest_seed_cannot_be_used_without_fresh_ws_push():
+    b=V40ReadOnlyDepthBook(SYM)
+    b.seed_rest(SEED,now_ms=5000,max_seed_age_ms=30000)
+    assert b.version==10
+    with pytest.raises(V40DepthWsUntrusted,match="NO_CONTIGUOUS_FRESH_BOOK"):
+        b.validated_readonly_depth(now_ms=5000)
+    assert b.apply_push(update(begin=11,end=11,ts=4950),now_ms=5000)
+    q=b.validated_readonly_depth(now_ms=5000)
+    assert q["timestamp"]==4950
+    assert not q["entry_allowed"] and not q["live_authorization"]
+
+
+@pytest.mark.parametrize("snapshot,now,expected",[
+    ({**SEED,"version":"10"},2100,"WS_DEPTH_REST_SEED_VERSION_INVALID"),
+    ({**SEED,"timestamp":"2000"},2100,"WS_DEPTH_REST_SEED_TIMESTAMP_INVALID"),
+    (SEED,33001,"WS_DEPTH_REST_SEED_STALE"),
+])
+def test_historical_seed_never_trusts_invalid_or_more_than_30s_old_data(
+    snapshot,now,expected,
+):
+    b=V40ReadOnlyDepthBook(SYM)
+    with pytest.raises(V40DepthWsUntrusted,match=expected):
+        b.seed_rest(snapshot,now_ms=now,max_seed_age_ms=30000)
+    assert b.invalid_reason==expected
