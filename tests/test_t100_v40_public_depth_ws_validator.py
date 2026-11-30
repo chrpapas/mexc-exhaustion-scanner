@@ -174,7 +174,7 @@ async def test_diagnostic_rejects_gap_without_secret_or_order_mutation():
         SYM,http=FakeHTTP(),connect=lambda *a,**k:ws,
         clock_ms=lambda:2100,
     )
-    assert result["status"]=="WS_DEPTH_VERSION_GAP"
+    assert result["status"]=="WS_DEPTH_COMMITS_RESPONSE_INVALID"
     assert result["exchange_posts"]==0
     assert not result["entry_allowed"]
 
@@ -300,3 +300,89 @@ def test_compressed_depth_timestamp_regression_never_becomes_fresh_price():
     with pytest.raises(V40DepthWsUntrusted,match="TIMESTAMP_REGRESSED"):
         b.apply_push(update(begin=11,end=11,ts=1999),now_ms=2150)
     assert b.invalid_reason=="WS_DEPTH_TIMESTAMP_REGRESSED"
+
+
+
+class RecoverCommitsHTTP:
+    def __init__(self,commits,*,matched_version=14):
+        self.calls=[]
+        self.commits=commits
+        self.matched_version=matched_version
+    async def get(self,path,*,params=None):
+        self.calls.append((path,params))
+        if "/depth_commits/" in path:
+            return FakeCommitResponse(self.commits)
+        depth=deepcopy(SEED)
+        if len([c for c in self.calls if "/depth/" in c[0]])>=2:
+            depth["version"]=self.matched_version
+            depth["timestamp"]=2100
+        return FakeResponse(depth)
+
+
+class FakeCommitResponse:
+    def __init__(self,rows):self.rows=deepcopy(rows)
+    def raise_for_status(self):pass
+    def json(self):
+        return {"success":True,"code":0,"data":deepcopy(self.rows)}
+
+
+def commit(v,*,bids=None,asks=None):
+    return {
+        "version":v,
+        "bids":[] if bids is None else bids,
+        "asks":[] if asks is None else asks,
+    }
+
+
+def test_public_commits_can_bridge_only_exact_next_version():
+    b=seeded()
+    assert b.apply_rest_commit(commit(11))
+    assert b.apply_rest_commit(commit(12,bids=[[100,7,1]]))
+    assert b.version==12
+    assert b.continuous_updates==0
+    with pytest.raises(V40DepthWsUntrusted,match="NO_CONTIGUOUS_FRESH_BOOK"):
+        b.validated_readonly_depth(now_ms=2100)
+    assert b.apply_push(update(begin=13,end=14,ts=2100),now_ms=2150)
+    q=b.validated_readonly_depth(now_ms=2150)
+    assert q["version"]==14
+    assert q["bids"][0][:2]==["100","7"]
+    assert q["entry_allowed"] is False
+
+
+@pytest.mark.parametrize("rows,reason",[
+    ([commit(12)],"WS_DEPTH_COMMIT_NONCONTIGUOUS"),
+    ([commit(11)],"WS_DEPTH_COMMIT_CATCHUP_INCOMPLETE"),
+    ([commit(11),commit(13)],"WS_DEPTH_COMMIT_NONCONTIGUOUS"),
+])
+@pytest.mark.asyncio
+async def test_missing_public_depth_commit_is_not_filled_in(rows,reason):
+    ws=FakeWs(update(begin=13,end=14,ts=2100))
+    http=RecoverCommitsHTTP(rows)
+    result=await diagnose_futures_ws_depth(
+        SYM,http=http,connect=lambda *a,**k:ws,
+        clock_ms=lambda:2150,
+    )
+    assert result["status"]==reason
+    assert len([x for x in http.calls if "/depth_commits/" in x[0]])==1
+    assert result["exchange_posts"]==0
+    assert result["entry_allowed"] is False
+
+
+@pytest.mark.asyncio
+async def test_real_shape_rest_commits_recover_pb_gap_and_match_final_rest_book():
+    ws=FakeWs(update(begin=13,end=14,ts=2100))
+    http=RecoverCommitsHTTP([commit(11),commit(12)],matched_version=14)
+    result=await diagnose_futures_ws_depth(
+        SYM,http=http,connect=lambda *a,**k:ws,
+        clock_ms=lambda:2150,
+    )
+    assert result["status"]=="V40_DEPTH_WS_CONTIGUOUS_REST_MATCH_READONLY"
+    assert result["version"]==14
+    assert result["rest_same_version"] is True
+    assert result["rest_top_levels_match"] is True
+    assert len(http.calls)==3
+    assert http.calls[1]==(
+        "/api/v1/contract/depth_commits/"+SYM+"/1000",None,
+    )
+    assert result["exchange_posts"]==0
+    assert result["entry_allowed"] is False
