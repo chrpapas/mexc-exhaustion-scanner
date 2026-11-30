@@ -64,6 +64,7 @@ _SAFE_SNAPSHOT_NONREADY=frozenset({
     "LEDGER_READ_OR_CONTRACT_FAILED",
     "ACCOUNT_EXCEEDS_FOUR_SLOTS",
     "INVENTORY_READ_OR_FORMAT_FAILED",
+    "FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING",
     "ORIGIN_ORDER_UNAVAILABLE",
     "CHECKPOINT_IDENTITY_INVALID",
     "RECOVERY_BOOKEND_READ_FAILED",
@@ -175,6 +176,52 @@ async def observe_v40_account_and_owned(
             hedge_mode_verified=True,
             incident_alert=False,
             ledger_provenance_verified=True,
+        )
+    # The executor's own SUBMITTING intent must not be mistaken for a
+    # historical CLOSED trade. A special noncritical heartbeat is possible
+    # ONLY while a fully stable signed-GET wallet is FLAT, the immutable
+    # ledger is unchanged, and exactly one bounded, current leader-fenced
+    # staged order (zero or one own dispatch claim) is proven by SQL.
+    # This does NOT mean the account is ready for another new entry.
+    if snapshot.status=="FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING":
+        try:
+            from app.t100_v40_fenced_pending_guardian import (
+                read_fenced_pending_proof,
+            )
+            from app.t100_live_four_slot_snapshot_coordinator import (
+                _ledger_digest,
+            )
+            pending=await read_fenced_pending_proof(ledger.pool)
+            second=await ledger.read_snapshot()
+            if not (
+                pending.exact_pre_post_staged is True
+                and pending.age_seconds is not None
+                and pending.age_seconds<=8
+                and _ledger_digest(second)==snapshot.ledger_hash
+                and type(snapshot.inventory) is dict
+                and snapshot.inventory.get(
+                    "account_wide_completeness_verified"
+                ) is True
+                and snapshot.inventory.get(
+                    "critical_inventory_equal_across_witness_window"
+                ) is True
+                and snapshot.occupied_slots==0
+            ):
+                return _halt(
+                    "V40_GUARDIAN_FENCED_PENDING_PROVENANCE_UNVERIFIED_HALT"
+                )
+        except Exception:
+            return _halt(
+                "V40_GUARDIAN_FENCED_PENDING_PROVENANCE_UNVERIFIED_HALT"
+            )
+        return V40CanaryGuardianHeartbeat(
+            "V40_GUARDIAN_FENCED_STAGED_FLAT_NONAUTHORIZING",
+            monitored_account_flat=True,
+            inventory_two_signed_get_bookends=True,
+            hedge_mode_verified=True,
+            ledger_provenance_verified=True,
+            incident_alert=False,
+            fenced_staged_guardian_verified=True,
         )
     if (
         snapshot.status!="NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING"
