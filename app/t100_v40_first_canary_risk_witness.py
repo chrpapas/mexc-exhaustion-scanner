@@ -349,7 +349,7 @@ class V40FirstCanaryRiskWitness:
             async def read_independent(label:str,call:Any)->Any:
                 began=time.perf_counter_ns()
                 try:
-                    return await call()
+                    return await call
                 except Exception:
                     raise V40CanaryRiskHalted(
                         "V40_CANARY_RISK_"+label+"_UNEXPECTED"
