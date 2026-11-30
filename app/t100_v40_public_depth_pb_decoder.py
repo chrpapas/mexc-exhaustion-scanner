@@ -72,20 +72,23 @@ def decode_mexc_futures_depth_protobuf(frame:bytes,*,symbol:str)->dict[str,Any]:
         message.ParseFromString(frame)
     except (DecodeError,ValueError):
         raise V40PbDepthInvalid("WS_PB_DECODE_FAILED") from None
-    if (
-        message.channel!="push.depth"
-        or message.symbol!=symbol
-        or message.ts<=0
-        or not message.HasField("depthMerge")
-    ):
-        raise V40PbDepthInvalid("WS_PB_CHANNEL_OR_IDENTITY_INVALID")
+    if message.channel!="push.depth":
+        raise V40PbDepthInvalid("WS_PB_NOT_DEPTH_CHANNEL")
+    if message.symbol!=symbol:
+        raise V40PbDepthInvalid("WS_PB_SYMBOL_MISMATCH")
+    if message.ts<=0:
+        raise V40PbDepthInvalid("WS_PB_WRAPPER_TS_INVALID")
+    if not message.HasField("depthMerge"):
+        raise V40PbDepthInvalid("WS_PB_DEPTH_MERGE_MISSING")
     d=message.depthMerge
-    if (
-        d.beginVersion<=0 or d.endVersion<d.beginVersion
-        or d.timestamp<=0 or d.timestamp>message.ts+100
-        or len(d.asks)>200 or len(d.bids)>200
-    ):
-        raise V40PbDepthInvalid("WS_PB_DEPTH_SCHEMA_INVALID")
+    if d.beginVersion<=0 or d.endVersion<d.beginVersion:
+        raise V40PbDepthInvalid("WS_PB_DEPTH_VERSION_RANGE_INVALID")
+    if d.timestamp<=0:
+        raise V40PbDepthInvalid("WS_PB_DEPTH_TIMESTAMP_MISSING")
+    if d.timestamp>message.ts+100:
+        raise V40PbDepthInvalid("WS_PB_DEPTH_TIMESTAMP_FUTURE")
+    if len(d.asks)>200 or len(d.bids)>200:
+        raise V40PbDepthInvalid("WS_PB_DEPTH_LEVELS_OVER_LIMIT")
     def levels(records:Any)->list[list[Any]]:
         out=[]
         for item in records:

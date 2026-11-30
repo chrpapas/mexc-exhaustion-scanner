@@ -258,8 +258,24 @@ async def diagnose_futures_ws_depth(
                     push=decode_mexc_futures_depth_protobuf(
                         frame,symbol=symbol,
                     )
-                except V40PbDepthInvalid:
-                    raise V40DepthWsUntrusted("WS_PB_DEPTH_DECODE_UNVERIFIED") from None
+                except V40PbDepthInvalid as error:
+                    # Decoder errors are a finite set of code-only statuses.
+                    # No exchange frame or exception body is ever logged.
+                    reason=error.args[0] if len(error.args)==1 else None
+                    allowed={
+                        "WS_PB_BINARY_FRAME_INVALID","WS_PB_DECODE_FAILED",
+                        "WS_PB_NOT_DEPTH_CHANNEL","WS_PB_SYMBOL_MISMATCH",
+                        "WS_PB_WRAPPER_TS_INVALID","WS_PB_DEPTH_MERGE_MISSING",
+                        "WS_PB_DEPTH_VERSION_RANGE_INVALID",
+                        "WS_PB_DEPTH_TIMESTAMP_MISSING",
+                        "WS_PB_DEPTH_TIMESTAMP_FUTURE",
+                        "WS_PB_DEPTH_LEVELS_OVER_LIMIT",
+                        "WS_PB_DEPTH_LEVEL_INVALID",
+                    }
+                    raise V40DepthWsUntrusted(
+                        reason if type(reason) is str and reason in allowed
+                        else "WS_PB_DEPTH_DECODE_UNVERIFIED"
+                    ) from None
                 if book.apply_push(push,now_ms=clock()):
                     current=book.validated_readonly_depth(now_ms=clock())
                     # Second REST snapshot is a read-only independent check,

@@ -252,3 +252,23 @@ async def test_text_subscription_ack_does_not_count_as_market_depth():
     )
     assert report["status"]=="V40_DEPTH_WS_CONTIGUOUS_REST_MATCH_READONLY"
     assert not report["entry_allowed"]
+
+
+
+@pytest.mark.asyncio
+async def test_missing_pb_depth_merge_reports_fixed_sanitized_cause():
+    from app.t100_v40_public_depth_pb_decoder import _DEPTH_WRAPPER
+    class NoDepthBinary(FakeWs):
+        async def recv(self):
+            m=_DEPTH_WRAPPER()
+            m.symbol=SYM
+            m.channel="push.depth"
+            m.ts=2050
+            return m.SerializeToString()
+    r=await diagnose_futures_ws_depth(
+        SYM,http=FakeHTTP(),connect=lambda *a,**k:NoDepthBinary(update()),
+        clock_ms=lambda:2100,
+    )
+    assert r["status"]=="WS_PB_DEPTH_MERGE_MISSING"
+    assert r["exchange_posts"]==0
+    assert not r["entry_allowed"]
