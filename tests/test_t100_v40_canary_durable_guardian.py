@@ -484,3 +484,35 @@ def test_explicit_reviewed_generation_starts_flat_without_touching_legacy(monkey
     assert first["status"]=="V40_AUDITED_GUARDIAN_REVIEWED_SCOPE_ACTIVE"
     assert first["old_latch_untouched"] is True
     assert first["live_authorization"] is False
+
+
+
+def _fenced_pending_heartbeat(*,certified=True):
+    return V40CanaryGuardianHeartbeat(
+        "V40_GUARDIAN_FENCED_STAGED_FLAT_NONAUTHORIZING",
+        monitored_account_flat=True,
+        inventory_two_signed_get_bookends=True,
+        hedge_mode_verified=True,
+        ledger_provenance_verified=True,
+        fenced_staged_guardian_verified=certified,
+        incident_alert=False,
+    )
+
+
+def test_verified_fenced_pending_heartbeat_not_false_critical_and_never_authorizes():
+    report,db,_,_=asyncio.run(run_one([
+        _fenced_pending_heartbeat(),
+    ]))
+    assert report.status=="OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING"
+    assert report.critical_latched is False
+    assert report.account_flat_two_get is False
+    assert report.entry_allowed is False and report.live_authorization is False
+
+
+def test_unverified_fenced_claim_still_generates_durable_critical():
+    report,db,_,_=asyncio.run(run_one([
+        _fenced_pending_heartbeat(certified=False),
+    ]))
+    assert report.status=="OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert report.critical_latched is True
+    assert report.entry_allowed is False
