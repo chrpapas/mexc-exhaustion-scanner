@@ -53,6 +53,9 @@ class V40CanaryGuardianHeartbeat:
     # account; no leverage/margin tier or trading authorization inferred.
     owned_cross_positions_count: int=0
     all_owned_cross_native_market_sl_verified: bool=False
+    # Nonauthorizing proof that the account is FLAT and exactly one
+    # fresh, fenced, SQL-staged own entry is in flight; not a new-entry pass.
+    fenced_staged_guardian_verified: bool=False
 
 
 class AccountProbe(Protocol):
