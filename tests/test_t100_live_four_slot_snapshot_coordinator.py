@@ -172,6 +172,42 @@ class FourSlotSnapshotTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(result.entry_allowed)
 
+    async def test_verified_reviewed_tag_abort_is_flat_without_pretending_fill(self):
+        from types import SimpleNamespace
+        self.reset(0)
+        self.ledger.first=replace(self.ledger.first,intents=[{
+            "symbol":"TAG_USDT","external_oid":"t100v1e756",
+            "exchange_order_id":None,"volume_contracts":D("1"),
+            "stop_price":D("175"),"state":"REVIEW",
+        }])
+        self.ledger.last=copy.deepcopy(self.ledger.first)
+        async def independent_cert():
+            return SimpleNamespace(
+                status="V40_TAG756_SINGLE_REVIEWED_ABORT_NO_DISPATCH_CERTIFIED_READONLY",
+                verified=True,live_authorization=False,
+                entry_allowed=False,mexc_posts=0,database_writes=0,
+            )
+        self.ledger.audit_verified_tag756_no_dispatch_abort=independent_cert
+        r=await self.coordinator.inspect()
+        self.assertEqual(r.status,"FLAT_OBSERVED_NONAUTHORIZING")
+        self.assertFalse(r.entry_allowed)
+        self.assertFalse(r.live_authorization)
+        self.assertEqual(self.venue.order_reads,0)
+        self.assertEqual(self.venue.positions_reads,2)
+
+    async def test_unverified_reviewed_tag_abort_never_becomes_flat(self):
+        self.reset(0)
+        self.ledger.first=replace(self.ledger.first,intents=[{
+            "symbol":"TAG_USDT","external_oid":"t100v1e756",
+            "exchange_order_id":None,"volume_contracts":D("1"),
+            "stop_price":D("175"),"state":"REVIEW",
+        }])
+        self.ledger.last=copy.deepcopy(self.ledger.first)
+        r=await self.coordinator.inspect()
+        self.assertEqual(r.status,"FLAT_REVIEWED_ABORT_NOT_CERTIFIED_NO_AUTHORIZATION")
+        self.assertFalse(r.entry_allowed)
+        self.assertFalse(r.live_authorization)
+
     async def test_three_slots_match_order_position_stop_and_checkpoint(self):
         r = await self.coordinator.inspect()
         self.assertEqual(r.status, "NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING")
