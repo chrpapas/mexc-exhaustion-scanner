@@ -255,12 +255,25 @@ def assess_v40_first_canary_risk(
     if dayloss<0 or dayloss>=_MAX_NOTIONAL:
         return block("V40_CANARY_RISK_DAILY_LOSS_CAP_REACHED")
     if not (
-        journal.status==_JOURNAL_STATUS
+        journal.status in (
+            _JOURNAL_STATUS,
+            "V40_FIRST_POSITION_ONLY_REVIEWED_NO_DISPATCH_ABORT_AND_READONLY",
+        )
         and journal.runtime_role_verified is True
         and journal.repeatable_read_readonly_verified is True
         and journal.v40_tables_observed is True
         and journal.v40_dispatch_state_unresolved_absent is True
-        and journal.v40_no_prior_claims_or_slots is True
+        and (
+            (journal.status==_JOURNAL_STATUS
+             and journal.v40_no_prior_claims_or_slots is True
+             and journal.sole_reviewed_no_dispatch_abort_verified is False)
+            or (
+                journal.status==
+                "V40_FIRST_POSITION_ONLY_REVIEWED_NO_DISPATCH_ABORT_AND_READONLY"
+                and journal.v40_no_prior_claims_or_slots is False
+                and journal.sole_reviewed_no_dispatch_abort_verified is True
+            )
+        )
         and journal.legacy_unresolved_absent is True
         and journal.first_position_journal_clear is True
         and journal.database_writes==0 and journal.mexc_posts==0

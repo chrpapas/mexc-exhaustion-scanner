@@ -408,6 +408,16 @@ async def run_live_worker(
         )
         venue_audit=await run_tag756_venue_forensic_once(env)
         print(json.dumps(venue_audit,sort_keys=True),flush=True)
+    if env.get("T100_V40_TAG756_NO_DISPATCH_ABORT_APPROVED")=="true":
+        # Explicit one-shot *nontrade* SQL compensation only. It has its
+        # own TWO signed venue history/account bookends and serializable
+        # account lock, all-or-nothing exact TAG #756 DB predicate.
+        # No order, latch clear, signal replay, or new entry authority.
+        from app.t100_v40_tag756_no_dispatch_abort import (
+            run_tag756_one_shot_abort_from_env,
+        )
+        abort=await run_tag756_one_shot_abort_from_env(env)
+        print(json.dumps(asdict(abort),sort_keys=True),flush=True)
     count=0
     rejected_signal_ids:set[int]=set()
     # Shadow-only: 1 public BTC transport heartbeat every ~5 minutes,

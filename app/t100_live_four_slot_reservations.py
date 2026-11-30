@@ -52,8 +52,24 @@ WHERE state <> 'RELEASED'
 ORDER BY signal_id FOR UPDATE
 """
 UNRESOLVED_INTENTS_SQL = """
-SELECT count(*) FROM public.t100_live_order_intents
-WHERE state IN ('PREPARED','SUBMITTING','UNKNOWN','REVIEW')
+SELECT count(*) FROM public.t100_live_order_intents AS i
+WHERE i.state IN ('PREPARED','SUBMITTING','UNKNOWN','REVIEW')
+AND NOT (
+    i.signal_id=756 AND i.symbol='TAG_USDT'
+    AND i.state='REVIEW'
+    AND i.failure_reason='V40_ABORTED_BEFORE_DISPATCH_TAG756_NO_MEXC_ORDER_HISTORY'
+    AND i.exchange_order_id IS NULL
+    AND EXISTS(
+       SELECT 1 FROM public.t100_live_v40_slot_reservations AS s
+       WHERE s.signal_id=i.signal_id
+         AND s.external_oid=i.external_oid
+         AND s.symbol=i.symbol AND s.state='RELEASED'
+    )
+    AND NOT EXISTS(
+       SELECT 1 FROM public.t100_live_v40_dispatch_claims AS c
+       WHERE c.signal_id=i.signal_id
+    )
+)
 """
 UNRESOLVED_STOPS_SQL = """
 SELECT count(*) FROM public.t100_live_stop_amendments

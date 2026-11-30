@@ -312,6 +312,47 @@ class FourSlotSnapshotCoordinator:
         if n != len(checkpoints):
             return FourSlotSnapshotResult("UNOWNED_OR_MISSING_CHECKPOINTS")
         if n == 0:
+            # A reviewed NONTRADE abort is not a CLOSED position. Its one
+            # historical REVIEW intent and RELEASED slot are acceptable for
+            # a flat wallet ONLY with an independent exact SQL no-claim,
+            # no-position, no-other-intent certificate. The two signed
+            # account bookends and identical ledger digest were already
+            # proven above. No fabricated fill/accounting is created.
+            if (
+                not first.checkpoints
+                and not first.revisions
+                and not first.stop_amendments
+                and len(first.intents)==1
+                and type(first.intents[0]) is dict
+                and first.intents[0].get("state")=="REVIEW"
+                and first.intents[0].get("symbol")=="TAG_USDT"
+                and first.intents[0].get("exchange_order_id") in (None,"")
+            ):
+                try:
+                    auditor=getattr(
+                        self.ledger,
+                        "audit_verified_tag756_no_dispatch_abort",None,
+                    )
+                    proof=await auditor() if callable(auditor) else None
+                    if (
+                        proof is not None
+                        and proof.status==
+                            "V40_TAG756_SINGLE_REVIEWED_ABORT_NO_DISPATCH_CERTIFIED_READONLY"
+                        and proof.verified is True
+                        and proof.live_authorization is False
+                        and proof.entry_allowed is False
+                        and proof.mexc_posts==proof.database_writes==0
+                    ):
+                        return FourSlotSnapshotResult(
+                            "FLAT_OBSERVED_NONAUTHORIZING",
+                            inventory=report,ledger_hash=first_hash,
+                            critical_inventory_hash=after_hash,
+                        )
+                except Exception:
+                    pass
+                return FourSlotSnapshotResult(
+                    "FLAT_REVIEWED_ABORT_NOT_CERTIFIED_NO_AUTHORIZATION"
+                )
             # A single freshly staged intent is NOT a closed trade, and
             # must never be put through the historical CLOSE archive gate.
             # This is strictly a read-only, double-GET FLAT observation:

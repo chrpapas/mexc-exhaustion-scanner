@@ -106,7 +106,7 @@ def test_claim_or_reservation_ambiguity_is_not_automatically_cleared(monkeypatch
 
 def test_released_slot_is_still_blocking_first_pilot(monkeypatch):
     out=run(Conn(slots=1),monkeypatch)
-    assert out.status=="V40_RUNTIME_JOURNAL_PRIOR_SLOT_REVIEW_REQUIRED"
+    assert out.status=="V40_RUNTIME_JOURNAL_ABORT_NOT_CERTIFIED"
 
 
 @pytest.mark.parametrize("field",m.BASE_FIELDS)
@@ -136,3 +136,33 @@ def test_authenticated_runtime_role_and_readonly_tx_real_adapter_mock(monkeypatc
     assert out.first_position_journal_clear
     assert c.closed is True
     assert "SECRET" not in str(out)
+
+
+
+def test_exact_one_certified_aborted_nontrade_is_not_active_unresolved_journal(monkeypatch):
+    from app.t100_v40_tag756_no_dispatch_abort import NoDispatchAbortAudit
+    import app.t100_v40_tag756_no_dispatch_abort as recovery
+    async def approved(_):
+        return NoDispatchAbortAudit(
+            "V40_TAG756_SINGLE_REVIEWED_ABORT_NO_DISPATCH_CERTIFIED_READONLY",
+            verified=True,
+        )
+    monkeypatch.setattr(recovery,"select_verified_tag_abort",approved)
+    conn=Conn(slots=1,legacy={**LEGACY,"open_intents":1})
+    out=run(conn,monkeypatch)
+    assert out.status=="V40_FIRST_POSITION_ONLY_REVIEWED_NO_DISPATCH_ABORT_AND_READONLY"
+    assert out.sole_reviewed_no_dispatch_abort_verified
+    assert not out.v40_no_prior_claims_or_slots
+    assert out.first_position_journal_clear
+    assert not out.entry_allowed and not out.live_authorization
+
+
+def test_certified_abort_never_excuses_any_additional_pending_intent(monkeypatch):
+    from app.t100_v40_tag756_no_dispatch_abort import NoDispatchAbortAudit
+    import app.t100_v40_tag756_no_dispatch_abort as recovery
+    async def approved(_):
+        return NoDispatchAbortAudit("V40_TAG756_AUDIT",verified=True)
+    monkeypatch.setattr(recovery,"select_verified_tag_abort",approved)
+    out=run(Conn(slots=1,legacy={**LEGACY,"open_intents":2}),monkeypatch)
+    assert out.status=="V40_RUNTIME_JOURNAL_BASE_MUTATIONS_UNRESOLVED"
+    assert not out.first_position_journal_clear
