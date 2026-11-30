@@ -14,6 +14,7 @@ guardian/POST gates still control the actual exchange mutation.
 from __future__ import annotations
 
 import asyncio
+import time
 import json
 import re
 from dataclasses import dataclass,replace
@@ -321,6 +322,7 @@ class V40FirstCanaryRiskWitness:
         get_permissions:Callable[[],Awaitable[V40KeyPermissionObservation]],
         get_daily_loss:Callable[[],Awaitable[V40DailyLossEvidence]],
         get_runtime_journal:Callable[[],Awaitable[V40RuntimeJournalObservation]],
+        timing_sink:Callable[[dict[str,Any]],None]|None=None,
     )->None:
         if type(market) is not MexcV40CandidateMarketWitness:
             raise V40CanaryRiskHalted("V40_CANARY_MARKET_READER_REQUIRED")
@@ -328,6 +330,7 @@ class V40FirstCanaryRiskWitness:
         self._permissions=get_permissions
         self._loss=get_daily_loss
         self._journal=get_runtime_journal
+        self._timing_sink=timing_sink if callable(timing_sink) else None
 
     async def inspect(
         self,signal:V40SourceCandidate,
@@ -337,12 +340,50 @@ class V40FirstCanaryRiskWitness:
             q1=await _fresh_market_observation(
                 self.market,signal,stage=stage,
             )
-            stage="KEY_PERMISSIONS"
-            key=await self._permissions()
-            stage="DAILY_LOSS"
-            history=await self._loss()
-            stage="RUNTIME_JOURNAL"
-            journal=await self._journal()
+            # These three providers are independent GET/SELECT-only
+            # verifications. Wait for ALL to complete, including on error;
+            # never let an unfinished check overlap MARKET_SECOND.
+            # The final separate signed-assets GET deliberately remains
+            # AFTER all three and BEFORE MARKET_SECOND.
+            independent_times:list[dict[str,Any]]=[]
+            async def read_independent(label:str,call:Any)->Any:
+                began=time.perf_counter_ns()
+                try:
+                    return await call
+                except Exception:
+                    raise V40CanaryRiskHalted(
+                        "V40_CANARY_RISK_"+label+"_UNEXPECTED"
+                    ) from None
+                finally:
+                    independent_times.append({
+                        "step":label,
+                        "latency_ms":round(
+                            (time.perf_counter_ns()-began)/1e6,2,
+                        ),
+                    })
+            stage="INDEPENDENT_READS"
+            try:
+                outcomes=await asyncio.gather(
+                    read_independent("KEY_PERMISSIONS",self._permissions()),
+                    read_independent("DAILY_LOSS",self._loss()),
+                    read_independent("RUNTIME_JOURNAL",self._journal()),
+                    return_exceptions=True,
+                )
+                for outcome in outcomes:
+                    if isinstance(outcome,BaseException):
+                        raise outcome
+                key,history,journal=outcomes
+            finally:
+                if self._timing_sink is not None:
+                    try:
+                        self._timing_sink({
+                            "status":"V40_CANARY_INDEPENDENT_READ_TIMINGS",
+                            "symbol":signal.symbol,
+                            "requests":independent_times,
+                            "exchange_posts":0,
+                        })
+                    except Exception:
+                        pass
             stage="SIGNED_ASSETS"
             assets=await self.market.private.raw_account_assets()
             stage="MARKET_SECOND"

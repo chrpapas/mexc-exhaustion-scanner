@@ -142,6 +142,7 @@ def assemble_v40_first_pilot(
     live_transport:LiveMexcAdapter|None=None,
     permit:LiveMutationPermit|None=None,
     risk_witness:V40FirstCanaryRiskWitness|None=None,
+    timing_sink:Callable[[dict[str,Any]],None]|None=None,
 ) -> V40ExecutorAssembly:
     """No-I/O injection of *real* V40 dependencies with strict identity.
 
@@ -222,6 +223,7 @@ def assemble_v40_first_pilot(
     market=MexcV40CandidateMarketWitness(
         private=probe,public=public_get,clock_ms=clock,
         max_book_age_ms=1500,max_cycle_ms=5000,
+        timing_sink=timing_sink,
     )
     coordinator=V40OneShotCoordinator(
         source=PostgresV40Stage2Source(
