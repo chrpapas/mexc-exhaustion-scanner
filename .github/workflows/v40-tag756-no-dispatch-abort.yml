@@ -12,6 +12,7 @@ on:
       - "app/t100_live_four_slot_reservations.py"
       - "app/t100_v40_render_real_canary_worker.py"
       - "tests/test_t100_v40_tag756_no_dispatch_abort.py"
+      - "tests/test_t100_v40_tag756_abort_ephemeral_postgres.py"
       - ".github/workflows/v40-tag756-no-dispatch-abort.yml"
   workflow_dispatch:
 
@@ -42,3 +43,32 @@ jobs:
             tests/test_t100_v40_guardian_ledger_reader.py \
             tests/test_t100_live_v40_entry_coordinator.py \
             tests/test_t100_v40_render_real_canary_worker.py
+
+  real-postgres-abort-on-disposable-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: testonly
+          POSTGRES_DB: mexc_exhaustion
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d mexc_exhaustion"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 20
+    env:
+      V40_EPHEMERAL_PG_ABORT_TEST: "1"
+      V40_EPHEMERAL_PG_ADMIN_DSN: postgresql://postgres:testonly@127.0.0.1:5432/mexc_exhaustion
+      V40_EPHEMERAL_PG_RUNTIME_DSN: postgresql://t100_live_executor_runtime:testonly@127.0.0.1:5432/mexc_exhaustion
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev]"
+      - name: Verify serializable lock, exact two state writes, no claims, immutable no-POST certificate
+        run: python -m pytest -q tests/test_t100_v40_tag756_abort_ephemeral_postgres.py
