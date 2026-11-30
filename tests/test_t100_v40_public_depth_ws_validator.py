@@ -67,7 +67,6 @@ def test_exact_next_version_and_absolute_volume_changes():
 
 @pytest.mark.parametrize("payload",[
     update(begin=12,end=12),
-    update(begin=10,end=12),
     update(symbol="OTHER_USDT"),
     update(ts=1800),
     update(ts=2050,bids=[[101,3,1]]),
@@ -93,7 +92,7 @@ def test_stale_rest_seed_and_stale_push_do_not_initialize():
     with pytest.raises(V40DepthWsUntrusted):
         b.seed_rest(SEED,now_ms=2100)
     b=seeded()
-    with pytest.raises(V40DepthWsUntrusted,match="GAP_OR_STALE_CLOCK"):
+    with pytest.raises(V40DepthWsUntrusted,match="CLOCK_STALE"):
         b.apply_push(update(ts=2100),now_ms=3700)
 
 
@@ -175,7 +174,7 @@ async def test_diagnostic_rejects_gap_without_secret_or_order_mutation():
         SYM,http=FakeHTTP(),connect=lambda *a,**k:ws,
         clock_ms=lambda:2100,
     )
-    assert result["status"]=="WS_DEPTH_GAP_OR_STALE_CLOCK"
+    assert result["status"]=="WS_DEPTH_VERSION_GAP"
     assert result["exchange_posts"]==0
     assert not result["entry_allowed"]
 
@@ -272,3 +271,32 @@ async def test_missing_pb_depth_merge_reports_fixed_sanitized_cause():
     assert r["status"]=="WS_PB_DEPTH_MERGE_MISSING"
     assert r["exchange_posts"]==0
     assert not r["entry_allowed"]
+
+
+
+def test_merged_depth_range_overlapping_rest_seed_without_a_gap_is_valid():
+    b=seeded()
+    # REST snapshot already includes version 10. This merged absolute
+    # update also includes version 10, but covers 11 and 12. Accept it,
+    # unlike a range beginning at 12 that would miss version 11.
+    assert b.apply_push(update(begin=10,end=12,ts=2050,
+                               bids=[[100,7,1]]),now_ms=2100)
+    q=b.validated_readonly_depth(now_ms=2100)
+    assert q["version"]==12
+    assert q["bids"][0][:2]==["100","7"]
+
+
+def test_merged_depth_range_missing_next_version_remains_fail_closed():
+    b=seeded()
+    with pytest.raises(V40DepthWsUntrusted,match="VERSION_GAP"):
+        b.apply_push(update(begin=12,end=15,ts=2100),now_ms=2150)
+    assert b.invalid_reason=="WS_DEPTH_VERSION_GAP"
+    with pytest.raises(V40DepthWsUntrusted):
+        b.validated_readonly_depth(now_ms=2200)
+
+
+def test_compressed_depth_timestamp_regression_never_becomes_fresh_price():
+    b=seeded()
+    with pytest.raises(V40DepthWsUntrusted,match="TIMESTAMP_REGRESSED"):
+        b.apply_push(update(begin=11,end=11,ts=1999),now_ms=2150)
+    assert b.invalid_reason=="WS_DEPTH_TIMESTAMP_REGRESSED"
