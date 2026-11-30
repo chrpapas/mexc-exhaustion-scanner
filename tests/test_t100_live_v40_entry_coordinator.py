@@ -346,9 +346,13 @@ def test_injected_one_shot_ordered_durable_path_with_fresh_recovery(monkeypatch)
     assert outcome.live_authorization is False
     assert log==[
         "source","lease_acquire","snapshot_1","risk_1",
-        "lease_require","reserve","stage","risk_2",
-        "depth","lease_renew","dispatch","reconcile","snapshot_2",
+        "risk_2","depth","lease_renew","lease_require",
+        "reserve","stage","lease_require",
+        "dispatch","reconcile","snapshot_2",
     ]
+    # Regression TAG #756: no journal-empty witness after SQL SUBMITTING.
+    assert log.index("risk_2") < log.index("reserve")
+    assert log.index("depth") < log.index("stage")
     assert "lease_release" not in log
 
 
@@ -365,7 +369,7 @@ def test_reservation_origin_mismatch_stops_before_stage_and_post(monkeypatch):
     assert "lease_release" not in log
 
 
-def test_refresh_contract_terms_changed_after_stage_never_posts(monkeypatch):
+def test_refresh_contract_terms_changed_before_stage_never_posts(monkeypatch):
     log=[]
     patch_release_gates_and_mutations(monkeypatch,log)
     outcome=asyncio.run(controller(
@@ -373,11 +377,11 @@ def test_refresh_contract_terms_changed_after_stage_never_posts(monkeypatch):
     ).run_one(
         permit=None,caps=caps(),parity_report={},holder_id="mock-holder",
     ))
-    assert outcome.status=="V40_CONTRACT_TERMS_CHANGED_AFTER_STAGE_NO_POST"
-    assert "stage" in log and "dispatch" not in log
+    assert outcome.status=="V40_CONTRACT_TERMS_CHANGED_BEFORE_STAGE_NO_POST"
+    assert "stage" not in log and "reserve" not in log and "dispatch" not in log
 
 
-def test_refresh_reduced_equity_blocks_old_notional_after_staging(monkeypatch):
+def test_refresh_reduced_equity_blocks_old_notional_before_staging(monkeypatch):
     log=[]
     patch_release_gates_and_mutations(monkeypatch,log)
     outcome=asyncio.run(controller(
@@ -385,8 +389,8 @@ def test_refresh_reduced_equity_blocks_old_notional_after_staging(monkeypatch):
     ).run_one(
         permit=None,caps=caps(),parity_report={},holder_id="mock-holder",
     ))
-    assert outcome.status=="V40_REFRESHED_V40_CAPACITY_OR_COLLATERAL_REJECTS_POST"
-    assert "stage" in log and "dispatch" not in log
+    assert outcome.status=="V40_REFRESHED_CAPACITY_OR_COLLATERAL_NO_STAGE"
+    assert "stage" not in log and "reserve" not in log and "dispatch" not in log
 
 
 def test_after_commit_uncertified_account_recovery_halts_next_entry(monkeypatch):
@@ -424,12 +428,12 @@ def test_exact_quantity_market_witness_failure_never_claims_or_posts(
     outcome=asyncio.run(controller(log,depth_fault=fault).run_one(
         permit=None,caps=caps(),parity_report={},holder_id="mock-holder",
     ))
-    assert outcome.status=="V40_EXACT_EXECUTABLE_DEPTH_OR_ACCOUNT_UNVERIFIED_FREEZE"
-    assert outcome.reserved and outcome.staged
+    assert outcome.status=="V40_EXACT_DEPTH_UNVERIFIED_BEFORE_STAGE_NO_POST"
+    assert not outcome.reserved and not outcome.staged
     assert outcome.post_attempted is False
     assert "depth" in log
     assert "dispatch" not in log
-    assert "lease_release" not in log
+    assert "lease_release" in log
 
 
 def test_exact_vwap_is_passed_to_dispatch_not_preliminary_top_bid(monkeypatch):
@@ -478,9 +482,9 @@ def test_depth_becomes_stale_during_lease_renewal_and_never_posts(monkeypatch):
         permit=None,caps=caps(),parity_report={},holder_id="mock-holder",
     ))
     assert result.status=="V40_EXACT_EXECUTABLE_DEPTH_STALE_AFTER_LEASE_FREEZE"
-    assert result.staged is True
+    assert result.staged is False
     assert result.post_attempted is False
-    assert "lease_renew" in log and "dispatch" not in log
+    assert "lease_renew" in log and "reserve" not in log and "dispatch" not in log
 
 
 def test_exact_depth_verification_never_upgrades_uncertified_risk_flags():
@@ -686,8 +690,8 @@ def test_first_live_pilot_rechecks_exact_genuine_stage2_before_dispatch(monkeypa
     ))
     assert outcome.status=="V40_ONE_PROTECTED_ENTRY_RECOVERED_NOT_AUTONOMOUS"
     assert log.count("source")==2
-    assert log.index("stage") < log.index("depth") < log.index("dispatch")
-    assert log.index("depth") < log.index("source",1) < log.index("dispatch")
+    assert log.index("depth") < log.index("source",1) < log.index("stage")
+    assert log.index("stage") < log.index("dispatch")
     assert log.count("dispatch")==1
 
 
@@ -727,11 +731,11 @@ def test_first_pilot_source_drift_after_stage_never_creates_exchange_claim(
     outcome=asyncio.run(c.run_one(
         permit=None,caps=caps(),parity_report={},holder_id="mock-holder",
     ))
-    assert outcome.status=="V40_FINAL_STAGE2_CHANGED_OR_EXPIRED_NO_POST_RECONCILE"
-    assert outcome.reserved and outcome.staged
+    assert outcome.status=="V40_FINAL_STAGE2_CHANGED_OR_EXPIRED_BEFORE_STAGE"
+    assert not outcome.reserved and not outcome.staged
     assert outcome.post_attempted is False
     assert outcome.live_authorization is False
-    assert "stage" in log and "depth" in log and "second_source" in log
+    assert "stage" not in log and "depth" in log and "second_source" in log
     assert "dispatch" not in log
     assert "SECRET_POSTGRES_DSN" not in str(outcome)
 
@@ -759,9 +763,9 @@ def test_pinned_same_bar_signal_requires_real_per_signal_transport_context(monke
         monitored_signal_id=first.signal_id,
         monitored_symbol=first.symbol,monitored_tier=first.tier,
     ))
-    assert result.status=="V40_PORTFOLIO_FROZEN_CONTEXT_OR_MARGIN_MISMATCH_NO_POST"
+    assert result.status=="V40_PORTFOLIO_CONTEXT_MARGIN_MISMATCH_BEFORE_STAGE"
     assert result.signal_id==first.signal_id
-    assert result.reserved and result.staged
+    assert not result.reserved and not result.staged
     assert result.post_attempted is False
     assert result.live_authorization is False
     assert log.count("source")==2
@@ -815,8 +819,28 @@ def test_final_same_bar_source_feature_drift_blocks_post_after_sql_stage(monkeyp
         monitored_signal_id=first.signal_id,
         monitored_symbol=first.symbol,monitored_tier=first.tier,
     ))
-    assert result.status=="V40_FINAL_STAGE2_CHANGED_OR_EXPIRED_NO_POST_RECONCILE"
-    assert result.reserved and result.staged
+    assert result.status=="V40_FINAL_STAGE2_CHANGED_OR_EXPIRED_BEFORE_STAGE"
+    assert not result.reserved and not result.staged
     assert result.post_attempted is False
     assert ctrl.source.reads==2
-    assert "stage" in log and "dispatch" not in log
+    assert "stage" not in log and "dispatch" not in log
+
+
+
+def test_second_journal_empty_witness_always_precedes_reserve_and_stage(monkeypatch):
+    log=[]
+    patch_release_gates_and_mutations(monkeypatch,log)
+    class JournalSensitiveRisk(DummyRiskProvider):
+        async def inspect(self,signal):
+            assert "stage" not in self.log
+            assert "reserve" not in self.log
+            return await super().inspect(signal)
+    coord=controller(log)
+    coord.witness=JournalSensitiveRisk(log)
+    report=asyncio.run(coord.run_one(
+        permit=None,caps=caps(),parity_report={},holder_id="mock-holder",
+    ))
+    assert report.status=="V40_ONE_PROTECTED_ENTRY_RECOVERED_NOT_AUTONOMOUS"
+    assert log.count("risk_2")==1
+    assert log.index("risk_2") < log.index("reserve") < log.index("stage")
+    assert log.index("stage") < log.index("dispatch")
