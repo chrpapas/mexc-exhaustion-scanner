@@ -392,6 +392,14 @@ async def run_live_worker(
         "role":"trader",
         "configured":bool(webhook_from_env(env)),
     },sort_keys=True),flush=True)
+    if env.get("T100_V40_TAG756_FORENSIC_READONLY")=="true":
+        # Exactly one SELECT-only incident report at startup. It never
+        # changes the guardian latch, restarts a TAG order or grants a permit.
+        from app.t100_v40_incident_756_forensic_readonly import (
+            run_tag756_forensic_once_from_env,
+        )
+        forensic=await run_tag756_forensic_once_from_env(env)
+        print(json.dumps(forensic,sort_keys=True),flush=True)
     count=0
     rejected_signal_ids:set[int]=set()
     # Shadow-only: 1 public BTC transport heartbeat every ~5 minutes,
