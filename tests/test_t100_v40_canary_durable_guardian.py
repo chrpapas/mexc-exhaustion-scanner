@@ -399,17 +399,38 @@ def test_sticky_latch_keeps_get_monitoring_when_current_account_is_safe():
     assert result.entry_allowed is False and result.live_authorization is False
 
 
-def test_sticky_latch_still_halts_on_new_unsafe_observation():
+def test_sticky_latch_keeps_monitoring_after_new_unsafe_observation():
     db=FakeConnection()
     db.latch=True
     result,db,notifier,logs=asyncio.run(run_one(
         [flat(),exposed(),flat()],db=db,
     ))
-    assert db.revision==2
-    assert len(logs)==2
+    # Durable critical state is preserved, but no intentional worker exit
+    # or restart storm discards subsequent signed-GET observations.
+    assert db.revision==3
+    assert len(logs)==3
+    assert any("OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER" in x for x in logs)
     assert result.critical_latched is True
-    assert result.status=="OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER"
+    assert result.status=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
     assert result.entry_allowed is False
+    assert result.live_authorization is False
+
+
+def test_repeated_current_invalid_tag_state_stays_latched_and_is_monitored():
+    db=FakeConnection()
+    result,db,notifier,logs=asyncio.run(run_one(
+        [exposed(),exposed(),flat()],db=db,
+    ))
+    assert db.revision==3
+    assert len(logs)==3
+    assert sum("OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER" in x
+               for x in logs)==2
+    assert result.status=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+    assert result.critical_latched is True
+    assert result.account_flat_two_get is True
+    assert not result.entry_allowed and not result.live_authorization
+    assert result.mexc_posts==0 and result.trading_database_writes==0
+    assert notifier.sent  # durable incident not suppressed
 
 
 def test_waits_for_exclusive_guardian_lock_handoff_before_any_get():
