@@ -400,6 +400,14 @@ async def run_live_worker(
         )
         forensic=await run_tag756_forensic_once_from_env(env)
         print(json.dumps(forensic,sort_keys=True),flush=True)
+    if env.get("T100_V40_TAG756_VENUE_FORENSIC_READONLY")=="true":
+        # Two scoped, signed MEXC GET-only history/account observations.
+        # No exchange POST, journal mutation, or latch clearance.
+        from app.t100_v40_tag756_venue_history_readonly import (
+            run_tag756_venue_forensic_once,
+        )
+        venue_audit=await run_tag756_venue_forensic_once(env)
+        print(json.dumps(venue_audit,sort_keys=True),flush=True)
     count=0
     rejected_signal_ids:set[int]=set()
     # Shadow-only: 1 public BTC transport heartbeat every ~5 minutes,
