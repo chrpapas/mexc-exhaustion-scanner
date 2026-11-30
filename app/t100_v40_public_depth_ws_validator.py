@@ -26,6 +26,7 @@ from app.t100_v40_public_depth_pb_decoder import (
 
 _WS_HOST="wss://contract.mexc.com/edge?Trans-Protocol=Protobuf"
 _DEPTH_PREFIX="/api/v1/contract/depth/"
+_COMMITS_PREFIX="/api/v1/contract/depth_commits/"
 
 
 class V40DepthWsUntrusted(RuntimeError):
@@ -112,8 +113,53 @@ class V40ReadOnlyDepthBook:
         self.version=snapshot["version"]
         self.timestamp=snapshot["timestamp"]
 
+    def apply_rest_commit(self,commit:dict[str,Any])->bool:
+        """Public MEXC /depth_commits v+1 absolute-quantity recovery.
+
+        A REST commit with any skipped version invalidates immediately.
+        No timestamp is inferred from commits: a later genuine WS push
+        MUST independently prove fresh timestamp and exact contiguous range.
+        """
+        if self.invalid_reason is not None or self.version<=0:
+            raise V40DepthWsUntrusted("WS_DEPTH_COMMIT_BOOK_NOT_SEEDED")
+        if (
+            type(commit) is not dict
+            or type(commit.get("version")) is not int
+            or commit["version"]<=0
+        ):
+            self._invalidate("WS_DEPTH_COMMIT_VERSION_INVALID")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        version=commit["version"]
+        if version<=self.version:
+            return False
+        if version!=self.version+1:
+            self._invalidate("WS_DEPTH_COMMIT_NONCONTIGUOUS")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        try:
+            bids=_levels(commit.get("bids"),zero=True)
+            asks=_levels(commit.get("asks"),zero=True)
+        except V40DepthWsUntrusted:
+            self._invalidate("WS_DEPTH_COMMIT_LEVELS_INVALID")
+            raise
+        candidate_bids=dict(self.bids)
+        candidate_asks=dict(self.asks)
+        for book,changes in ((candidate_bids,bids),(candidate_asks,asks)):
+            for price,qty in changes.items():
+                if qty==0:
+                    book.pop(price,None)
+                else:
+                    book[price]=qty
+        if _book_crossed(candidate_bids,candidate_asks):
+            self._invalidate("WS_DEPTH_COMMIT_CROSSED")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        self.bids=candidate_bids
+        self.asks=candidate_asks
+        self.version=version
+        return True
+
+
     def apply_push(self,push:dict[str,Any],*,now_ms:int)->bool:
-        """Apply only an exact next version range from the futures feed."""
+        """Apply only a complete range covering the next unseen version."""
         if self.invalid_reason is not None:
             raise V40DepthWsUntrusted("WS_DEPTH_INVALIDATED")
         if self.version<=0 or self.timestamp<=0:
@@ -239,6 +285,7 @@ async def diagnose_futures_ws_depth(
                 raise V40DepthWsUntrusted("WS_DEPTH_REST_ENVELOPE_UNVERIFIED")
             book.seed_rest(raw["data"],now_ms=clock())
             deadline=time.monotonic()+timeout_s
+            recovered=False
             while time.monotonic()<deadline:
                 remaining=deadline-time.monotonic()
                 try:
@@ -286,6 +333,47 @@ async def diagnose_futures_ws_depth(
                         reason if type(reason) is str and reason in allowed
                         else "WS_PB_DEPTH_DECODE_UNVERIFIED"
                     ) from None
+                # If the REST seed trails the first merged WS range,
+                # recover ONLY with the venue's documented versioned
+                # /depth_commits public endpoint. Never guess the gaps or
+                # advance from server clock alone. At most one catch-up
+                # request per probe and no order execution.
+                delta=push.get("data",{})
+                if (
+                    type(delta) is dict
+                    and type(delta.get("begin")) is int
+                    and delta["begin"]>book.version+1
+                ):
+                    if recovered:
+                        raise V40DepthWsUntrusted("WS_DEPTH_COMMIT_RECOVERY_EXHAUSTED")
+                    recovered=True
+                    catch=await http.get(
+                        _COMMITS_PREFIX+symbol+"/1000",
+                    )
+                    catch.raise_for_status()
+                    raw_catch=catch.json()
+                    commits=raw_catch.get("data") if type(raw_catch) is dict else None
+                    if (
+                        type(raw_catch) is not dict
+                        or raw_catch.get("success") is not True
+                        or raw_catch.get("code")!=0
+                        or type(commits) is not list
+                        or not 0<len(commits)<=1000
+                    ):
+                        raise V40DepthWsUntrusted("WS_DEPTH_COMMITS_RESPONSE_INVALID")
+                    target_version=delta["begin"]-1
+                    for commit in commits:
+                        if (
+                            type(commit) is dict
+                            and type(commit.get("version")) is int
+                            and commit["version"]>target_version
+                        ):
+                            break
+                        book.apply_rest_commit(commit)
+                        if book.version==target_version:
+                            break
+                    if book.version<target_version:
+                        raise V40DepthWsUntrusted("WS_DEPTH_COMMIT_CATCHUP_INCOMPLETE")
                 if book.apply_push(push,now_ms=clock()):
                     current=book.validated_readonly_depth(now_ms=clock())
                     # Second REST snapshot is a read-only independent check,
