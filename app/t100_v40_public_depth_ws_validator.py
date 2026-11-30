@@ -1,0 +1,266 @@
+"""Experimental, non-authorizing MEXC FUTURES WebSocket depth validator.
+
+The live trading path MUST NOT consume this book for pricing until a
+separate venue-proven integration confirms depth coverage and re-seeding.
+The source is REST depth(/contract/depth) + the futures JSON push.depth
+channel with explicitly version-contiguous BEGIN/END updates. A snapshot
+alone NEVER establishes a maintained WebSocket order book. All operations
+are PUBLIC read-only (one REST GET and one WS subscribe/receive).
+
+Gaps, clock drift, unsupported push format, stale data and changed symbols
+invalidate. Never infer continuity from a larger version alone.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass,field
+from decimal import Decimal as D,InvalidOperation
+import json
+import re
+import time
+from typing import Any,Callable
+
+_WS_HOST="wss://contract.mexc.com/edge"
+_DEPTH_PREFIX="/api/v1/contract/depth/"
+
+
+class V40DepthWsUntrusted(RuntimeError):
+    """Fixed redacted code, no exchange message or account data."""
+
+
+def _positive(raw:Any,*,zero:bool=False)->D:
+    if type(raw) not in (str,int,float):
+        raise V40DepthWsUntrusted("WS_DEPTH_NUMERIC_UNVERIFIED")
+    try:
+        val=D(str(raw))
+    except (InvalidOperation,ValueError):
+        raise V40DepthWsUntrusted("WS_DEPTH_NUMERIC_UNVERIFIED") from None
+    if not val.is_finite() or (val<0 if zero else val<=0):
+        raise V40DepthWsUntrusted("WS_DEPTH_NUMERIC_UNVERIFIED")
+    return val
+
+
+def _levels(raw:Any,*,zero:bool=False)->dict[D,D]:
+    if type(raw) is not list or len(raw)>200:
+        raise V40DepthWsUntrusted("WS_DEPTH_LEVELS_INVALID")
+    levels={}
+    for row in raw:
+        if type(row) is not list or len(row)<2:
+            raise V40DepthWsUntrusted("WS_DEPTH_LEVELS_INVALID")
+        price=_positive(row[0])
+        qty=_positive(row[1],zero=zero)
+        if price in levels:
+            raise V40DepthWsUntrusted("WS_DEPTH_DUPLICATE_PRICE")
+        levels[price]=qty
+    return levels
+
+
+def _book_crossed(bids:dict[D,D],asks:dict[D,D])->bool:
+    return not bids or not asks or max(bids)>=min(asks)
+
+
+@dataclass
+class V40ReadOnlyDepthBook:
+    symbol:str
+    version:int=0
+    timestamp:int=0
+    bids:dict[D,D]=field(default_factory=dict)
+    asks:dict[D,D]=field(default_factory=dict)
+    continuous_updates:int=0
+    invalid_reason:str|None=None
+
+    def __post_init__(self)->None:
+        if type(self.symbol) is not str or re.fullmatch(
+            r"[A-Z0-9]+_USDT",self.symbol
+        ) is None:
+            raise V40DepthWsUntrusted("WS_DEPTH_SYMBOL_INVALID")
+
+    def _invalidate(self,reason:str)->None:
+        self.invalid_reason=reason
+        self.bids.clear()
+        self.asks.clear()
+
+    def seed_rest(self,snapshot:dict[str,Any],*,now_ms:int)->None:
+        """REST snapshot MUST be captured after the WS subscription was sent."""
+        if self.invalid_reason is not None:
+            raise V40DepthWsUntrusted("WS_DEPTH_RESEED_NEW_INSTANCE_REQUIRED")
+        if (
+            type(snapshot) is not dict
+            or type(snapshot.get("version")) is not int
+            or snapshot["version"]<=0
+            or type(snapshot.get("timestamp")) is not int
+            or type(now_ms) is not int
+            or not 0<=now_ms-snapshot["timestamp"]<=1500
+        ):
+            self._invalidate("WS_DEPTH_REST_SEED_STALE_OR_INVALID")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        try:
+            bids=_levels(snapshot.get("bids"))
+            asks=_levels(snapshot.get("asks"))
+        except V40DepthWsUntrusted:
+            self._invalidate("WS_DEPTH_REST_SEED_LEVELS_INVALID")
+            raise
+        if _book_crossed(bids,asks):
+            self._invalidate("WS_DEPTH_REST_SEED_CROSSED")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        self.bids=bids
+        self.asks=asks
+        self.version=snapshot["version"]
+        self.timestamp=snapshot["timestamp"]
+
+    def apply_push(self,push:dict[str,Any],*,now_ms:int)->bool:
+        """Apply only an exact next version range from the futures feed."""
+        if self.invalid_reason is not None:
+            raise V40DepthWsUntrusted("WS_DEPTH_INVALIDATED")
+        if self.version<=0 or self.timestamp<=0:
+            raise V40DepthWsUntrusted("WS_DEPTH_REST_SEED_REQUIRED")
+        if type(push) is not dict or push.get("channel")!="push.depth":
+            return False
+        data=push.get("data")
+        if (
+            push.get("symbol")!=self.symbol
+            or type(data) is not dict
+            or type(data.get("begin")) is not int
+            or type(data.get("end")) is not int
+            or type(push.get("ts")) is not int
+            or type(now_ms) is not int
+        ):
+            self._invalidate("WS_DEPTH_PUSH_IDENTITY_OR_SCHEMA_INVALID")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        begin,end,ts=data["begin"],data["end"],push["ts"]
+        if end<=self.version:
+            # Old push already represented by the current REST snapshot.
+            return False
+        if (
+            begin!=self.version+1
+            or end<begin
+            or ts<self.timestamp
+            or not 0<=now_ms-ts<=1500
+        ):
+            self._invalidate("WS_DEPTH_GAP_OR_STALE_CLOCK")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        try:
+            bids=_levels(data.get("bids"),zero=True)
+            asks=_levels(data.get("asks"),zero=True)
+        except V40DepthWsUntrusted:
+            self._invalidate("WS_DEPTH_PUSH_LEVELS_INVALID")
+            raise
+        candidate_bids=dict(self.bids)
+        candidate_asks=dict(self.asks)
+        for current,change in ((candidate_bids,bids),(candidate_asks,asks)):
+            for price,qty in change.items():
+                if qty==0:
+                    current.pop(price,None)
+                else:
+                    current[price]=qty
+        if _book_crossed(candidate_bids,candidate_asks):
+            self._invalidate("WS_DEPTH_PUSH_CROSSED")
+            raise V40DepthWsUntrusted(self.invalid_reason)
+        self.bids=candidate_bids
+        self.asks=candidate_asks
+        self.version=end
+        self.timestamp=ts
+        self.continuous_updates+=1
+        return True
+
+    def validated_readonly_depth(self,*,now_ms:int,max_levels:int=100)->dict[str,Any]:
+        """Never authorizes a trade. Caller must separately prove quantity."""
+        if (
+            self.invalid_reason is not None
+            or self.continuous_updates<1
+            or type(now_ms) is not int
+            or not 0<=now_ms-self.timestamp<=1500
+            or type(max_levels) is not int or not 1<=max_levels<=100
+            or _book_crossed(self.bids,self.asks)
+        ):
+            raise V40DepthWsUntrusted("WS_DEPTH_NO_CONTIGUOUS_FRESH_BOOK")
+        return {
+            "symbol":self.symbol,
+            "timestamp":self.timestamp,
+            "version":self.version,
+            "bids":[[str(p),str(q),1] for p,q in
+                    sorted(self.bids.items(),reverse=True)[:max_levels]],
+            "asks":[[str(p),str(q),1] for p,q in
+                    sorted(self.asks.items())[:max_levels]],
+            "entry_allowed":False,"live_authorization":False,
+        }
+
+
+async def diagnose_futures_ws_depth(
+    symbol:str,*,http:Any,clock_ms:Callable[[],int]|None=None,
+    connect:Any=None,timeout_s:float=4.,
+)->dict[str,Any]:
+    """One-shot read-only WS+REST diagnostic, NOT an execution price source.
+
+    No bearer tokens, private subscriptions, STOP, ORDER, SQL, or MEXC POST.
+    Returns only redacted fixed statuses. Never exposes raw WS/HTTP errors.
+    """
+    book=V40ReadOnlyDepthBook(symbol)
+    clock=clock_ms or (lambda:int(time.time()*1000))
+    if not 0<timeout_s<=5.:
+        raise V40DepthWsUntrusted("WS_DEPTH_DIAGNOSTIC_TIMEOUT_INVALID")
+    if connect is None:
+        import websockets
+        connect=websockets.connect
+    try:
+        async with connect(
+            _WS_HOST,open_timeout=2.,ping_interval=15.,max_size=262144,
+        ) as ws:
+            await ws.send(json.dumps({
+                "method":"sub.depth",
+                "param":{"symbol":symbol,"compress":False},
+            },separators=(",",":")))
+            # After subscribe, capture a real REST snapshot. Any pushes
+            # arriving during this GET queue at the WS; versions <= seed
+            # are discarded; a gap forces a new independent re-seed.
+            response=await http.get(_DEPTH_PREFIX+symbol,params={"limit":"100"})
+            response.raise_for_status()
+            raw=response.json()
+            if (
+                type(raw) is not dict
+                or raw.get("success") is not True
+                or raw.get("code")!=0
+                or type(raw.get("data")) is not dict
+            ):
+                raise V40DepthWsUntrusted("WS_DEPTH_REST_ENVELOPE_UNVERIFIED")
+            book.seed_rest(raw["data"],now_ms=clock())
+            deadline=time.monotonic()+timeout_s
+            while time.monotonic()<deadline:
+                remaining=deadline-time.monotonic()
+                try:
+                    frame=await asyncio.wait_for(ws.recv(),timeout=remaining)
+                except asyncio.TimeoutError:
+                    break
+                if type(frame) is not str or len(frame)>262144:
+                    raise V40DepthWsUntrusted("WS_DEPTH_JSON_FRAME_INVALID")
+                try:
+                    push=json.loads(frame)
+                except (ValueError,TypeError):
+                    raise V40DepthWsUntrusted("WS_DEPTH_JSON_FRAME_INVALID") from None
+                if book.apply_push(push,now_ms=clock()):
+                    book.validated_readonly_depth(now_ms=clock())
+                    return {
+                        "status":"V40_DEPTH_WS_CONTIGUOUS_FRESH_READONLY",
+                        "symbol":symbol,
+                        "updates":book.continuous_updates,
+                        "version":book.version,
+                        "book_age_ms":clock()-book.timestamp,
+                        "exchange_posts":0,
+                        "entry_allowed":False,"live_authorization":False,
+                    }
+    except V40DepthWsUntrusted as e:
+        return {
+            "status":str(e),"symbol":symbol,"exchange_posts":0,
+            "entry_allowed":False,"live_authorization":False,
+        }
+    except Exception:
+        return {
+            "status":"WS_DEPTH_TRANSPORT_UNVERIFIED",
+            "symbol":symbol,"exchange_posts":0,
+            "entry_allowed":False,"live_authorization":False,
+        }
+    return {
+        "status":"WS_DEPTH_NO_CONTIGUOUS_PUSH",
+        "symbol":symbol,"exchange_posts":0,
+        "entry_allowed":False,"live_authorization":False,
+    }
