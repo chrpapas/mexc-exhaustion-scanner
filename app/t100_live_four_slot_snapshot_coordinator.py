@@ -312,6 +312,29 @@ class FourSlotSnapshotCoordinator:
         if n != len(checkpoints):
             return FourSlotSnapshotResult("UNOWNED_OR_MISSING_CHECKPOINTS")
         if n == 0:
+            # A single freshly staged intent is NOT a closed trade, and
+            # must never be put through the historical CLOSE archive gate.
+            # This is strictly a read-only, double-GET FLAT observation:
+            # external fencing/lease/claim provenance is checked separately
+            # by the independent guardian. No entry permission here.
+            if (
+                not first.checkpoints
+                and not first.revisions
+                and not first.stop_amendments
+                and len(first.intents)==1
+                and type(first.intents[0]) is dict
+                and first.intents[0].get("state")=="SUBMITTING"
+                and first.intents[0].get("exchange_order_id") in (None,"")
+                and type(first.intents[0].get("symbol")) is str
+                and type(first.intents[0].get("external_oid")) is str
+                and len(first.intents[0]["external_oid"])>=8
+            ):
+                return FourSlotSnapshotResult(
+                    "FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING",
+                    occupied_slots=0,
+                    inventory=report,ledger_hash=first_hash,
+                    critical_inventory_hash=after_hash,
+                )
             # Closed histories remain immutable forever. A flat wallet
             # with old trade history is allowed only after a second,
             # independently READ-ONLY, full archive/finality audit.
