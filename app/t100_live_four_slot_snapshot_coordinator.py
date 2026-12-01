@@ -478,10 +478,15 @@ class FourSlotSnapshotCoordinator:
                             i for i in first.intents
                             if i is not prior_reviewed[0]
                         ]
-                    archived=await audit_method(
-                        expected_intents=archive_intents,
-                        retained_nontrade_verified=retained_verified,
-                    )
+                    if retained_verified:
+                        archived=await audit_method(
+                            expected_intents=archive_intents,
+                            retained_nontrade_verified=True,
+                        )
+                    else:
+                        archived=await audit_method(
+                            expected_intents=archive_intents,
+                        )
                 except Exception:
                     return FourSlotSnapshotResult(
                         "FLAT_HISTORY_ARCHIVED_AUDIT_UNAVAILABLE"
