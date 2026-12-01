@@ -43,6 +43,26 @@ SELECT
     (SELECT count(*) FROM public.t100_live_v40_slot_reservations)::int AS slot_count,
     (SELECT count(*) FROM public.t100_live_order_intents)::int AS intent_count,
     (SELECT count(*) FROM public.t100_live_v40_dispatch_claims)::int AS claim_count,
+    (SELECT count(*)::int
+       FROM public.t100_live_order_intents AS previous
+       JOIN public.t100_live_v40_slot_reservations AS oldslot
+         ON oldslot.signal_id=previous.signal_id
+        AND oldslot.symbol=previous.symbol
+        AND oldslot.external_oid=previous.external_oid
+       WHERE previous.signal_id=756 AND previous.symbol='TAG_USDT'
+         AND previous.external_oid='__TAG756_OID__'
+         AND previous.state='REVIEW'
+         AND previous.failure_reason='__TAG756_ABORT_REASON__'
+         AND previous.exchange_order_id IS NULL
+         AND oldslot.state='RELEASED'
+         AND NOT EXISTS (
+           SELECT 1 FROM public.t100_live_v40_dispatch_claims AS oldclaim
+            WHERE oldclaim.signal_id=756
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM public.t100_live_position_checkpoints AS oldcp
+            WHERE oldcp.external_oid=previous.external_oid
+         )) AS prior_verified_nontrade_count,
     (SELECT count(*) FROM public.t100_live_position_checkpoints
        WHERE lifecycle_state<>'CLOSED')::int AS checkpoint_count,
     (SELECT count(*) FROM public.t100_live_stop_amendments
@@ -65,6 +85,13 @@ WHERE s.state='SUBMITTING' AND i.state='SUBMITTING'
 ORDER BY s.signal_id
 LIMIT 2
 """
+
+
+# The sole historical REVIEW is a certified nontrade, never a live slot.
+from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID, ABORT_REASON
+_PENDING_SQL=_PENDING_SQL.replace("__TAG756_OID__",EXACT_OID).replace(
+    "__TAG756_ABORT_REASON__",ABORT_REASON,
+)
 
 
 @dataclass(frozen=True)
@@ -138,9 +165,20 @@ def classify_verified_pending_rows(
     if (
         not (claimed or no_claim)
         or type(r["slot_count"]) is not int
-        or r["slot_count"]!=1
+        or type(r["prior_verified_nontrade_count"]) is not int
+        or (
+            r["slot_count"]==1
+            and (r["intent_count"]!=1
+                 or r["prior_verified_nontrade_count"]!=0)
+        )
+        or (
+            r["slot_count"]==2
+            and (r["intent_count"]!=2
+                 or r["prior_verified_nontrade_count"]!=1
+                 or r["signal_id"]==756)
+        )
+        or r["slot_count"] not in (1,2)
         or type(r["intent_count"]) is not int
-        or r["intent_count"]!=1
         or type(r["claim_count"]) is not int
         or r["claim_count"]!=(1 if claimed else 0)
         or any(
