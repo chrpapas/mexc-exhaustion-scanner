@@ -8,7 +8,7 @@ import pytest
 
 from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_role_preflight import TARGET_ROLE
-from app.t100_v40_guardian_recovery_008 import ACTIVE_REVIEWED_SCOPE
+from app.t100_v40_guardian_recovery_009 import ACTIVE_REVIEWED_SCOPE
 from app.t100_v40_guardian_post_gate import (
     PostgresV40GuardianPostGate,
 )
@@ -155,6 +155,7 @@ def _claimed_row():
         "lease_fencing_token":7,"lease_current":True,
         "slot_age_s":D("0.25"),"intent_age_s":D("0.25"),
         "slot_count":1,"intent_count":1,"claim_count":1,
+        "prior_verified_nontrade_count":0,
         "checkpoint_count":0,"unresolved_stops":0,
         "legacy_parents":0,"legacy_children":0,
     }

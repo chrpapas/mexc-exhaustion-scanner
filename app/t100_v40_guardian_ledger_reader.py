@@ -57,6 +57,15 @@ class PostgresV40GuardianLedgerReader:
             self.pool,guardian_role=True,
         )
 
+    async def audit_tag756_retained_nontrade_history(self):
+        """Read-only verify the historical abort before ignoring REVIEW."""
+        from app.t100_v40_tag756_no_dispatch_abort import (
+            read_tag756_retained_nontrade_history,
+        )
+        return await read_tag756_retained_nontrade_history(
+            self.pool,guardian_role=True,
+        )
+
     async def read_snapshot(self)->LedgerSnapshot:
         try:
             async with self.pool.acquire() as conn:
@@ -112,4 +121,50 @@ class PostgresV40GuardianLedgerReader:
         except Exception:
             raise V40GuardianLedgerHalted(
                 "V40_GUARDIAN_RESTRICTED_DB_READ_FAILED"
+            ) from None
+
+    async def audit_archived_close_history(
+        self, *,expected_intents:list[dict[str,Any]],
+        retained_nontrade_verified:bool=False,
+    ):
+        """Independent guardian-role SELECT-only archive finality proof."""
+        from app.t100_v40_unreleased_closed_history_audit import (
+            ARCHIVE_COUNTS_SQL,ARCHIVE_ROWS_SQL,verify_closed_archive_rows,
+        )
+        try:
+            async with self.pool.acquire() as conn:
+                async with conn.transaction(
+                    isolation="repeatable_read",readonly=True,
+                ):
+                    if not (
+                        await conn.fetchval("SELECT current_user")
+                            ==V40_GUARDIAN_READER_ROLE
+                        and await conn.fetchval("SELECT current_database()")
+                            ==EXPECTED_DATABASE
+                        and await conn.fetchval(
+                            "SELECT current_setting('transaction_read_only')"
+                        )=="on"
+                        and await conn.fetchval(
+                            "SELECT current_setting('transaction_isolation')"
+                        )=="repeatable read"
+                    ):
+                        raise V40GuardianLedgerHalted(
+                            "V40_GUARDIAN_ARCHIVE_RESTRICTED_ROLE_REQUIRED"
+                        )
+                    counts=await conn.fetchrow(ARCHIVE_COUNTS_SQL)
+                    rows=await conn.fetch(ARCHIVE_ROWS_SQL)
+                    if counts is None or type(rows) not in (list,tuple):
+                        raise V40GuardianLedgerHalted(
+                            "V40_GUARDIAN_ARCHIVE_ROWS_INVALID"
+                        )
+                    return verify_closed_archive_rows(
+                        expected_intents=expected_intents,
+                        counts=dict(counts),rows=[dict(r) for r in rows],
+                        retained_nontrade_verified=retained_nontrade_verified,
+                    )
+        except V40GuardianLedgerHalted:
+            raise
+        except Exception:
+            raise V40GuardianLedgerHalted(
+                "V40_GUARDIAN_ARCHIVE_READONLY_AUDIT_FAILED"
             ) from None

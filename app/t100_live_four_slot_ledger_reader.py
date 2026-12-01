@@ -71,6 +71,15 @@ class PostgresFourSlotLedgerReader:
             self.pool,guardian_role=False,
         )
 
+    async def audit_tag756_retained_nontrade_history(self):
+        """Read-only verify the historical abort before ignoring REVIEW."""
+        from app.t100_v40_tag756_no_dispatch_abort import (
+            read_tag756_retained_nontrade_history,
+        )
+        return await read_tag756_retained_nontrade_history(
+            self.pool,guardian_role=False,
+        )
+
     async def read_snapshot(self) -> LedgerSnapshot:
         try:
             async with self.pool.acquire() as conn:
@@ -115,6 +124,7 @@ class PostgresFourSlotLedgerReader:
 
     async def audit_archived_close_history(
         self, *, expected_intents: list[dict[str,Any]],
+        retained_nontrade_verified:bool=False,
     ) -> V40ArchivedHistoryAudit:
         """A second restricted SELECT transaction independently audits all history.
 
@@ -150,6 +160,7 @@ class PostgresFourSlotLedgerReader:
                     return verify_closed_archive_rows(
                         expected_intents=expected_intents,
                         counts=dict(counts),rows=[dict(row) for row in rows],
+                        retained_nontrade_verified=retained_nontrade_verified,
                     )
         except FourSlotLedgerReadHalted:
             raise
