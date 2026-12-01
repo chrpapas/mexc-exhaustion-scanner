@@ -208,6 +208,65 @@ class FourSlotSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(r.entry_allowed)
         self.assertFalse(r.live_authorization)
 
+    async def test_next_staged_entry_accepts_only_independently_certified_tag_nontrade(self):
+        from types import SimpleNamespace
+        from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID
+        self.reset(0)
+        self.ledger.first=replace(self.ledger.first,intents=[
+            {"symbol":"TAG_USDT","external_oid":EXACT_OID,
+             "exchange_order_id":None,"volume_contracts":D("1"),
+             "stop_price":D("175"),"state":"REVIEW"},
+            {"symbol":"OTHER_USDT","external_oid":"t100nextpilot",
+             "exchange_order_id":None,"volume_contracts":D("1"),
+             "stop_price":D("175"),"state":"SUBMITTING"},
+        ])
+        self.ledger.last=copy.deepcopy(self.ledger.first)
+        result=await self.coordinator.inspect()
+        self.assertEqual(
+            result.status,
+            "FLAT_TAG756_RETAINED_NONTRADE_WITH_STAGED_UNVERIFIED",
+        )
+        async def historical_proof():
+            return SimpleNamespace(
+                status="V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY",
+                verified=True,entry_allowed=False,live_authorization=False,
+                mexc_posts=0,database_writes=0,
+            )
+        self.ledger.audit_tag756_retained_nontrade_history=historical_proof
+        result=await self.coordinator.inspect()
+        self.assertEqual(
+            result.status,"FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING"
+        )
+        self.assertFalse(result.live_authorization)
+
+    async def test_nonflat_recovery_excludes_only_verified_tag_nontrade(self):
+        from types import SimpleNamespace
+        from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID
+        self.reset(1)
+        prior={"symbol":"TAG_USDT","external_oid":EXACT_OID,
+               "exchange_order_id":None,"volume_contracts":D("1"),
+               "stop_price":D("175"),"state":"REVIEW"}
+        self.ledger.first=replace(
+            self.ledger.first,intents=self.ledger.first.intents+[prior],
+        )
+        self.ledger.last=copy.deepcopy(self.ledger.first)
+        result=await self.coordinator.inspect()
+        self.assertNotEqual(
+            result.status,"NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING",
+        )
+        async def historical_proof():
+            return SimpleNamespace(
+                status="V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY",
+                verified=True,entry_allowed=False,live_authorization=False,
+                mexc_posts=0,database_writes=0,
+            )
+        self.ledger.audit_tag756_retained_nontrade_history=historical_proof
+        result=await self.coordinator.inspect()
+        self.assertEqual(
+            result.status,"NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING",
+        )
+        self.assertEqual(result.occupied_slots,1)
+
     async def test_three_slots_match_order_position_stop_and_checkpoint(self):
         r = await self.coordinator.inspect()
         self.assertEqual(r.status, "NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING")
