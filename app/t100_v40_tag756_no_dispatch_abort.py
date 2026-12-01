@@ -329,3 +329,79 @@ async def run_tag756_one_shot_abort_from_env(env:Mapping[str,str])->NoDispatchAb
     finally:
         if pool is not None:
             await pool.close()
+
+
+# Subsequent real entries retain TAG756's immutable REVIEW record. This
+# second read-only proof checks that historical record without requiring
+# the *entire account* to contain only one slot and one intent.
+_TAG756_RETAINED_HISTORY_SQL = """
+SELECT
+ (SELECT count(*)::int FROM public.t100_live_order_intents
+   WHERE signal_id=756) AS tag_intent_total,
+ (SELECT count(*)::int FROM public.t100_live_v40_slot_reservations
+   WHERE signal_id=756) AS tag_slot_total,
+ (SELECT count(*)::int FROM public.t100_live_v40_dispatch_claims
+   WHERE signal_id=756) AS tag_claim_total,
+ (SELECT count(*)::int FROM public.t100_live_position_checkpoints
+   WHERE external_oid=$1) AS tag_checkpoint_total,
+ (SELECT count(*)::int FROM public.t100_live_position_checkpoint_revisions
+   WHERE external_oid=$1) AS tag_revision_total,
+ (SELECT count(*)::int
+   FROM public.t100_live_order_intents AS i
+   JOIN public.t100_live_v40_slot_reservations AS s
+      ON s.signal_id=i.signal_id AND s.symbol=i.symbol
+     AND s.external_oid=i.external_oid
+   WHERE i.signal_id=756 AND i.symbol='TAG_USDT'
+     AND i.external_oid=$1 AND i.state='REVIEW'
+     AND i.failure_reason=$2 AND i.exchange_order_id IS NULL
+     AND s.state='RELEASED') AS exact_retained_abort
+"""
+
+async def read_tag756_retained_nontrade_history(
+    pool:Any,*,guardian_role:bool=False,
+)->NoDispatchAbortAudit:
+    """Verify *only* the retained TAG nontrade; never permit a new POST."""
+    from app.t100_v40_guardian_ledger_reader import V40_GUARDIAN_READER_ROLE
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read",readonly=True):
+                role=(
+                    V40_GUARDIAN_READER_ROLE if guardian_role else TARGET_ROLE
+                )
+                if not (
+                    await conn.fetchval("SELECT current_user")==role
+                    and await conn.fetchval("SELECT current_database()")
+                        ==EXPECTED_DATABASE
+                    and await conn.fetchval(
+                        "SELECT current_setting('transaction_read_only')"
+                    )=="on"
+                    and await conn.fetchval(
+                        "SELECT current_setting('transaction_isolation')"
+                    )=="repeatable read"
+                ):
+                    return NoDispatchAbortAudit(
+                        "V40_TAG756_RETAINED_NONTRADE_RESTRICTED_ROLE_REQUIRED"
+                    )
+                x=await conn.fetchrow(
+                    _TAG756_RETAINED_HISTORY_SQL,EXACT_OID,ABORT_REASON,
+                )
+                expected={
+                    "tag_intent_total":1,"tag_slot_total":1,
+                    "tag_claim_total":0,"tag_checkpoint_total":0,
+                    "tag_revision_total":0,"exact_retained_abort":1,
+                }
+                if x is None or any(
+                    type(x[k]) is not int or x[k]!=v
+                    for k,v in expected.items()
+                ):
+                    return NoDispatchAbortAudit(
+                        "V40_TAG756_RETAINED_NONTRADE_HISTORY_NOT_EXACT"
+                    )
+                return NoDispatchAbortAudit(
+                    "V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY",
+                    verified=True,
+                )
+    except Exception:
+        return NoDispatchAbortAudit(
+            "V40_TAG756_RETAINED_NONTRADE_HISTORY_SQL_UNAVAILABLE"
+        )
