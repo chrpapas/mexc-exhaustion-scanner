@@ -445,8 +445,42 @@ class FourSlotSnapshotCoordinator:
                         return FourSlotSnapshotResult(
                             "FLAT_HISTORY_REQUIRES_CLOSED_LEDGER_AUDIT"
                         )
+                    retained_verified=False
+                    archive_intents=first.intents
+                    from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID
+                    prior_reviewed=[i for i in first.intents if (
+                        type(i) is dict and i.get("state")=="REVIEW"
+                        and i.get("symbol")=="TAG_USDT"
+                        and i.get("external_oid")==EXACT_OID
+                        and i.get("exchange_order_id") in (None,"")
+                    )]
+                    if prior_reviewed:
+                        retained_auditor=getattr(
+                            self.ledger,
+                            "audit_tag756_retained_nontrade_history",None,
+                        )
+                        proof=(await retained_auditor()
+                               if callable(retained_auditor) else None)
+                        if not (
+                            len(prior_reviewed)==1 and proof is not None
+                            and proof.status==
+                                "V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY"
+                            and proof.verified is True
+                            and proof.live_authorization is False
+                            and proof.entry_allowed is False
+                            and proof.mexc_posts==proof.database_writes==0
+                        ):
+                            return FourSlotSnapshotResult(
+                                "FLAT_RETAINED_NONTRADE_ARCHIVE_UNVERIFIED"
+                            )
+                        retained_verified=True
+                        archive_intents=[
+                            i for i in first.intents
+                            if i is not prior_reviewed[0]
+                        ]
                     archived=await audit_method(
-                        expected_intents=first.intents,
+                        expected_intents=archive_intents,
+                        retained_nontrade_verified=retained_verified,
                     )
                 except Exception:
                     return FourSlotSnapshotResult(
@@ -459,7 +493,7 @@ class FourSlotSnapshotCoordinator:
                     and archived.every_archived_intent_accounted is True
                     and archived.every_immutable_close_and_release_verified is True
                     and archived.journal_unresolved_absent is True
-                    and archived.verified_closed_positions==len(first.intents)
+                    and archived.verified_closed_positions==len(archive_intents)
                     and archived.account_flat_signed_get_verified is False
                     and archived.new_entry_allowed is False
                     and archived.live_authorization is False
