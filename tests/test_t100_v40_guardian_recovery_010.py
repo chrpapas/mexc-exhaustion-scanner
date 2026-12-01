@@ -88,7 +88,7 @@ async def test_exact_prior_009_timeout_delivered_history_only_creates_new_scope(
 @pytest.mark.parametrize("fault",["timeout_missing","extra_critical","pending","unlatched"])
 async def test_inexact_history_fails_closed(fault):
     db=DB()
-    if fault=="tag_missing":
+    if fault=="timeout_missing":
         db.outboxes[m.RECOVERY_SCOPE_009]["dec01_hedge_mode_timeout"]=0
     if fault=="extra_critical":
         db.outboxes[m.RECOVERY_SCOPE_009]["total"]=2
