@@ -100,6 +100,7 @@ def _decimal_positive(value: Any) -> bool:
 def verify_closed_archive_rows(
     *, expected_intents: Sequence[dict[str,Any]],
     counts: dict[str,Any], rows: Sequence[dict[str,Any]],
+    retained_nontrade_verified:bool=False,
 ) -> V40ArchivedHistoryAudit:
     halt=lambda x:V40ArchivedHistoryAudit(x)
     keys=("intents_total","intents_closed","checkpoints_total",
@@ -115,15 +116,20 @@ def verify_closed_archive_rows(
         or any(type(counts[k]) is not int or counts[k]<0 for k in keys)
     ):
         return halt("V40_ARCHIVED_HISTORY_SOURCE_INVALID")
+    if type(retained_nontrade_verified) is not bool:
+        return halt("V40_ARCHIVED_NONTRADE_PROOF_TYPE_INVALID")
     n=counts["intents_closed"]
+    extra=1 if retained_nontrade_verified else 0
     if (
         n<1
         or len(rows)!=n
         or len(expected_intents)!=n
         or counts["unresolved_stops"]!=0
+        or any(counts[k]!=(n+extra) for k in (
+            "intents_total","reservations_total","reservations_released"
+        ))
         or any(counts[k]!=n for k in (
-            "intents_total","checkpoints_total","checkpoints_closed",
-            "reservations_total","reservations_released","final_total"
+            "checkpoints_total","checkpoints_closed","final_total"
         ))
     ):
         return halt("V40_ARCHIVED_HISTORY_ACCOUNTING_COUNT_MISMATCH")
