@@ -124,6 +124,7 @@ class PostgresFourSlotLedgerReader:
 
     async def audit_archived_close_history(
         self, *, expected_intents: list[dict[str,Any]],
+        retained_nontrade_verified:bool=False,
     ) -> V40ArchivedHistoryAudit:
         """A second restricted SELECT transaction independently audits all history.
 
@@ -159,6 +160,7 @@ class PostgresFourSlotLedgerReader:
                     return verify_closed_archive_rows(
                         expected_intents=expected_intents,
                         counts=dict(counts),rows=[dict(row) for row in rows],
+                        retained_nontrade_verified=retained_nontrade_verified,
                     )
         except FourSlotLedgerReadHalted:
             raise
