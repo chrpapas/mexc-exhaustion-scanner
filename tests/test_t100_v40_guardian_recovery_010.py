@@ -50,7 +50,7 @@ class DB:
 
 def env():
     result={"T100_V40_GUARDIAN_AUDITED_ROLLOVER":"true"}
-    for n in ("005","006","007","008","010"):
+    for n in ("005","006","007","008","009","010"):
         result[f"T100_V40_GUARDIAN_RECOVERY_{n}_OPERATOR_APPROVED"]="true"
     return result
 
@@ -73,7 +73,7 @@ async def recover(db,*,readings=None,overrides=None):
 
 
 @pytest.mark.asyncio
-async def test_exact_tag756_delivered_history_only_creates_new_unlatched_scope():
+async def test_exact_prior_009_timeout_delivered_history_only_creates_new_scope():
     db=DB()
     state_before={k:v.copy() for k,v in db.states.items() if v is not None}
     result,events=await recover(db)
@@ -85,7 +85,7 @@ async def test_exact_tag756_delivered_history_only_creates_new_unlatched_scope()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault",["tag_missing","extra_critical","pending","unlatched"])
+@pytest.mark.parametrize("fault",["timeout_missing","extra_critical","pending","unlatched"])
 async def test_inexact_history_fails_closed(fault):
     db=DB()
     if fault=="tag_missing":
