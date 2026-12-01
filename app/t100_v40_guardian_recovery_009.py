@@ -1,6 +1,6 @@
 """Audited V40 guardian 009: preserve Nov30 verified TAG756 pre-dispatch critical.
 
-Existing scope 007 remains permanently sticky after the *delivered* critical
+Existing scope 008 remains permanently sticky after the *delivered* critical
 TAG #756 staged-only state at 2026-11-30T21:05Z. All eight historical scope
 records and alerts remain unchanged. Under the exclusive singleton,
 verify exact incident counts, classification, time windows, delivery, and
@@ -52,6 +52,7 @@ async def select_ninth_reviewed_scope(
             or env.get("T100_V40_GUARDIAN_RECOVERY_005_OPERATOR_APPROVED")!="true"
             or env.get("T100_V40_GUARDIAN_RECOVERY_006_OPERATOR_APPROVED")!="true"
             or env.get("T100_V40_GUARDIAN_RECOVERY_007_OPERATOR_APPROVED")!="true"
+            or env.get("T100_V40_GUARDIAN_RECOVERY_008_OPERATOR_APPROVED")!="true"
             or env.get("T100_V40_GUARDIAN_RECOVERY_009_OPERATOR_APPROVED")!="true"
         ):
             fail("V40_RECOVERY_009_EXPLICIT_OPERATOR_APPROVAL_MISSING")
