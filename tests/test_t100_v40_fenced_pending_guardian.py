@@ -22,6 +22,7 @@ def pending(*,claim=False,**changes):
         "lease_fencing_token":7,"lease_current":True,
         "slot_age_s":D("0.35"),"intent_age_s":D("0.35"),
         "slot_count":1,"intent_count":1,"claim_count":int(claim),
+        "prior_verified_nontrade_count":0,
         "checkpoint_count":0,"unresolved_stops":0,
         "legacy_parents":0,"legacy_children":0,
     }
@@ -94,3 +95,38 @@ def test_wrong_signal_oid_missing_claim_or_multiple_rows_refuses_post():
             rows,signal_id=signal,external_oid=oid,require_claim=True,
         )
         assert report.exact_post_claimed is False
+
+
+def test_next_signal_with_exactly_one_retained_tag756_abort_is_safe_nonauthorizing():
+    row=pending(
+        signal_id=757,symbol="OTHER_USDT",external_oid="t100v1e757",
+        slot_count=2,intent_count=2,
+        prior_verified_nontrade_count=1,
+        claim_state=None,claim_external_oid=None,
+        claim_holder_id=None,claim_fencing_token=None,
+    )
+    report=classify_verified_pending_rows([row])
+    assert report.exact_pre_post_staged
+    assert not report.entry_allowed and not report.live_authorization
+    row.update(
+        claim_state="POST_POSSIBLE_UNRESOLVED",
+        claim_external_oid="t100v1e757",
+        claim_holder_id="v40-first-canary-render-once",
+        claim_fencing_token=7,
+        claim_count=1,
+    )
+    claimed=classify_verified_pending_rows(
+        [row],signal_id=757,external_oid="t100v1e757",require_claim=True,
+    )
+    assert claimed.exact_post_claimed
+    for override in (
+        {"prior_verified_nontrade_count":0},
+        {"prior_verified_nontrade_count":2},
+        {"slot_count":3},
+        {"intent_count":3},
+        {"signal_id":756},
+        {"claim_count":2},
+    ):
+        bad=classify_verified_pending_rows([{**row,**override}])
+        assert not bad.exact_pre_post_staged
+        assert not bad.entry_allowed
