@@ -477,7 +477,10 @@ class PostgresProtectedV40Commit:
         if type(_eul789_recovery) is not bool or (_eul789_recovery and not _require_dispatch_claims):
             raise ProtectedCommitHalted("PROTECTED_RECOVERY_MODE_INVALID")
         fresh_at=protection_observed_at if protection_observed_at is not None else observed_at
-        if type(fresh_at) is not datetime or fresh_at.tzinfo is None or fresh_at.utcoffset() is None or fresh_at<observed_at:
+        if (type(observed_at) is not datetime or observed_at.tzinfo is None
+            or observed_at.utcoffset() is None or type(fresh_at) is not datetime
+            or fresh_at.tzinfo is None or fresh_at.utcoffset() is None
+            or fresh_at<observed_at):
             raise ProtectedCommitHalted("PROTECTED_COMMIT_FRESHNESS_CLOCK_INVALID")
         mixed = (
             shared_pre_positions is not None or shared_pre_stops is not None
@@ -525,6 +528,25 @@ class PostgresProtectedV40Commit:
                             or current_leader["fencing_token"]<lease.fencing_token
                         ):
                             raise ProtectedCommitHalted("EUL789_RECOVERY_ACTIVE_OR_UNVERIFIED_LEASE")
+                        from app.t100_v40_guardian_recovery_010 import RECOVERY_SCOPE_010
+                        if await conn.fetchval(
+                            "SELECT critical_latched FROM public.t100_guardian_incident_state WHERE scope_sha256=$1",
+                            RECOVERY_SCOPE_010,
+                        ) is not True:
+                            raise ProtectedCommitHalted("EUL789_RECOVERY_LATCH_NOT_ACTIVE")
+                        counts=await conn.fetchrow("""
+                            SELECT
+                              (SELECT count(*)::int FROM public.t100_live_v40_slot_reservations) AS slots,
+                              (SELECT count(*)::int FROM public.t100_live_order_intents) AS intents,
+                              (SELECT count(*)::int FROM public.t100_live_v40_dispatch_claims) AS claims,
+                              (SELECT count(*)::int FROM public.t100_live_position_checkpoints) AS checkpoints,
+                              (SELECT count(*)::int FROM public.t100_live_position_checkpoint_revisions) AS revisions,
+                              (SELECT count(*)::int FROM public.t100_live_order_fill_sets) AS fill_sets,
+                              (SELECT count(*)::int FROM public.t100_live_order_fills) AS fills
+                        """)
+                        if counts is None or dict(counts)!={"slots":2,"intents":2,"claims":1,
+                            "checkpoints":0,"revisions":0,"fill_sets":0,"fills":0}:
+                            raise ProtectedCommitHalted("EUL789_RECOVERY_FULL_JOURNAL_TOPOLOGY_DRIFT")
                         # The historical ledger is reconstructed from the exact
                         # stored reservation, not invented from a current flat
                         # account. Recompute its hash under the account lock.
