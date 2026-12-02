@@ -1,0 +1,253 @@
+"""EUL #789 incident observation and frozen exit-policy shadow.
+
+Read-only SQL pools and signed GET-only transport. No position adoption,
+checkpoint write, exchange mutation, guardian reset or entry authorization.
+Replay only consecutive completed scanner Min30 bars from the exact fill.
+Stop at the first modeled action requiring real exchange readback: never
+pretend that an unsubmitted trailing amendment or close has taken place.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import asdict
+from datetime import datetime,timezone
+from decimal import Decimal as D
+import json
+import time
+from typing import Any,Mapping
+
+from app.t100_v40_eul789_recovery import (
+    SYMBOL,OID,SIGNAL_ID,MUTATION_FLAGS,_read_sql,
+)
+from app.t100_live_readonly_probe import ReadOnlyMexcProbe
+from app.t100_live_four_slot_snapshot_coordinator import _venue_digest,_hash_rows
+from app.t100_live_fill_ledger import build_verified_order_fill_set
+from app.t100_live_native_stop_execution_audit import assess_native_short_market_stop_row
+from app.t100_v40_unreleased_exit_policy import (
+    V40ExitCheckpoint,V40CompletedBar,propose_next_completed_bar,
+    V40ExitPolicyHalted,BAR_SECONDS,
+)
+from app.t100_v40_owned_completed_bar_reader import (
+    PostgresV40OwnedBarReader,_bar_from_scanner_row,
+)
+from app.t100_live_v40_stage2_source import RESTRICTED_V40_SIGNAL_READER_ROLE
+from app.t100_200_strategy import STOP_PCT,TRAIL_ACTIVATION_PCT,TRAIL_GAP_PCT
+
+FLAG="T100_V40_EUL789_EXIT_MONITOR_ENABLED"
+
+def valid_config(env:Mapping[str,str])->bool:
+    return (env.get(FLAG)=="true"
+        and env.get("T100_V40_ACCOUNT_PROFILE")=="DEDICATED_WEB_PILOT"
+        and env.get("T100_V40_EUL789_RECOVERY_ENABLED")!="true"
+        and env.get("T100_V40_EUL789_SQL_COMMIT_APPROVED")!="true"
+        and all(env.get(k)!="true" for k in MUTATION_FLAGS))
+
+def report(status:str,**kw)->dict:
+    return dict(status=status,signal_id=SIGNAL_ID,symbol=SYMBOL,
+        shadow_only=True,entry_allowed=False,live_authorization=False,
+        database_writes=0,mexc_posts=0,guardian_latch_reset=False,
+        actual_exit_management_active=False,
+        stop_pct=STOP_PCT,trail_activation_pct=TRAIL_ACTIVATION_PCT,
+        trail_gap_percentage_points=TRAIL_GAP_PCT,**kw)
+
+def positive(x:Any)->D:
+    if x is None or type(x) is bool:raise ValueError("INVALID_NUMBER")
+    d=D(str(x))
+    if not d.is_finite() or d<=0:raise ValueError("INVALID_NUMBER")
+    return d
+
+def policy_replay(cp:V40ExitCheckpoint,bars:list[V40CompletedBar],*,tick:D,now_ts:int)->dict:
+    processed=0
+    for b in bars:
+        try:
+            decision=propose_next_completed_bar(cp,b,price_tick=tick,now_ts=now_ts)
+        except V40ExitPolicyHalted as e:
+            return dict(policy_status=str(e),completed_bars_processed=processed,
+                        first_action_bar_open_ts=b.open_ts,
+                        best_profit_pct=str(cp.best_profit_pct),
+                        trail_armed=cp.trail_armed)
+        processed+=1
+        if decision.status!="KEEP_VERIFIED_NATIVE_STOP":
+            return dict(policy_status=decision.status,completed_bars_processed=processed,
+                        first_action_bar_open_ts=b.open_ts,
+                        best_profit_pct=str(decision.observed_best_profit_pct),
+                        trail_armed=(decision.proposed_checkpoint.trail_armed
+                                     if decision.proposed_checkpoint else cp.trail_armed),
+                        modeled_stop=str(decision.proposed_native_stop_price)
+                            if decision.proposed_native_stop_price is not None else None,
+                        modeled_exit_price=str(decision.model_exit_price)
+                            if decision.model_exit_price is not None else None,
+                        requires_real_exchange_readback=True)
+        cp=decision.proposed_checkpoint
+    return dict(policy_status="KEEP_VERIFIED_NATIVE_STOP" if processed else "WAIT_FIRST_COMPLETE_POST_FILL_MIN30",
+                completed_bars_processed=processed,best_profit_pct=str(cp.best_profit_pct),
+                trail_armed=cp.trail_armed,requires_real_exchange_readback=False)
+
+async def _frame(probe):
+    p=await probe.raw_open_positions()
+    s=await probe.raw_open_stops()
+    order=await probe.raw_order_by_external_oid(SYMBOL,OID)
+    deals=[]
+    if isinstance(order,dict):
+        oid=str(order.get("orderId",""))
+        if oid.isascii() and oid.isdecimal() and int(oid)>0:
+            deals=await probe.raw_order_deal_details(oid)
+    return p,s,order,deals
+
+async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
+    stage="SIGNED_SQL_CLAIM"
+    try:
+        rows,counts,lease,latch=await _read_sql(runtime)
+        if len(rows)!=1 or latch is not True or lease is None or lease["unexpired"] is not False:
+            return report("V40_EUL789_MONITOR_CLAIM_OR_FENCE_UNVERIFIED")
+        row=rows[0]
+        if (
+            row["signal_id"]!=SIGNAL_ID or row["symbol"]!=SYMBOL
+            or row["external_oid"]!=OID or row["claim_oid"]!=OID
+            or row["claim_state"]!="POST_POSSIBLE_UNRESOLVED"
+            or row["claim_holder"]!=row["holder_id"] or row["claim_token"]!=row["fencing_token"]
+            or row["intent_state"] not in ("SUBMITTING","ACK")
+            or row["slot_state"] not in ("SUBMITTING","PROTECTED")
+        ):
+            return report("V40_EUL789_MONITOR_EXACT_CLAIM_INVALID")
+        stage="SIGNED_ACCOUNT"
+        first=await _frame(probe)
+        second=await _frame(probe)
+        p,s,o,d=second
+        if not p:
+            return report("V40_EUL789_POSITION_NOT_OBSERVED_RECONCILIATION_REQUIRED",
+                          account_position_count=0,account_stop_count=len(s))
+        if len(p)!=1 or p[0].get("symbol")!=SYMBOL:
+            return report("V40_EUL789_UNEXPECTED_ACCOUNT_INVENTORY",
+                          account_position_count=len(p),account_stop_count=len(s))
+        pos=p[0]; pid=str(pos.get("positionId",""))
+        entry=positive(pos["holdAvgPrice"]); qty=positive(pos["holdVol"])
+        info=dict(position_observed=True,entry_price=str(entry),contracts=str(qty),
+                  position_direction="SHORT" if pos.get("positionType")==2 else "UNVERIFIED",
+                  margin_mode="CROSS" if pos.get("openType")==2 else "UNVERIFIED",
+                  leverage=pos.get("leverage"),account_stop_count=len(s),
+                  position_checkpoint_present=counts["checkpoints"]==1)
+        # Expose observed PnL as a changing exchange field, not immutable proof.
+        pnl=pos.get("unRealizedPnl")
+        if pnl is not None:
+            n=D(str(pnl))
+            if n.is_finite():info["unrealized_pnl_usdt"]=str(n)
+        matching=[x for x in s if str(x.get("positionId"))==pid and x.get("symbol")==SYMBOL]
+        if len(matching)==1:
+            info["observed_native_stop_price"]=str(positive(matching[0]["stopLossPrice"]))
+        if (
+            _venue_digest(first[0],first[1])!=_venue_digest(p,s)
+            or not isinstance(o,dict) or not isinstance(first[2],dict)
+            or _hash_rows({"order":[first[2]],"deals":first[3]})!=_hash_rows({"order":[o],"deals":d})
+        ):
+            return report("V40_EUL789_MONITOR_BOOKEND_DRIFT",**info)
+        stage="ENTRY_FILL"
+        if (
+            pos.get("positionType")!=2 or pos.get("openType")!=2
+            or pos.get("state")!=1 or pos.get("leverage")!=1
+            or o.get("externalOid")!=OID or o.get("symbol")!=SYMBOL
+            or str(o.get("positionId"))!=pid or o.get("side")!=3 or o.get("state")!=3
+            or positive(o["dealVol"])!=qty or qty!=positive(row["volume_contracts"])
+            or positive(o["dealAvgPrice"])!=entry
+        ):
+            return report("V40_EUL789_MONITOR_EXACT_FILL_IDENTITY_UNVERIFIED",**info)
+        info["exact_order_position_match"]=True
+        try:
+            fill=build_verified_order_fill_set(order_id=str(o["orderId"]),order=o,fills=d)
+        except Exception as error:
+            code=str(error)
+            if not code.isascii() or not code.replace("_","").isalnum() or code.upper()!=code or len(code)>100:
+                code="FILL_SET_UNVERIFIED"
+            return report("V40_EUL789_MONITOR_FILL_DETAILS_UNVERIFIED",fill_status=code,**info)
+        info["verified_fill_count"]=len(fill.fills)
+        info["fill_history_verified"]=True
+        intended=positive(row["stop_price"])
+        if len(matching)!=1:
+            return report("V40_EUL789_MONITOR_NATIVE_STOP_NOT_UNIQUE",**info)
+        audits=[]
+        for frame in (first,second):
+            st=[x for x in frame[1] if str(x.get("positionId"))==pid and x.get("symbol")==SYMBOL]
+            if len(st)!=1:
+                return report("V40_EUL789_MONITOR_NATIVE_STOP_DRIFT",**info)
+            audits.append(assess_native_short_market_stop_row(
+                stop=st[0],symbol=SYMBOL,position_id=pid,position_quantity=qty,
+                maximum_short_stop_price=intended,verified_filled_entry_order_id=str(o["orderId"])))
+        info["native_stop_audit_status"]=audits[-1].status
+        info["full_native_market_stop_verified"]=all(a.active_native_full_volume_market_sl_observed for a in audits)
+        stop=positive(matching[0]["stopLossPrice"])
+        # A shadow replay from the original fill cannot reconstruct unknown
+        # prior stop edits. Never use a changed stop as the historical baseline.
+        if stop!=intended:
+            return report("V40_EUL789_MONITOR_ORIGINAL_STOP_PRICE_MISMATCH",**info)
+        stage="COMPLETED_MIN30_REPLAY"
+        filled_ms=max(f.timestamp_ms for f in fill.fills)
+        fill_ts=(filled_ms+999)//1000
+        cp=V40ExitCheckpoint(pid,SYMBOL,entry,fill_ts,intended)
+        cp.validate()
+        first_open=((fill_ts+BAR_SECONDS-1)//BAR_SECONDS)*BAR_SECONDS
+        last_open=((now_ts-8)//BAR_SECONDS-1)*BAR_SECONDS
+        if last_open-first_open>BAR_SECONDS*96:
+            return report("V40_EUL789_MONITOR_REPLAY_WINDOW_TOO_LARGE",**info)
+        reader=PostgresV40OwnedBarReader(scanner_pool=scanner,runtime_pool=runtime,public_get=public)
+        due=list(range(first_open,last_open+1,BAR_SECONDS))
+        bars=[]
+        if due:
+            async with scanner.acquire() as conn:
+                async with conn.transaction(isolation="repeatable_read",readonly=True):
+                    await reader._identity(conn,role=RESTRICTED_V40_SIGNAL_READER_ROLE)
+                    records=await conn.fetch("""SELECT open_time,open,high,low,close
+                        FROM public.candles WHERE symbol=$1 AND interval='Min30'
+                        AND open_time>=to_timestamp($2) AND open_time<=to_timestamp($3)
+                        ORDER BY open_time LIMIT 98""",SYMBOL,first_open,last_open)
+                    if len(records)!=len(due):
+                        return report("V40_EUL789_MONITOR_COMPLETED_BAR_MISSING",
+                                      expected_bars=len(due),observed_bars=len(records),**info)
+                    bars=[_bar_from_scanner_row(dict(r),expected_ts=t,now_ts=now_ts)
+                          for r,t in zip(records,due)]
+            tick=await reader._public_tick(SYMBOL)
+        else:
+            tick=D("1") # no bars to evaluate, no price rounding takes place
+        return report("V40_EUL789_EXIT_POLICY_SHADOW_OBSERVED",
+                      projection_only=True,actual_stop_amendment_verified=False,
+                      **info,**policy_replay(cp,bars,tick=tick,now_ts=now_ts))
+    except Exception:
+        return report("V40_EUL789_MONITOR_READ_OR_VALIDATION_FAILED",failure_stage=stage)
+
+async def run_monitor(env:Mapping[str,str],*,max_cycles:int|None=None)->int:
+    if not valid_config(env):
+        print(json.dumps(report("V40_EUL789_MONITOR_CONFIG_REJECTED")),flush=True)
+        return 2
+    import asyncpg,httpx
+    from app.t100_live_guardian_readonly_once import GetOnlyMexcTransport
+    runtime=scanner=None
+    try:
+        runtime=await asyncpg.create_pool(dsn=env["T100_V40_EXECUTOR_RUNTIME_DSN"],
+            ssl="require",min_size=1,max_size=1,timeout=12,command_timeout=15,
+            server_settings={"default_transaction_read_only":"on"})
+        scanner=await asyncpg.create_pool(dsn=env["T100_V40_SIGNAL_READER_DSN"],
+            ssl="require",min_size=1,max_size=1,timeout=12,command_timeout=15,
+            server_settings={"default_transaction_read_only":"on"})
+        async with httpx.AsyncClient(base_url=GetOnlyMexcTransport.BASE_URL,
+                trust_env=False,follow_redirects=False,timeout=httpx.Timeout(8.0)) as signed, \
+                httpx.AsyncClient(base_url=GetOnlyMexcTransport.BASE_URL,
+                trust_env=False,follow_redirects=False,timeout=httpx.Timeout(8.0)) as public:
+            probe=ReadOnlyMexcProbe(GetOnlyMexcTransport(signed,api_key=env["MEXC_API_KEY"],
+                api_secret=env["MEXC_API_SECRET"]))
+            n=0
+            while max_cycles is None or n<max_cycles:
+                try:
+                    result=await asyncio.wait_for(observe(runtime=runtime,scanner=scanner,
+                        probe=probe,public=public,now_ts=int(time.time())),timeout=60)
+                except asyncio.TimeoutError:
+                    result=report("V40_EUL789_MONITOR_CYCLE_TIMEOUT")
+                print(json.dumps(result,sort_keys=True),flush=True)
+                n+=1
+                if max_cycles is None or n<max_cycles:
+                    await asyncio.sleep(30)
+        return 0
+    except Exception:
+        print(json.dumps(report("V40_EUL789_MONITOR_CONNECTION_FAILED")),flush=True)
+        return 2
+    finally:
+        for pool in (runtime,scanner):
+            if pool is not None:await pool.close()

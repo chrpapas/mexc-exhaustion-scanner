@@ -39,6 +39,10 @@ def main() -> int:
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--run",action="store_true",required=True)
     p.parse_args()
+    if os.environ.get("T100_V40_EUL789_EXIT_MONITOR_ENABLED")=="true":
+        import asyncio
+        from app.t100_v40_eul789_exit_monitor import run_monitor
+        return asyncio.run(run_monitor(dict(os.environ)))
     # Exact incident-recovery mode has priority over every trade path.
     # Its configuration rejects ANY active mutation/observer worker flag.
     if os.environ.get("T100_V40_EUL789_RECOVERY_ENABLED")=="true":
