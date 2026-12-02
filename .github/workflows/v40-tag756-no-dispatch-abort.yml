@@ -5,6 +5,8 @@ on:
     paths:
       - "app/t100_v40_tag756_no_dispatch_abort.py"
       - "app/t100_v40_eul789_recovery.py"
+      - "app/t100_v40_eul789_exit_monitor.py"
+      - "tests/test_t100_v40_eul789_exit_monitor.py"
       - "tests/test_t100_v40_eul789_recovery.py"
       - "app/t100_live_v40_protected_commit.py"
       - "app/t100_live_v40_post_dispatch_reconcile.py"
@@ -46,6 +48,7 @@ jobs:
         run: |
           python -m compileall -q app/t100_v40_tag756_no_dispatch_abort.py app/t100_v40_render_journal_readonly.py app/t100_live_four_slot_reservations.py app/t100_v40_guardian_recovery_009.py app/t100_v40_guardian_recovery_010.py app/t100_v40_fenced_pending_guardian.py
           python -m pytest -q \
+            tests/test_t100_v40_eul789_exit_monitor.py \
             tests/test_t100_v40_eul789_recovery.py \
             tests/test_t100_live_v40_protected_commit.py \
             tests/test_t100_live_v40_post_dispatch_reconcile.py \
