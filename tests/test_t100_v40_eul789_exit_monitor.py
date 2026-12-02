@@ -98,3 +98,19 @@ def test_operator_checkpoint_candidate_reconstructs_entry_without_persisting_or_
         m.prepare_operator_checkpoint_candidate(**{**args,"operator_observation":"UNVERIFIED"})
     with pytest.raises(ValueError,match="RECOVERY_CHECKPOINT_FILL_DRIFT"):
         m.prepare_operator_checkpoint_candidate(**{**args,"fill_set":SimpleNamespace(**{**vars(fill),"deal_volume":D("124")})})
+
+def test_scanner_public_parity_requires_exact_each_ohlc_field():
+    from app.t100_v40_eul789_exit_monitor import compare_completed_bar_sources
+    from dataclasses import replace
+    import pytest
+    bar=V40CompletedBar(3600,D("100"),D("101"),D("90"),D("95"))
+    same=compare_completed_bar_sources([bar],[bar])
+    assert same["scanner_public_parity_verified"]
+    assert same["scanner_public_bars_compared"]==1
+    for field,value in (("open_ts",5400),("open",D("99")),("high",D("102")),
+                        ("low",D("89")),("close",D("96"))):
+        result=compare_completed_bar_sources([bar],[replace(bar,**{field:value})])
+        assert not result["scanner_public_parity_verified"]
+        assert result["scanner_public_first_mismatch"]=={"open_ts":3600,"fields":[field]}
+    with pytest.raises(ValueError,match="WINDOW_MISMATCH"):
+        compare_completed_bar_sources([bar],[])

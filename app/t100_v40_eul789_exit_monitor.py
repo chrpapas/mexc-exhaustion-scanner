@@ -185,6 +185,22 @@ async def read_public_bars(public,*,due:list[int],now_ts:int)->list[V40Completed
         raise ValueError("PUBLIC_MIN30_BOOKEND_DRIFT")
     return second
 
+def compare_completed_bar_sources(scanner_bars:list[V40CompletedBar],
+                                  public_bars:list[V40CompletedBar])->dict:
+    """Exact timestamp and OHLC comparison, never aggregate-profit parity."""
+    if len(scanner_bars)!=len(public_bars) or not scanner_bars:
+        raise ValueError("SCANNER_PUBLIC_MIN30_WINDOW_MISMATCH")
+    mismatch=[]
+    for a,b in zip(scanner_bars,public_bars):
+        if a!=b:
+            fields=[name for name in ("open_ts","open","high","low","close")
+                    if getattr(a,name)!=getattr(b,name)]
+            mismatch.append({"open_ts":a.open_ts,"fields":fields})
+    return dict(scanner_public_parity_verified=not mismatch,
+                scanner_public_bars_compared=len(scanner_bars),
+                scanner_public_mismatch_count=len(mismatch),
+                scanner_public_first_mismatch=mismatch[0] if mismatch else None)
+
 async def _frame(probe):
     p=await probe.raw_open_positions()
     s=await probe.raw_open_stops()
@@ -392,6 +408,17 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
                 info["scanner_public_parity_verified"]=False
             else:
                 info["candle_source"]="SCANNER_MIN30"
+                stage="SCANNER_PUBLIC_PARITY"
+                try:
+                    public_bars=await read_public_bars(public,due=due,now_ts=now_ts)
+                    parity=compare_completed_bar_sources(bars,public_bars)
+                    info.update(parity)
+                except Exception:
+                    info["scanner_public_parity_verified"]=False
+                    info["scanner_public_parity_status"]="PUBLIC_COMPARISON_UNAVAILABLE"
+                else:
+                    if not parity["scanner_public_parity_verified"]:
+                        return report("V40_EUL789_SCANNER_PUBLIC_CANDLE_DRIFT",**info)
             stage="PUBLIC_CONTRACT_TICK"
             tick=await reader._public_tick(SYMBOL)
         else:
