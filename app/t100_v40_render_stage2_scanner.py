@@ -226,6 +226,10 @@ class V40Stage2RenderScanner(T100Scanner):
                 # A failed narrowly scoped migration is NOT a reason to
                 # stop fresh Stage2 signal generation. Live executor stays
                 # separately disabled until migration is observed.
+            if os.environ.get("T100_V40_MIGRATE_INCIDENT_046_ONCE")=="true":
+                from app.t100_v40_scanner_migrate_046 import migrate_scanner_046_once
+                status=await migrate_scanner_046_once(self.db.pool,dict(os.environ))
+                LOGGER.warning("V40_INCIDENT_046_MIGRATION status=%s mexc_posts=0",status)
             await self.refresh_contracts()
         except V40RenderCutoverHalted:
             raise
