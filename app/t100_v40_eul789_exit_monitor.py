@@ -96,6 +96,7 @@ async def _frame(probe):
 
 async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
     stage="SIGNED_SQL_CLAIM"
+    info={}
     try:
         rows,counts,lease,latch=await _read_sql(runtime)
         if len(rows)!=1 or latch is not True or lease is None or lease["unexpired"] is not False:
@@ -179,7 +180,7 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
         # prior stop edits. Never use a changed stop as the historical baseline.
         if stop!=intended:
             return report("V40_EUL789_MONITOR_ORIGINAL_STOP_PRICE_MISMATCH",**info)
-        stage="COMPLETED_MIN30_REPLAY"
+        stage="POLICY_CHECKPOINT_VALIDATION"
         filled_ms=max(f.timestamp_ms for f in fill.fills)
         fill_ts=(filled_ms+999)//1000
         cp=V40ExitCheckpoint(pid,SYMBOL,entry,fill_ts,intended)
@@ -188,13 +189,17 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
         last_open=((now_ts-8)//BAR_SECONDS-1)*BAR_SECONDS
         if last_open-first_open>BAR_SECONDS*96:
             return report("V40_EUL789_MONITOR_REPLAY_WINDOW_TOO_LARGE",**info)
+        stage="COMPLETED_BAR_READER_INIT"
         reader=PostgresV40OwnedBarReader(scanner_pool=scanner,runtime_pool=runtime,public_get=public)
         due=list(range(first_open,last_open+1,BAR_SECONDS))
         bars=[]
         if due:
+            stage="SCANNER_CANDLE_SQL"
             async with scanner.acquire() as conn:
                 async with conn.transaction(isolation="repeatable_read",readonly=True):
+                    stage="SCANNER_ROLE_IDENTITY"
                     await reader._identity(conn,role=RESTRICTED_V40_SIGNAL_READER_ROLE)
+                    stage="SCANNER_CANDLE_SQL"
                     records=await conn.fetch("""SELECT open_time,open,high,low,close
                         FROM public.candles WHERE symbol=$1 AND interval='Min30'
                         AND open_time>=to_timestamp($2) AND open_time<=to_timestamp($3)
@@ -202,16 +207,22 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
                     if len(records)!=len(due):
                         return report("V40_EUL789_MONITOR_COMPLETED_BAR_MISSING",
                                       expected_bars=len(due),observed_bars=len(records),**info)
+                    stage="SCANNER_BAR_VALIDATION"
                     bars=[_bar_from_scanner_row(dict(r),expected_ts=t,now_ts=now_ts)
                           for r,t in zip(records,due)]
+            stage="PUBLIC_CONTRACT_TICK"
             tick=await reader._public_tick(SYMBOL)
         else:
             tick=D("1") # no bars to evaluate, no price rounding takes place
+        stage="POLICY_REPLAY"
         return report("V40_EUL789_EXIT_POLICY_SHADOW_OBSERVED",
                       projection_only=True,actual_stop_amendment_verified=False,
                       **info,**policy_replay(cp,bars,tick=tick,now_ts=now_ts))
-    except Exception:
-        return report("V40_EUL789_MONITOR_READ_OR_VALIDATION_FAILED",failure_stage=stage)
+    except Exception as exc:
+        from app.t100_v40_owned_completed_bar_reader import V40OwnedBarsHalted
+        code=str(exc) if isinstance(exc,(V40OwnedBarsHalted,V40ExitPolicyHalted)) else None
+        return report("V40_EUL789_MONITOR_READ_OR_VALIDATION_FAILED",failure_stage=stage,
+                      failure_code=code,**info)
 
 async def run_monitor(env:Mapping[str,str],*,max_cycles:int|None=None)->int:
     if not valid_config(env):
