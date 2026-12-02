@@ -8,7 +8,7 @@ CREATE TABLE public.t100_v40_incident_recovery_evidence (
     evidence_sha256 text NOT NULL CHECK(evidence_sha256 ~ '^[0-9a-f]{64}$'),
     evidence jsonb NOT NULL CHECK(jsonb_typeof(evidence)='object'),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    CHECK(evidence ? 'provenance' AND evidence->>'provenance' IN ('MARKET_OPERATOR_CONFIRMED_API_OMITTED','MARKET_API_VERIFIED')),
+    CHECK(COALESCE(evidence->>'provenance' IN ('MARKET_OPERATOR_CONFIRMED_API_OMITTED','MARKET_API_VERIFIED'),false)),
     CHECK(evidence->'live_authorization' IS NOT DISTINCT FROM 'false'::jsonb),
     CHECK(evidence->'managed_checkpoint_persisted' IS NOT DISTINCT FROM 'false'::jsonb)
 );
