@@ -50,6 +50,37 @@ def report(status:str,**kw)->dict:
         stop_pct=STOP_PCT,trail_activation_pct=TRAIL_ACTIVATION_PCT,
         trail_gap_percentage_points=TRAIL_GAP_PCT,**kw)
 
+def operator_market_observation(*,open_stops:list,listed_stop:dict,
+        symbol:str,position_id:str,quantity:D,stop_price:D,entry_order_id:str)->str:
+    """EUL #789 screenshot: operator-confirmed market type, not API proof.
+
+    Strictly shadow-only. Never substitute the synthetic value into raw
+    venue rows, a protected checkpoint, or a mutation authorization.
+    """
+    if symbol!=SYMBOL or len(open_stops)!=2 or type(listed_stop) is not dict:
+        return "UNVERIFIED"
+    rows=[*open_stops,listed_stop]
+    if any(type(s) is not dict for s in rows):
+        return "UNVERIFIED"
+    if len({str(s.get("id")) for s in rows})!=1:
+        return "UNVERIFIED"
+    if any("stopLossType" in s and (type(s["stopLossType"]) is not int or s["stopLossType"]!=0) for s in rows):
+        return "CONTRADICTORY_TYPE"
+    try:
+        if any(positive(s.get("stopLossPrice"))!=stop_price for s in rows):
+            return "UNVERIFIED"
+        # Check remaining native-stop fields independently without changing
+        # signed source records. This is a hypothetical audit for monitoring.
+        checks=[assess_native_short_market_stop_row(
+            stop={**s,"stopLossType":0},symbol=symbol,position_id=position_id,
+            position_quantity=quantity,maximum_short_stop_price=stop_price,
+            verified_filled_entry_order_id=entry_order_id) for s in rows]
+        if not all(a.active_native_full_volume_market_sl_observed for a in checks):
+            return "OTHER_STOP_FIELDS_UNVERIFIED"
+    except Exception:
+        return "UNVERIFIED"
+    return "MARKET_OPERATOR_CONFIRMED_API_OMITTED" if any("stopLossType" not in s for s in rows) else "MARKET_API_VERIFIED"
+
 def positive(x:Any)->D:
     if x is None or type(x) is bool:raise ValueError("INVALID_NUMBER")
     d=D(str(x))
@@ -245,6 +276,16 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
                         verified_filled_entry_order_id=str(o["orderId"]))
                     info["active_stop_list_audit_status"]=audit.status
                     info["active_stop_list_price_matches"]=positive(candidate["stopLossPrice"])==positive(matching[0]["stopLossPrice"])
+                    if info["active_stop_list_price_matches"]:
+                        prior=[x for x in first[1] if str(x.get("id"))==sid
+                               and str(x.get("positionId"))==pid and x.get("symbol")==SYMBOL]
+                        if len(prior)==1:
+                            info["operator_stop_type_observation"]=operator_market_observation(
+                                open_stops=[prior[0],matching[0]],listed_stop=candidate,
+                                symbol=SYMBOL,position_id=pid,quantity=qty,
+                                stop_price=intended,entry_order_id=str(o["orderId"]))
+                            info["operator_stop_type_execution_authorization"]=False
+
             except Exception:
                 info["active_stop_list_read_failed"]=True
 

@@ -51,3 +51,21 @@ def test_public_completed_min30_fallback_is_exact_and_gap_free():
         parse_public_bars(payload,due=[3600,5400,7200],now_ts=9008)
     with pytest.raises(ValueError,match="TIMESTAMP"):
         parse_public_bars({"success":True,"data":{**data,"time":[3600,3600]}},due=[3600],now_ts=7208)
+
+def test_operator_market_assumption_never_overrides_explicit_limit_or_other_stop_errors(monkeypatch):
+    from app import t100_v40_eul789_exit_monitor as m
+    from types import SimpleNamespace
+    def audit(**kwargs):
+        s=kwargs["stop"]
+        return SimpleNamespace(active_native_full_volume_market_sl_observed=s.get("stopLossType")==0 and s.get("errorCode")==0)
+    monkeypatch.setattr(m,"assess_native_short_market_stop_row",audit)
+    row={"id":99,"stopLossPrice":"1.7364","errorCode":0}
+    def run(a,b,c):
+        return m.operator_market_observation(open_stops=[a,b],listed_stop=c,
+            symbol=m.SYMBOL,position_id="1",quantity=D("125"),stop_price=D("1.7364"),entry_order_id="2")
+    assert run(row,row,row)=="MARKET_OPERATOR_CONFIRMED_API_OMITTED"
+    assert "stopLossType" not in row
+    assert run(row,row,{**row,"stopLossType":1})=="CONTRADICTORY_TYPE"
+    assert run(row,row,{**row,"stopLossType":None})=="CONTRADICTORY_TYPE"
+    assert run(row,row,{**row,"errorCode":7})=="OTHER_STOP_FIELDS_UNVERIFIED"
+    assert run(row,row,{**row,"id":100})=="UNVERIFIED"
