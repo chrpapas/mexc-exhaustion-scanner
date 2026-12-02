@@ -69,3 +69,32 @@ def test_operator_market_assumption_never_overrides_explicit_limit_or_other_stop
     assert run(row,row,{**row,"stopLossType":None})=="CONTRADICTORY_TYPE"
     assert run(row,row,{**row,"errorCode":7})=="OTHER_STOP_FIELDS_UNVERIFIED"
     assert run(row,row,{**row,"id":100})=="UNVERIFIED"
+
+def test_operator_checkpoint_candidate_reconstructs_entry_without_persisting_or_mutating():
+    from app import t100_v40_eul789_exit_monitor as m
+    from types import SimpleNamespace
+    import pytest
+    order=dict(externalOid=m.OID,orderId="100",symbol=m.SYMBOL,side=3,state=3,
+               positionId="10",dealVol=D("125"),dealAvgPrice=D(".9875"))
+    position=dict(positionId="10",symbol=m.SYMBOL,positionType=2,state=1,
+                  openType=2,leverage=1,holdVol=D("125"),holdAvgPrice=D(".9875"))
+    stop=dict(id="99",positionId="10",symbol=m.SYMBOL,state=1,
+              stopLossPrice=D("1.7364"),vol=D("125"))
+    fill=SimpleNamespace(side="OPEN_SHORT",strategy_fully_filled_order_complete=True,
+         symbol=m.SYMBOL,order_id="100",position_id="10",deal_volume=D("125"),
+         average_price=D(".9875"),fills=[SimpleNamespace(timestamp_ms=1801000)])
+    args=dict(order=order,position=position,stop=stop,fill_set=fill,
+              operator_observation="MARKET_OPERATOR_CONFIRMED_API_OMITTED",
+              volume=D("125"),intended_stop=D("1.7364"))
+    cp,policy=m.prepare_operator_checkpoint_candidate(**args)
+    assert cp.checkpoint_version==1 and cp.lifecycle_state=="OPEN"
+    assert cp.contracts==D("125") and cp.entry_price==D(".9875")
+    assert policy.filled_at_ts==1801
+    assert "stopLossType" not in stop
+    bar=V40CompletedBar(3600,D(".99"),D("1.01"),D(".97"),D(".98"))
+    assert m.policy_replay(policy,[bar],tick=D(".0001"),now_ts=5400)["policy_status"]=="KEEP_VERIFIED_NATIVE_STOP"
+    assert m.prepare_operator_checkpoint_candidate(**args)==(cp,policy)
+    with pytest.raises(ValueError,match="OPERATOR_STOP_OBSERVATION_UNVERIFIED"):
+        m.prepare_operator_checkpoint_candidate(**{**args,"operator_observation":"UNVERIFIED"})
+    with pytest.raises(ValueError,match="RECOVERY_CHECKPOINT_FILL_DRIFT"):
+        m.prepare_operator_checkpoint_candidate(**{**args,"fill_set":SimpleNamespace(**{**vars(fill),"deal_volume":D("124")})})
