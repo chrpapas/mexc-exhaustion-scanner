@@ -236,6 +236,31 @@ class ProtectedGetBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.deal_reads, 0)
         self.assertIsNone(r.prepared_batch)
 
+    async def test_both_complete_certificates_allow_volatile_pnl_diagnostics_only(self):
+        first=report(4)
+        second=deepcopy(first)
+        first["position_inventory_economic_witness"]={"usdt_unrealized_reconciled":False}
+        second["position_inventory_economic_witness"]={"usdt_unrealized_reconciled":True}
+        reports=iter((first,second))
+        class Witness:
+            async def inspect(self):return next(reports)
+        self.complete=Witness()
+        out=await self.run_bridge()
+        self.assertEqual(out.status,"PROTECTED_GET_BATCH_PREPARED_NONAUTHORIZING")
+        self.assertTrue(out.two_bookends_equal)
+
+    async def test_invalid_first_completeness_certificate_never_ignored(self):
+        first=report(4)
+        second=deepcopy(first)
+        first["account_wide_completeness_verified"]=False
+        reports=iter((first,second))
+        class Witness:
+            async def inspect(self):return next(reports)
+        self.complete=Witness()
+        out=await self.run_bridge()
+        self.assertEqual(out.status,"PROTECTED_GET_FILL_OR_NATIVE_STOP_UNVERIFIED_NO_RETRY")
+        self.assertIsNone(out.prepared_batch)
+
     async def test_bookended_deal_mutation_blocks_without_prepared_checkpoint(self):
         self.deal_values[1][0]["fee"] = D("0.4")
         r = await self.run_bridge()
