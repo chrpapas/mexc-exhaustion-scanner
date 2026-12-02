@@ -83,6 +83,44 @@ def policy_replay(cp:V40ExitCheckpoint,bars:list[V40CompletedBar],*,tick:D,now_t
                 completed_bars_processed=processed,best_profit_pct=str(cp.best_profit_pct),
                 trail_armed=cp.trail_armed,requires_real_exchange_readback=False)
 
+def parse_public_bars(payload:Any,*,due:list[int],now_ts:int)->list[V40CompletedBar]:
+    """Exact completed trade-price Min30 series; no mark/index or gap filling."""
+    if type(payload) is not dict or payload.get("success") is not True:
+        raise ValueError("PUBLIC_MIN30_API_REJECTED")
+    data=payload.get("data")
+    fields=("time","open","high","low","close")
+    if type(data) is not dict or any(type(data.get(k)) is not list for k in fields):
+        raise ValueError("PUBLIC_MIN30_ARRAYS_INVALID")
+    if len({len(data[k]) for k in fields})!=1 or len(data["time"])>100:
+        raise ValueError("PUBLIC_MIN30_ARRAY_LENGTH_INVALID")
+    by_open={}
+    for t,o,h,l,c in zip(*(data[k] for k in fields)):
+        if type(t) is not int or t%BAR_SECONDS or t in by_open:
+            raise ValueError("PUBLIC_MIN30_TIMESTAMP_INVALID")
+        by_open[t]=(o,h,l,c)
+    if any(t not in by_open for t in due):
+        raise ValueError("PUBLIC_MIN30_GAP")
+    bars=[]
+    for t in due:
+        if t+BAR_SECONDS+8>now_ts:
+            raise ValueError("PUBLIC_MIN30_NOT_FINAL")
+        bar=V40CompletedBar(t,*(positive(v) for v in by_open[t]))
+        bar.validate(now_ts)
+        bars.append(bar)
+    return bars
+
+async def read_public_bars(public,*,due:list[int],now_ts:int)->list[V40CompletedBar]:
+    async def one():
+        r=await public.get("/api/v1/contract/kline/"+SYMBOL,
+            params={"interval":"Min30","start":due[0],"end":due[-1]+BAR_SECONDS-1})
+        r.raise_for_status()
+        return parse_public_bars(r.json(),due=due,now_ts=now_ts)
+    first=await one()
+    second=await one()
+    if first!=second:
+        raise ValueError("PUBLIC_MIN30_BOOKEND_DRIFT")
+    return second
+
 async def _frame(probe):
     p=await probe.raw_open_positions()
     s=await probe.raw_open_stops()
@@ -174,6 +212,7 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
                 stop=st[0],symbol=SYMBOL,position_id=pid,position_quantity=qty,
                 maximum_short_stop_price=intended,verified_filled_entry_order_id=str(o["orderId"])))
         info["native_stop_audit_status"]=audits[-1].status
+        info["native_stop_enum_fields"]={k:matching[0].get(k) if type(matching[0].get(k)) is int else None for k in ("stopLossType","stopLossReverse","lossTrend","triggerSide","errorCode")}
         info["full_native_market_stop_verified"]=all(a.active_native_full_volume_market_sl_observed for a in audits)
         stop=positive(matching[0]["stopLossPrice"])
         # A shadow replay from the original fill cannot reconstruct unknown
@@ -195,21 +234,37 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
         bars=[]
         if due:
             stage="SCANNER_CANDLE_SQL"
-            async with scanner.acquire() as conn:
-                async with conn.transaction(isolation="repeatable_read",readonly=True):
-                    stage="SCANNER_ROLE_IDENTITY"
-                    await reader._identity(conn,role=RESTRICTED_V40_SIGNAL_READER_ROLE)
-                    stage="SCANNER_CANDLE_SQL"
-                    records=await conn.fetch("""SELECT open_time,open,high,low,close
-                        FROM public.candles WHERE symbol=$1 AND interval='Min30'
-                        AND open_time>=to_timestamp($2) AND open_time<=to_timestamp($3)
-                        ORDER BY open_time LIMIT 98""",SYMBOL,first_open,last_open)
-                    if len(records)!=len(due):
-                        return report("V40_EUL789_MONITOR_COMPLETED_BAR_MISSING",
-                                      expected_bars=len(due),observed_bars=len(records),**info)
-                    stage="SCANNER_BAR_VALIDATION"
-                    bars=[_bar_from_scanner_row(dict(r),expected_ts=t,now_ts=now_ts)
-                          for r,t in zip(records,due)]
+            scanner_error=None
+            try:
+                async with scanner.acquire() as conn:
+                    async with conn.transaction(isolation="repeatable_read",readonly=True):
+                        stage="SCANNER_ROLE_IDENTITY"
+                        await reader._identity(conn,role=RESTRICTED_V40_SIGNAL_READER_ROLE)
+                        stage="SCANNER_CANDLE_SQL"
+                        records=await conn.fetch("""SELECT open_time,open,high,low,close
+                            FROM public.candles WHERE symbol=$1 AND interval='Min30'
+                            AND open_time>=to_timestamp($2) AND open_time<=to_timestamp($3)
+                            ORDER BY open_time LIMIT 98""",SYMBOL,first_open,last_open)
+                        if len(records)!=len(due):
+                            scanner_error="SCANNER_MIN30_MISSING"
+                        else:
+                            stage="SCANNER_BAR_VALIDATION"
+                            bars=[_bar_from_scanner_row(dict(r),expected_ts=t,now_ts=now_ts)
+                                  for r,t in zip(records,due)]
+            except Exception as exc:
+                # Never mask role identity or invalid source bars as missing data.
+                if stage!="SCANNER_CANDLE_SQL":
+                    raise
+                state=getattr(exc,"sqlstate",None)
+                scanner_error=state if type(state) is str and len(state)==5 and state.isalnum() else "SCANNER_QUERY_FAILED"
+            if scanner_error is not None:
+                info["scanner_candle_read_failure"]=scanner_error
+                stage="PUBLIC_MIN30_FALLBACK"
+                bars=await read_public_bars(public,due=due,now_ts=now_ts)
+                info["candle_source"]="MEXC_PUBLIC_TRADE_MIN30_DOUBLE_GET"
+                info["scanner_public_parity_verified"]=False
+            else:
+                info["candle_source"]="SCANNER_MIN30"
             stage="PUBLIC_CONTRACT_TICK"
             tick=await reader._public_tick(SYMBOL)
         else:
@@ -221,6 +276,8 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
     except Exception as exc:
         from app.t100_v40_owned_completed_bar_reader import V40OwnedBarsHalted
         code=str(exc) if isinstance(exc,(V40OwnedBarsHalted,V40ExitPolicyHalted)) else None
+        if stage=="PUBLIC_MIN30_FALLBACK" and isinstance(exc,ValueError) and str(exc) in ("PUBLIC_MIN30_API_REJECTED","PUBLIC_MIN30_ARRAYS_INVALID","PUBLIC_MIN30_ARRAY_LENGTH_INVALID","PUBLIC_MIN30_TIMESTAMP_INVALID","PUBLIC_MIN30_GAP","PUBLIC_MIN30_NOT_FINAL","PUBLIC_MIN30_BOOKEND_DRIFT"):
+            code=str(exc)
         return report("V40_EUL789_MONITOR_READ_OR_VALIDATION_FAILED",failure_stage=stage,
                       failure_code=code,**info)
 
