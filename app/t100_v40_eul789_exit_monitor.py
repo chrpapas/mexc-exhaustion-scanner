@@ -1,6 +1,6 @@
 """EUL #789 incident observation and frozen exit-policy shadow.
 
-Read-only SQL pools and signed GET-only transport. No position adoption,
+Read-only SQL pools and signed GET-only transport, plus optional isolated incident archive. No position adoption,
 checkpoint write, exchange mutation, guardian reset or entry authorization.
 Replay only consecutive completed scanner Min30 bars from the exact fill.
 Stop at the first modeled action requiring real exchange readback: never
@@ -45,7 +45,9 @@ def valid_config(env:Mapping[str,str])->bool:
 def report(status:str,**kw)->dict:
     return dict(status=status,signal_id=SIGNAL_ID,symbol=SYMBOL,
         shadow_only=True,entry_allowed=False,live_authorization=False,
-        database_writes=0,mexc_posts=0,guardian_latch_reset=False,
+        database_writes=(1 if kw.get("incident_archive_status")=="ARCHIVED" else
+                         None if kw.get("incident_archive_status")=="ARCHIVE_FAILED_OR_UNVERIFIED" else 0),
+        mexc_posts=0,guardian_latch_reset=False,
         actual_exit_management_active=False,
         stop_pct=STOP_PCT,trail_activation_pct=TRAIL_ACTIVATION_PCT,
         trail_gap_percentage_points=TRAIL_GAP_PCT,**kw)
@@ -212,7 +214,7 @@ async def _frame(probe):
             deals=await probe.raw_order_deal_details(oid)
     return p,s,order,deals
 
-async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
+async def observe(*,runtime,scanner,probe,public,now_ts:int,archive_pool=None)->dict:
     stage="SIGNED_SQL_CLAIM"
     info={}
     try:
@@ -363,6 +365,16 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
                 info["offline_checkpoint_candidate_version"]=candidate.checkpoint_version
                 info["offline_checkpoint_candidate_provenance"]=provenance
                 info["offline_checkpoint_candidate_persisted"]=False
+                if archive_pool is not None:
+                    from app.t100_v40_incident_recovery_evidence import persist_incident_evidence
+                    try:
+                        archive_status=await persist_incident_evidence(
+                            archive_pool,checkpoint=candidate,fill=fill,provenance=provenance)
+                        info["incident_archive_status"]=archive_status
+                        info["incident_evidence_archived"]=True
+                    except Exception:
+                        info["incident_archive_status"]="ARCHIVE_FAILED_OR_UNVERIFIED"
+                        info["incident_evidence_archived"]=False
             except Exception:
                 info["offline_checkpoint_candidate_prepared"]=False
                 info["offline_checkpoint_candidate_status"]="OFFLINE_RECONSTRUCTION_REJECTED"
@@ -441,7 +453,7 @@ async def run_monitor(env:Mapping[str,str],*,max_cycles:int|None=None)->int:
         return 2
     import asyncpg,httpx
     from app.t100_live_guardian_readonly_once import GetOnlyMexcTransport
-    runtime=scanner=None
+    runtime=scanner=archive_pool=None
     try:
         runtime=await asyncpg.create_pool(dsn=env["T100_V40_EXECUTOR_RUNTIME_DSN"],
             ssl="require",min_size=1,max_size=1,timeout=12,command_timeout=15,
@@ -449,6 +461,9 @@ async def run_monitor(env:Mapping[str,str],*,max_cycles:int|None=None)->int:
         scanner=await asyncpg.create_pool(dsn=env["T100_V40_SIGNAL_READER_DSN"],
             ssl="require",min_size=1,max_size=1,timeout=12,command_timeout=15,
             server_settings={"default_transaction_read_only":"on"})
+        if env.get("T100_V40_INCIDENT_EVIDENCE_ARCHIVE_ENABLED")=="true":
+            archive_pool=await asyncpg.create_pool(dsn=env["T100_V40_EXECUTOR_RUNTIME_DSN"],
+                ssl="require",min_size=1,max_size=1,timeout=12,command_timeout=15)
         async with httpx.AsyncClient(base_url=GetOnlyMexcTransport.BASE_URL,
                 trust_env=False,follow_redirects=False,timeout=httpx.Timeout(8.0)) as signed, \
                 httpx.AsyncClient(base_url=GetOnlyMexcTransport.BASE_URL,
@@ -459,7 +474,7 @@ async def run_monitor(env:Mapping[str,str],*,max_cycles:int|None=None)->int:
             while max_cycles is None or n<max_cycles:
                 try:
                     result=await asyncio.wait_for(observe(runtime=runtime,scanner=scanner,
-                        probe=probe,public=public,now_ts=int(time.time())),timeout=60)
+                        probe=probe,public=public,now_ts=int(time.time()),archive_pool=archive_pool),timeout=60)
                 except asyncio.TimeoutError:
                     result=report("V40_EUL789_MONITOR_CYCLE_TIMEOUT")
                 print(json.dumps(result,sort_keys=True),flush=True)
@@ -471,5 +486,5 @@ async def run_monitor(env:Mapping[str,str],*,max_cycles:int|None=None)->int:
         print(json.dumps(report("V40_EUL789_MONITOR_CONNECTION_FAILED")),flush=True)
         return 2
     finally:
-        for pool in (runtime,scanner):
+        for pool in (runtime,scanner,archive_pool):
             if pool is not None:await pool.close()
