@@ -50,6 +50,7 @@ def fixtures(monkeypatch):
             )
         async def persist_claimed(self, **kwargs):
             self.calls += 1
+            self.kwargs = kwargs
             if self.fail:
                 raise ConnectionError("DB commit may have succeeded")
             return self.answer
@@ -83,6 +84,8 @@ def test_exact_claimed_get_commits_once_without_order_transport(monkeypatch):
     assert out.mexc_orders_sent is False
     assert get.await_count == 1
     assert writer.calls == 1
+    assert writer.kwargs['observed_at']==args['observed_at']
+    assert writer.kwargs['protection_observed_at']>=args['observed_at']
 
 
 @pytest.mark.parametrize("changed", [
