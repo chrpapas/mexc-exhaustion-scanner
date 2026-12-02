@@ -44,7 +44,7 @@ def test_public_completed_min30_fallback_is_exact_and_gap_free():
     bars=parse_public_bars(payload,due=[3600,5400],now_ts=7208)
     assert len(bars)==2
     assert bars[1].close==D("85.1")
-    assert policy_replay(checkpoint(),bars,tick=D(".01"),now_ts=7208)["modeled_stop"]=="85.5"
+    assert D(policy_replay(checkpoint(),bars,tick=D(".01"),now_ts=7208)["modeled_stop"])==D("85.5")
     with pytest.raises(ValueError,match="NOT_FINAL"):
         parse_public_bars(payload,due=[3600,5400],now_ts=7207)
     with pytest.raises(ValueError,match="GAP"):
