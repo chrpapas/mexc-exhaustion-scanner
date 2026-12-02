@@ -35,3 +35,19 @@ def test_adverse_first_and_gap():
     assert D(r["modeled_exit_price"])==D("175")
     gap=V40CompletedBar(5400,D("100"),D("101"),D("90"),D("95"))
     assert policy_replay(cp,[gap],tick=D(".01"),now_ts=7200)["policy_status"]=="FROZEN_V40_GAP_OR_PRE_ENTRY_CANDLE_HALT"
+
+def test_public_completed_min30_fallback_is_exact_and_gap_free():
+    from app.t100_v40_eul789_exit_monitor import parse_public_bars
+    import pytest
+    data={"time":[3600,5400],"open":[100,95],"high":[101,96],"low":[90,85],"close":[95,85.1]}
+    payload={"success":True,"data":data}
+    bars=parse_public_bars(payload,due=[3600,5400],now_ts=7208)
+    assert len(bars)==2
+    assert bars[1].close==D("85.1")
+    assert policy_replay(checkpoint(),bars,tick=D(".01"),now_ts=7208)["modeled_stop"]=="85.5"
+    with pytest.raises(ValueError,match="NOT_FINAL"):
+        parse_public_bars(payload,due=[3600,5400],now_ts=7207)
+    with pytest.raises(ValueError,match="GAP"):
+        parse_public_bars(payload,due=[3600,5400,7200],now_ts=9008)
+    with pytest.raises(ValueError,match="TIMESTAMP"):
+        parse_public_bars({"success":True,"data":{**data,"time":[3600,3600]}},due=[3600],now_ts=7208)
