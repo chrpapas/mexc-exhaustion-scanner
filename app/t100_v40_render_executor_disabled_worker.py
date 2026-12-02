@@ -39,6 +39,12 @@ def main() -> int:
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--run",action="store_true",required=True)
     p.parse_args()
+    # Exact incident-recovery mode has priority over every trade path.
+    # Its configuration rejects ANY active mutation/observer worker flag.
+    if os.environ.get("T100_V40_EUL789_RECOVERY_ENABLED")=="true":
+        import asyncio
+        from app.t100_v40_eul789_recovery import run_recovery_worker
+        return asyncio.run(run_recovery_worker(dict(os.environ)))
     # The concrete full-lifecycle monitor is a distinct GET/SELECT-only
     # startup mode. It cannot overlap an order worker, a close-only worker
     # or the original partial-observer startup: only one process may own

@@ -1057,7 +1057,7 @@ class V40OneShotCoordinator:
                 pre_attempt_witness=pre,claim_reader=self.claim_reader,
                 venue=self.get_venue,completeness=self.completeness,
                 commit_writer=self.commit_writer,
-                lease=lease,observed_at=datetime.now(timezone.utc),
+                lease=lease,observed_at=observed_at,
             )
             if report.status != (
                 "V40_PROTECTED_FILL_AND_CHECKPOINT_PERSISTED_RESTART_REQUIRED"
