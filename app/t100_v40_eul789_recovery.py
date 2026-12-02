@@ -219,7 +219,8 @@ async def recover_once(*,pool:Any,signed_get:Any,commit_approved:bool)->dict[str
             and prepared.prepared_batch is not None
         ):
             return report("V40_EUL789_SIGNED_PROTECTED_FILL_NOT_CERTIFIED",
-                          database_writes=0,protection_status=prepared.status if prepared else "NO_RESULT")
+                          database_writes=0,protection_status=prepared.status if prepared else "NO_RESULT",
+                          drift_components=list(getattr(prepared,"drift_components",())))
         if await venue.probe.raw_position_mode()!=1:
             return report("V40_EUL789_HEDGE_MODE_CHANGED",database_writes=0)
         fresh=datetime.now(timezone.utc)
