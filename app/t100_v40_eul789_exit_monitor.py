@@ -214,6 +214,40 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
         info["native_stop_audit_status"]=audits[-1].status
         info["native_stop_enum_fields"]={k:matching[0].get(k) if type(matching[0].get(k)) is int else None for k in ("stopLossType","stopLossReverse","lossTrend","triggerSide","errorCode")}
         info["full_native_market_stop_verified"]=all(a.active_native_full_volume_market_sl_observed for a in audits)
+        # The open-orders response may omit a documented field. Never
+        # interpret omission as MARKET; look for the exact same active stop
+        # in the independent signed TP/SL list endpoint, without amending it.
+        if not info["full_native_market_stop_verified"]:
+            def enum_shape(st):
+                if "stopLossType" not in st:
+                    return "ABSENT"
+                v=st["stopLossType"]
+                if v is None:
+                    return "NULL"
+                if type(v) is int and v in (0,1):
+                    return "INT_"+str(v)
+                if type(v) is str and v in ("0","1"):
+                    return "STRING_"+v
+                return "OTHER"
+            info["open_stop_type_shape"]=enum_shape(matching[0])
+            try:
+                sid=str(matching[0]["id"])
+                rows=await probe.raw_stop_page(1,100,is_finished=0)
+                exact=[st for st in rows if str(st.get("id"))==sid
+                       and str(st.get("positionId"))==pid and st.get("symbol")==SYMBOL]
+                info["active_stop_list_exact_match_count"]=len(exact)
+                if len(exact)==1:
+                    candidate=exact[0]
+                    info["active_stop_list_type_shape"]=enum_shape(candidate)
+                    audit=assess_native_short_market_stop_row(
+                        stop=candidate,symbol=SYMBOL,position_id=pid,
+                        position_quantity=qty,maximum_short_stop_price=intended,
+                        verified_filled_entry_order_id=str(o["orderId"]))
+                    info["active_stop_list_audit_status"]=audit.status
+                    info["active_stop_list_price_matches"]=positive(candidate["stopLossPrice"])==positive(matching[0]["stopLossPrice"])
+            except Exception:
+                info["active_stop_list_read_failed"]=True
+
         stop=positive(matching[0]["stopLossPrice"])
         # A shadow replay from the original fill cannot reconstruct unknown
         # prior stop edits. Never use a changed stop as the historical baseline.
