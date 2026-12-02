@@ -8,7 +8,6 @@ its full active native market SL and a proven historical flat witness.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
@@ -195,6 +194,8 @@ async def recover_once(*,pool:Any,signed_get:Any,commit_approved:bool)->dict[str
         attempt=DurableAttemptStage(SIGNAL_ID,OID)
         claims=PostgresFourSlotDispatchClaimReader(pool)
         stage="SIGNED_POSITION_AND_FILL_GET"
+        if await venue.probe.raw_position_mode()!=1:
+            return report("V40_EUL789_HEDGE_MODE_UNVERIFIED",database_writes=0)
         # Only GET reads may be retried. No entry/close/stop transport exists.
         prepared=None
         for n in range(3):
@@ -219,6 +220,8 @@ async def recover_once(*,pool:Any,signed_get:Any,commit_approved:bool)->dict[str
         ):
             return report("V40_EUL789_SIGNED_PROTECTED_FILL_NOT_CERTIFIED",
                           database_writes=0,protection_status=prepared.status if prepared else "NO_RESULT")
+        if await venue.probe.raw_position_mode()!=1:
+            return report("V40_EUL789_HEDGE_MODE_CHANGED",database_writes=0)
         fresh=datetime.now(timezone.utc)
         if not commit_approved:
             return report("V40_EUL789_PROTECTED_FILL_PREPARED_READONLY",database_writes=0,
