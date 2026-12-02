@@ -87,6 +87,39 @@ def positive(x:Any)->D:
     if not d.is_finite() or d<=0:raise ValueError("INVALID_NUMBER")
     return d
 
+def prepare_operator_checkpoint_candidate(*,order:dict,position:dict,stop:dict,
+        fill_set,operator_observation:str,volume:D,intended_stop:D):
+    """Reconstruct the actual version-1 row for review, not SQL persistence.
+
+    Keep operator-confirmed stop provenance explicit, and never call the
+    protected batch commit path with an inferred exchange field.
+    """
+    from app.t100_live_checkpoint_journal import (
+        build_initial_checkpoint,validate_checkpoint_transition,ENTRY_PROTECTED)
+    if operator_observation not in ("MARKET_OPERATOR_CONFIRMED_API_OMITTED","MARKET_API_VERIFIED"):
+        raise ValueError("OPERATOR_STOP_OBSERVATION_UNVERIFIED")
+    if (order.get("externalOid")!=OID or order.get("symbol")!=SYMBOL
+        or position.get("symbol")!=SYMBOL or position.get("openType")!=2
+        or position.get("leverage")!=1):
+        raise ValueError("RECOVERY_POSITION_IDENTITY_INVALID")
+    candidate=build_initial_checkpoint(
+        intent={"symbol":SYMBOL,"external_oid":OID,"exchange_order_id":str(order["orderId"]),
+                "volume_contracts":volume,"stop_price":intended_stop,"state":"ACK"},
+        order=order,position=position,stop=stop)
+    validate_checkpoint_transition(None,candidate,reason=ENTRY_PROTECTED)
+    if (fill_set.side!="OPEN_SHORT" or not fill_set.strategy_fully_filled_order_complete
+        or fill_set.symbol!=candidate.symbol or fill_set.order_id!=candidate.exchange_order_id
+        or fill_set.position_id!=candidate.position_id
+        or fill_set.deal_volume!=candidate.contracts
+        or fill_set.average_price!=candidate.entry_price
+        or not fill_set.fills or candidate.stop_price!=intended_stop):
+        raise ValueError("RECOVERY_CHECKPOINT_FILL_DRIFT")
+    filled_ms=max(f.timestamp_ms for f in fill_set.fills)
+    policy=V40ExitCheckpoint(candidate.position_id,candidate.symbol,candidate.entry_price,
+                             (filled_ms+999)//1000,candidate.stop_price)
+    policy.validate()
+    return candidate,policy
+
 def policy_replay(cp:V40ExitCheckpoint,bars:list[V40CompletedBar],*,tick:D,now_ts:int)->dict:
     processed=0
     for b in bars:
@@ -299,6 +332,25 @@ async def observe(*,runtime,scanner,probe,public,now_ts:int)->dict:
         fill_ts=(filled_ms+999)//1000
         cp=V40ExitCheckpoint(pid,SYMBOL,entry,fill_ts,intended)
         cp.validate()
+        provenance=info.get("operator_stop_type_observation")
+        if info["full_native_market_stop_verified"]:
+            provenance="MARKET_API_VERIFIED"
+        if provenance in ("MARKET_OPERATOR_CONFIRMED_API_OMITTED","MARKET_API_VERIFIED"):
+            stage="OFFLINE_CHECKPOINT_RECONSTRUCTION"
+            try:
+                candidate,initial=prepare_operator_checkpoint_candidate(
+                    order=o,position=pos,stop=matching[0],fill_set=fill,
+                    operator_observation=provenance,volume=qty,intended_stop=intended)
+                if initial!=cp:
+                    raise ValueError("RECOVERY_POLICY_CHECKPOINT_DRIFT")
+                info["offline_checkpoint_candidate_prepared"]=True
+                info["offline_checkpoint_candidate_version"]=candidate.checkpoint_version
+                info["offline_checkpoint_candidate_provenance"]=provenance
+                info["offline_checkpoint_candidate_persisted"]=False
+            except Exception:
+                info["offline_checkpoint_candidate_prepared"]=False
+                info["offline_checkpoint_candidate_status"]="OFFLINE_RECONSTRUCTION_REJECTED"
+
         first_open=((fill_ts+BAR_SECONDS-1)//BAR_SECONDS)*BAR_SECONDS
         last_open=((now_ts-8)//BAR_SECONDS-1)*BAR_SECONDS
         if last_open-first_open>BAR_SECONDS*96:
