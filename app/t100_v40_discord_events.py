@@ -28,6 +28,7 @@ HOOK_KEYS = (
 )
 _SYMBOL = re.compile(r"[A-Z0-9]{1,30}_USDT\Z")
 _CODE = re.compile(r"[A-Z0-9_]{5,140}\Z")
+_REASON = re.compile(r"[A-Za-z0-9_]{1,64}\Z")
 
 
 def webhook_from_env(env: Mapping[str, str]) -> str | None:
@@ -177,6 +178,86 @@ def verified_emergency_close_notice(report: Any) -> OpsNotice | None:
             "signed flat account and committed checkpoint. **Not a reported SL75 hit.**"
         ),
         severity="critical",
+    )
+
+
+def simulated_trade_notice(report: Any) -> OpsNotice | None:
+    """Paper/simulated entry or exit. Explicitly never a real exchange order."""
+    kind = getattr(report, "kind", None)
+    symbol = getattr(report, "symbol", None)
+    if kind not in ("entry", "exit") or type(symbol) is not str or not _SYMBOL.fullmatch(symbol):
+        return None
+    sid = getattr(report, "signal_id", None)
+    if type(sid) is not int or sid <= 0:
+        sid = None
+    notional = getattr(report, "notional_usdt", None)
+    reason = getattr(report, "exit_reason", None)
+    if type(reason) is not str or not _REASON.fullmatch(reason):
+        reason = None
+    ident = f"Signal #{sid}" if sid is not None else "No signal ID"
+    fields: list[dict[str, Any]] = [
+        {"name": "Symbol", "value": symbol, "inline": True},
+        {"name": "Kind", "value": kind, "inline": True},
+    ]
+    if type(notional) in (int, float) and notional >= 0:
+        fields.append({"name": "Notional (USDT)", "value": f"{notional:.6f}", "inline": True})
+    if kind == "entry":
+        key = f"v40-paper-entry-{symbol}-{sid if sid is not None else 'runtime'}"
+        return OpsNotice(
+            key=key,
+            title=f"📝 V40 PAPER entry • {symbol}",
+            description=(
+                f"{ident}: simulated short entry. **SIMULATED ONLY — no exchange order "
+                "was placed and no venue fill is claimed.**"
+            ),
+            severity="info",
+            fields=tuple(fields),
+        )
+    if reason is not None:
+        fields.append({"name": "Exit reason", "value": reason, "inline": False})
+    pnl = getattr(report, "exit_pnl_usdt", None)
+    if type(pnl) in (int, float):
+        fields.append({"name": "Net PnL (USDT)", "value": f"{pnl:+.6f}", "inline": True})
+    key = f"v40-paper-exit-{symbol}-{sid if sid is not None else 'runtime'}"
+    return OpsNotice(
+        key=key,
+        title=f"📝 V40 PAPER exit • {symbol}",
+        description=(
+            f"{ident}: simulated short exit. **SIMULATED ONLY — no exchange order "
+            "was placed and no venue fill is claimed.**"
+        ),
+        severity="info",
+        fields=tuple(fields),
+    )
+
+
+def connection_failure_notice(scope: Any) -> OpsNotice | None:
+    """Read-only monitoring connection failure. Never implies a trading impact."""
+    if type(scope) is not str or not _CODE.fullmatch(scope):
+        return None
+    return OpsNotice(
+        key=f"v40-conn-failure-{scope}",
+        title=f"🔴 V40 monitoring connection failure • {scope}",
+        description=(
+            "A read-only monitoring connection failed and will retry with backoff. "
+            "**Monitoring only — no trading decision or order is affected.**"
+        ),
+        severity="warning",
+    )
+
+
+def connection_recovery_notice(scope: Any) -> OpsNotice | None:
+    """Read-only monitoring connection recovered."""
+    if type(scope) is not str or not _CODE.fullmatch(scope):
+        return None
+    return OpsNotice(
+        key=f"v40-conn-recovery-{scope}",
+        title=f"🟢 V40 monitoring connection recovered • {scope}",
+        description=(
+            "A read-only monitoring connection was re-established after a failure. "
+            "**Monitoring only — no trading decision or order was changed.**"
+        ),
+        severity="info",
     )
 
 

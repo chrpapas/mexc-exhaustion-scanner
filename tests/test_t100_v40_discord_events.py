@@ -98,6 +98,51 @@ def test_close_notice_requires_double_verified_emergency_closure():
     )) is None
 
 
+def test_simulated_entry_and_exit_notices_are_explicitly_paper_only():
+    entry=notices.simulated_trade_notice(SimpleNamespace(
+        kind="entry",symbol="PIPPIN_USDT",signal_id=606,notional_usdt=12.50,
+    ))
+    assert entry is not None
+    assert entry.severity == "info"
+    assert "SIMULATED ONLY" in entry.description
+    assert "no exchange order" in entry.description
+    assert "PIPPIN_USDT" in entry.title
+
+    exit_n=notices.simulated_trade_notice(SimpleNamespace(
+        kind="exit",symbol="PIPPIN_USDT",signal_id=606,notional_usdt=12.50,
+        exit_reason="trail_gap0p5",exit_pnl_usdt=-1.25,
+    ))
+    assert exit_n is not None
+    assert exit_n.severity == "info"
+    assert "trail_gap0p5" in exit_n.description or any(
+        f["name"] == "Exit reason" for f in exit_n.fields
+    )
+    assert "SIMULATED ONLY" in exit_n.description
+
+    # Invalid kind or bad symbol => no notice.
+    assert notices.simulated_trade_notice(SimpleNamespace(
+        kind="open",symbol="PIPPIN_USDT",signal_id=606,
+    )) is None
+    assert notices.simulated_trade_notice(SimpleNamespace(
+        kind="entry",symbol="not a symbol",signal_id=606,
+    )) is None
+
+
+def test_connection_failure_and_recovery_notices_are_monitoring_only():
+    failure=notices.connection_failure_notice("WS_DEPTH_MONITOR")
+    assert failure is not None
+    assert failure.severity == "warning"
+    assert "Monitoring only" in failure.description
+
+    recovery=notices.connection_recovery_notice("WS_DEPTH_MONITOR")
+    assert recovery is not None
+    assert recovery.severity == "info"
+    assert "re-established" in recovery.description
+
+    assert notices.connection_failure_notice("bad scope") is None
+    assert notices.connection_recovery_notice(12345) is None
+
+
 def test_delivery_handles_unconfigured_no_network(monkeypatch):
     class Forbidden:
         def __init__(self,*args,**kwargs):
