@@ -453,21 +453,18 @@ Remaining, documented differences:
 
 | Component | Implemented module | Integrated runtime | Verified behavior |
 |---|---|---|---|
-| Continuous WS monitor (`monitor_depth_events`) | ✅ `t100_v40_depth_ws_monitor.py` | ✅ `t100_v40_depth_monitor_worker.py` (drives it + delivers Discord notices) | ✅ offline integration test (reconnect, failure→recovery notice delivery) |
-| Simulated position lifecycle (`SimulatedShortPosition`) | ✅ `t100_v40_simulated_position.py` (pure) | ⚠️ standalone — *not* wired to scanner/portfolio/checkpoint | ✅ unit tests (stop/trail/partial/delayed/dust) |
-| Checkpoint persistence + restart (`recover_nonflat`, `protected_commit`) | ✅ existing | ✅ via `test_t100_live_four_slot_simulated_lifecycle.py` (real classes, fake DB/venue) | ✅ offline; ❌ disposable-Postgres restart (CI-only) |
-| Discord notices (builders + delivery) | ✅ `t100_v40_discord_events.py` | ✅ `t100_v40_depth_monitor_worker.py` calls `send_v40_notice` | ✅ builders + delivered-notice tests |
+| Continuous WS monitor (`monitor_depth_events`) | ✅ `t100_v40_depth_ws_monitor.py` | ✅ `t100_v40_depth_monitor_worker.py` + `V40PaperRuntime.run_monitor` | ✅ offline integration test (reconnect, failure→recovery notice delivery) |
+| Simulated position lifecycle (`SimulatedShortPosition`) | ✅ `t100_v40_simulated_position.py` | ✅ `V40PaperRuntime` (four-slot portfolio, admission, persistence, Discord) | ✅ e2e test (entry/SL75/trail/partial/delayed/close/slot-release) |
+| Unified paper runtime | ✅ `t100_v40_paper_runtime.py` | ✅ single entry point `python -m app.t100_v40_paper_runtime` | ✅ e2e test (4 slots, 5th reject, duplicate, restart reconstruction) |
+| Checkpoint persistence + restart (`recover_nonflat`, `protected_commit`) | ✅ existing | ✅ via `test_t100_live_four_slot_simulated_lifecycle.py` + `JsonFileCheckpointStore` | ✅ offline; ❌ disposable-Postgres restart (CI-only) |
+| Discord notices (builders + delivery) | ✅ `t100_v40_discord_events.py` | ✅ `V40PaperRuntime` emits entry/exit notices; monitor worker emits connection notices | ✅ builders + delivered-notice + e2e notice tests |
 | PostgreSQL integration (`RealPostgres*`) | ✅ tests exist | ❌ not run locally (no Postgres) | ⏳ GitHub CI only — `t100-v40-postgres-isolated.yml` (isolated `postgres:16`, never production) |
 
-New components added this pass (offline-tested, non-executing):
-`app/t100_v40_depth_ws_monitor.py` (continuous monitor), `app/t100_v40_depth_monitor_worker.py`
-(integrated monitor runtime with Discord delivery), and `app/t100_v40_simulated_position.py`
-(simulated short lifecycle). New notice builders in `app/t100_v40_discord_events.py`:
-`simulated_trade_notice`, `connection_failure_notice`, `connection_recovery_notice`.
+The unified `V40PaperRuntime` (added in the follow-up commit) connects the Stage2 signal
+source → `admission` → `SimulatedShortPosition` → four-slot portfolio state → persistent
+checkpoint (survives restart) → Discord notices, and runs the continuous depth monitor from the
+same entry point. Entry point: `python -m app.t100_v40_paper_runtime --checkpoint FILE --scenario FILE`.
 
-**Honest limitation:** the depth monitor worker and simulated position are the only components
-newly *integrated* this pass. `SimulatedShortPosition` remains a standalone pure module (the
-checkpoint/restart connection is exercised by the pre-existing `test_t100_live_four_slot_simulated_lifecycle.py`,
-not by a new runtime). Restart recovery against a disposable PostgreSQL cannot be verified in this
+**Honest limitation:** restart recovery against a disposable PostgreSQL cannot be verified in this
 environment (no local Postgres/Docker); the 40 `RealPostgres*` tests are CI-only by design and the
 `t100-v40-postgres-isolated.yml` workflow now also triggers on this branch and via manual dispatch.

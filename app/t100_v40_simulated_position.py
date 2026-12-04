@@ -72,7 +72,7 @@ class SimulatedShortPosition:
     cost_bps: D = D(100)
     best_profit_pct: D = D(0)
     trail_armed: bool = False
-    remaining_contracts: int = 0
+    remaining_contracts: int = -1  # sentinel: -1 => default to full contracts
     pending_exit: bool = False
     closed: bool = False
     fee_and_slip: D = D(0)
@@ -89,7 +89,8 @@ class SimulatedShortPosition:
                 raise SimulatedPositionHalted("SIM_POSITION_BAD_LOT")
         if self.maximum is not None and self.maximum < self.minimum:
             raise SimulatedPositionHalted("SIM_POSITION_MAX_LT_MIN")
-        self.remaining_contracts = self.contracts
+        if self.remaining_contracts < 0:
+            self.remaining_contracts = self.contracts
 
     @property
     def rate(self) -> D:
@@ -192,6 +193,46 @@ class SimulatedShortPosition:
 
     def _min_units(self) -> int:
         return int((self.minimum / self.step).to_integral_value(rounding=ROUND_FLOOR))
+
+    def trim(self, ts: int, price: D, fraction: D) -> list[SimulatedExit]:
+        """Forced prior-close risk trim at the open price (integer lots + dust).
+
+        Uses the same integer-lot and sub-minimum-residual guards as a normal
+        cover, but the reduction is margin-driven (a fraction), not turnover-driven.
+        """
+        if self.closed:
+            return []
+        frac = fraction
+        if not (D("0") < frac <= D("1")):
+            raise SimulatedPositionHalted("SIM_POSITION_BAD_TRIM_FRACTION")
+        target = int(
+            (D(self.remaining_contracts) * frac)
+            .to_integral_value(rounding=ROUND_FLOOR)
+        )
+        if target <= 0:
+            return []
+        min_units = self._min_units()
+        if 0 < self.remaining_contracts - target < min_units:
+            adjusted = self.remaining_contracts - min_units
+            target = adjusted if adjusted >= min_units else 0
+        if target <= 0:
+            return []
+        basis = D(target) * self.step * self.size * self.entry_price
+        pnl = basis * (D("1") - price / self.entry_price)
+        cost = basis * price / self.entry_price * self.rate
+        self.fee_and_slip += cost
+        self.realized_pnl += pnl - cost
+        self.remaining_contracts -= target
+        partial = self.remaining_contracts > 0
+        if not partial:
+            self.closed = True
+        self.exits.append(SimulatedExit(
+            symbol=self.symbol, exit_ts=ts, price=price, contracts=target,
+            notional_entry_basis=basis,
+            reason="risk_trim" if not partial else "risk_trim_partial",
+            partial=partial,
+        ))
+        return [self.exits[-1]]
 
 
 def open_simulated_short(
