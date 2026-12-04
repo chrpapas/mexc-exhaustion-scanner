@@ -465,6 +465,25 @@ source → `admission` → `SimulatedShortPosition` → four-slot portfolio stat
 checkpoint (survives restart) → Discord notices, and runs the continuous depth monitor from the
 same entry point. Entry point: `python -m app.t100_v40_paper_runtime --checkpoint FILE --scenario FILE`.
 
+### 9.2 Frozen-accounting corrections (defects resolved, not simplifications)
+
+Three prior deviations from the authoritative V39.1/`replay_v12` implementation were corrected
+(commit `43430d5` follow-up), each with numerical regression tests:
+
+1. **Shared turnover quota** — `BarQuota` reproduces the frozen single 5%-of-prior-turnover quota
+   per (symbol, bar), shared across entry / normal exit / delayed exit / risk trim; `fill_close`
+   reproduces the V39.1 full-close unit shortcut, sub-cent rounding recovery, and the
+   sub-minimum-residual (dust) invariant.
+2. **Funding** — now `marked_notional = contracts·step·size·mark` on the prior-mark, with
+   `entry_ts < settle_ts` eligibility (a position entered at/after the settle bar is not funded).
+3. **Risk trim** — now computed from prior-close equity/gross and filled through the shared quota
+   via `fill_close` (integer-lot + residual constraints), matching `replay_v12.risk_open`.
+
+Regression tests: `tests/test_t100_v40_paper_runtime_accounting.py` (shared-quota decrement,
+partial fill, mark-basis funding, settlement eligibility, quota-capped trim, dust deferral) and
+`tests/test_t100_v40_paper_runtime_continuous.py` (late-signal dedup, same-timestamp multi-signal,
+duplicate funding, monitor-during-catch-up, restart catch-up).
+
 **Honest limitation:** restart recovery against a disposable PostgreSQL cannot be verified in this
 environment (no local Postgres/Docker); the 40 `RealPostgres*` tests are CI-only by design and the
 `t100-v40-postgres-isolated.yml` workflow now also triggers on this branch and via manual dispatch.

@@ -18,8 +18,9 @@ behind ``LIVE_ADAPTER_STATUS`` and never consumes this module for pricing.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from decimal import ROUND_FLOOR, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_FLOOR, InvalidOperation
 from decimal import Decimal as D
+from typing import Any
 
 from app.t100_200_strategy import evaluate_completed_bar
 from app.t100_v40_admission import lot_quantize_v39
@@ -72,6 +73,7 @@ class SimulatedShortPosition:
     cost_bps: D = D(100)
     best_profit_pct: D = D(0)
     trail_armed: bool = False
+    mark: D = D(0)  # last observed close, for funding; 0 => entry_price
     remaining_contracts: int = -1  # sentinel: -1 => default to full contracts
     pending_exit: bool = False
     closed: bool = False
@@ -91,12 +93,14 @@ class SimulatedShortPosition:
             raise SimulatedPositionHalted("SIM_POSITION_MAX_LT_MIN")
         if self.remaining_contracts < 0:
             self.remaining_contracts = self.contracts
+        if self.mark <= 0:
+            self.mark = self.entry_price
 
     @property
     def rate(self) -> D:
         return FEE_RATE + self.cost_bps / D(10000)
 
-    def settle_pending(self, *, ts: int, open_: D, turnover: D) -> list[SimulatedExit]:
+    def settle_pending(self, *, ts: int, open_: D, quota: Any) -> list[SimulatedExit]:
         """Cover a previously-triggered exit at this bar's OPEN (delayed forced exit).
 
         Called before admissions, matching the frozen research ordering. While
@@ -104,9 +108,12 @@ class SimulatedShortPosition:
         """
         if self.closed or not self.pending_exit:
             return []
-        if open_ <= 0 or turnover <= 0:
+        if open_ <= 0:
             raise SimulatedPositionHalted("SIM_POSITION_BAD_BAR")
-        return self._cover(ts, open_, "delayed_forced_exit", turnover)
+        return self.fill_close(
+            ts=ts, price=open_, request_entry_notional=self.entry_basis(),
+            reason="delayed_forced_exit", kind="delayed_exit", quota=quota,
+        )
 
     def evaluate_exit(
         self,
@@ -116,12 +123,12 @@ class SimulatedShortPosition:
         high: D,
         low: D,
         close: D,
-        turnover: D,
+        quota: Any,
     ) -> list[SimulatedExit]:
         """Adverse-first SL75/A14/G0.5 exit decision for a non-pending position."""
         if self.closed or self.pending_exit:
             return []
-        for value in (open_, high, low, close, turnover):
+        for value in (open_, high, low, close):
             if value <= 0:
                 raise SimulatedPositionHalted("SIM_POSITION_BAD_BAR")
         if high < max(open_, close) or low > min(open_, close):
@@ -151,7 +158,10 @@ class SimulatedShortPosition:
             else "trail" if decision.reason.startswith("trail")
             else decision.reason
         )
-        return self._cover(ts, fill_price, reason, turnover)
+        return self.fill_close(
+            ts=ts, price=fill_price, request_entry_notional=self.entry_basis(),
+            reason=reason, kind="normal_exit", quota=quota,
+        )
 
     def process_bar(
         self,
@@ -163,101 +173,170 @@ class SimulatedShortPosition:
         close: D,
         turnover: D,
     ) -> list[SimulatedExit]:
-        """Convenience wrapper: settle a pending cover, else evaluate the exit.
+        """Convenience wrapper (position-level tests only).
 
-        Retained for backward compatibility with position-level tests; the
-        runtime drives `settle_pending` and `evaluate_exit` separately to
-        preserve the frozen funding → trim → pending → admit → exit ordering.
+        Builds a single-symbol shared quota from the prior turnover so a lone
+        position can be exercised directly. The runtime uses ``fill_close`` /
+        ``settle_pending`` / ``evaluate_exit`` with a shared ``BarQuota``.
         """
+        class _Quota:
+            def __init__(self, sym, turnover):
+                self._sym = sym
+                self._q = turnover * TURNOVER_FRACTION
+                self._used = D(0)
+            def free(self, symbol):
+                return max(D(0), self._q - self._used)
+            def consume(self, symbol, amount):
+                take = min(max(D(0), amount), self.free(symbol))
+                self._used += take
+                return take
+        quota = _Quota(self.symbol, turnover)
         if self.closed:
             return []
         if self.pending_exit:
-            return self.settle_pending(ts=ts, open_=open_, turnover=turnover)
+            return self.settle_pending(ts=ts, open_=open_, quota=quota)
         return self.evaluate_exit(
-            ts=ts, open_=open_, high=high, low=low, close=close, turnover=turnover,
+            ts=ts, open_=open_, high=high, low=low, close=close, quota=quota,
         )
 
-    def _cover(
-        self, ts: int, price: D, reason: str, turnover: D,
+    def fill_close(
+        self,
+        *,
+        ts: int,
+        price: D,
+        request_entry_notional: Any,
+        reason: str,
+        kind: str,
+        quota: Any,
     ) -> list[SimulatedExit]:
-        if self.remaining_contracts <= 0:
+        """Faithful V39.1 integer-lot cover subject to a shared turnover quota.
+
+        ``quota`` provides ``free(symbol)`` and ``consume(symbol, amount)`` in
+        mark USDT, shared across entry/normal-exit/delayed-exit/trim for the same
+        symbol and bar. Reproduces the V39.1 full-close unit shortcut, sub-cent
+        rounding recovery, and the sub-minimum-residual (dust) invariant.
+        """
+        if self.closed or self.remaining_contracts <= 0:
             return []
-        # 5% of strictly-prior completed turnover, in quote USDT, is the fill cap.
-        quote_quota = turnover * TURNOVER_FRACTION
-        unit_exit_notional = self.step * self.size * price
-        take = int(
-            (min(D(self.remaining_contracts), quote_quota / unit_exit_notional))
-            .to_integral_value(rounding=ROUND_FLOOR)
+        if price <= 0:
+            raise SimulatedPositionHalted("SIM_POSITION_BAD_EXIT_PRICE")
+        request_entry_notional = D(str(request_entry_notional))
+        if request_entry_notional <= 0:
+            return []
+        sz, step, minimum, maximum = self.size, self.step, self.minimum, self.maximum
+        available_units = int(
+            (D(self.remaining_contracts) / step).to_integral_value(rounding=ROUND_FLOOR)
         )
-        if take <= 0:
-            self.pending_exit = True
+        if available_units <= 0:
+            raise SimulatedPositionHalted("SIM_POSITION_ZERO_INVENTORY")
+        min_units = int((minimum / step).to_integral_value(rounding=ROUND_CEILING))
+        unit_exit_notional = step * sz * price
+        free = quota.free(self.symbol)
+        full_marked = unit_exit_notional * available_units
+        remaining_notional = D(self.remaining_contracts) * sz * self.entry_price
+        request_full = request_entry_notional >= remaining_notional - EPS
+        if request_full and free + EPS >= full_marked:
+            # Full-close request with ample quota: take the stored units exactly.
+            take_units = available_units
+        else:
+            requested_marked = request_entry_notional * price / self.entry_price
+            cash_cap = min(free, requested_marked)
+            take_units = min(
+                available_units,
+                int((cash_cap / unit_exit_notional).to_integral_value(rounding=ROUND_FLOOR)),
+            )
+            # Recover only sub-cent binary rounding errors, never add volume.
+            if take_units < available_units and unit_exit_notional * (take_units + 1) <= cash_cap + EPS:
+                take_units += 1
+        if 0 < take_units < available_units:
+            remaining = available_units - take_units
+            if remaining < min_units:
+                adjusted = available_units - min_units
+                if adjusted >= min_units:
+                    take_units = adjusted
+                else:
+                    take_units = 0
+        if take_units < min_units or take_units == 0:
+            if kind in ("normal_exit", "delayed_exit"):
+                self.pending_exit = True
             return []
-        if 0 < self.remaining_contracts - take < self._min_units():
-            # Do not strand an unclosable sub-minimum residual.
-            adjusted = self.remaining_contracts - self._min_units()
-            take = adjusted if adjusted >= self._min_units() else 0
-        if take <= 0:
-            self.pending_exit = True
-            return []
-        basis = D(take) * self.step * self.size * self.entry_price
-        pnl = basis * (D(1) - price / self.entry_price)
-        cost = basis * price / self.entry_price * self.rate
-        self.fee_and_slip += cost
-        self.realized_pnl += pnl - cost
-        self.remaining_contracts -= take
-        partial = self.remaining_contracts > 0
-        self.pending_exit = partial
-        if not partial:
+        q = step * take_units
+        children = self._order_children(q, (sz, step, minimum, maximum))
+        if children == 0:
+            raise SimulatedPositionHalted("SIM_POSITION_NO_SPLIT_FOR_VALID_LOT")
+        close_n = q * sz * self.entry_price
+        marked = q * sz * price
+        if close_n > remaining_notional + EPS or marked > free + EPS:
+            raise SimulatedPositionHalted("SIM_POSITION_OVEREXECUTED")
+        pnl = close_n * (D(1) - price / self.entry_price)
+        costs = marked * self.rate
+        accepted = quota.consume(self.symbol, marked)
+        if abs(accepted - marked) > EPS:
+            raise SimulatedPositionHalted("SIM_POSITION_QUOTA_CHANGED")
+        self.realized_pnl += pnl - costs
+        self.fee_and_slip += costs
+        left_units = available_units - take_units
+        self.remaining_contracts = int((step * left_units).to_integral_value())
+        full = left_units == 0
+        if left_units and left_units < min_units:
+            raise SimulatedPositionHalted("SIM_POSITION_REMAINING_DUST_INVARIANT_BROKEN")
+        if full:
             self.closed = True
+            self.pending_exit = False
+        elif kind in ("normal_exit", "delayed_exit"):
+            self.pending_exit = True
+        partial = not full
         self.exits.append(SimulatedExit(
-            symbol=self.symbol, exit_ts=ts, price=price, contracts=take,
-            notional_entry_basis=basis, reason=reason if not partial else reason + "_partial",
+            symbol=self.symbol, exit_ts=ts, price=price,
+            contracts=int(q.to_integral_value()),
+            notional_entry_basis=close_n,
+            reason=reason if not partial else reason + "_partial",
             partial=partial,
         ))
         return [self.exits[-1]]
 
-    def _min_units(self) -> int:
-        return int((self.minimum / self.step).to_integral_value(rounding=ROUND_FLOOR))
+    def trim(self, ts: int, price: D, fraction: D, quota: Any) -> list[SimulatedExit]:
+        """Frozen prior-close risk trim: a forced partial cover at the open price.
 
-    def trim(self, ts: int, price: D, fraction: D) -> list[SimulatedExit]:
-        """Forced prior-close risk trim at the open price (integer lots + dust).
-
-        Uses the same integer-lot and sub-minimum-residual guards as a normal
-        cover, but the reduction is margin-driven (a fraction), not turnover-driven.
+        The requested entry-basis notional is ``notional × fraction``, and the
+        fill goes through the same shared turnover quota and integer-lot /
+        residual-contract guards as a normal cover.
         """
         if self.closed:
             return []
-        frac = fraction
-        if not (D("0") < frac <= D("1")):
+        if not (D(0) < fraction <= D(1)):
             raise SimulatedPositionHalted("SIM_POSITION_BAD_TRIM_FRACTION")
-        target = int(
-            (D(self.remaining_contracts) * frac)
-            .to_integral_value(rounding=ROUND_FLOOR)
+        return self.fill_close(
+            ts=ts, price=price,
+            request_entry_notional=self.entry_basis() * fraction,
+            reason="risk_trim", kind="trim", quota=quota,
         )
-        if target <= 0:
-            return []
-        min_units = self._min_units()
-        if 0 < self.remaining_contracts - target < min_units:
-            adjusted = self.remaining_contracts - min_units
-            target = adjusted if adjusted >= min_units else 0
-        if target <= 0:
-            return []
-        basis = D(target) * self.step * self.size * self.entry_price
-        pnl = basis * (D("1") - price / self.entry_price)
-        cost = basis * price / self.entry_price * self.rate
-        self.fee_and_slip += cost
-        self.realized_pnl += pnl - cost
-        self.remaining_contracts -= target
-        partial = self.remaining_contracts > 0
-        if not partial:
-            self.closed = True
-        self.exits.append(SimulatedExit(
-            symbol=self.symbol, exit_ts=ts, price=price, contracts=target,
-            notional_entry_basis=basis,
-            reason="risk_trim" if not partial else "risk_trim_partial",
-            partial=partial,
-        ))
-        return [self.exits[-1]]
+
+    def entry_basis(self) -> D:
+        return D(self.remaining_contracts) * self.step * self.size * self.entry_price
+
+    def _min_units(self) -> int:
+        return int((self.minimum / self.step).to_integral_value(rounding=ROUND_CEILING))
+
+    @staticmethod
+    def _order_children(qty: D, meta: tuple[D, D, D, D | None]) -> int:
+        """Minimum same-bar/same-price child count (0 = unsplittable)."""
+        _, step, minimum, maximum = meta
+        units = int((qty / step).to_integral_value(rounding=ROUND_FLOOR))
+        if qty != step * units or units == 0:
+            return 0
+        min_u = int((minimum / step).to_integral_value(rounding=ROUND_CEILING))
+        if units < min_u:
+            return 0
+        if maximum is None:
+            return 1
+        max_u = int((maximum / step).to_integral_value(rounding=ROUND_FLOOR))
+        if max_u < min_u:
+            return 0
+        n = (units + max_u - 1) // max_u
+        if units < n * min_u:
+            return 0
+        return n
 
 
 def open_simulated_short(

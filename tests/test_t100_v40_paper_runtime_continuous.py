@@ -187,3 +187,81 @@ def test_signal_source_adapter_maps_candidate_fields():
     assert signal.stage1_atr7_pct == 6.0
     assert signal.contract_size == "0.01"
     assert signal.max_volume == "10000"
+
+
+@pytest.mark.asyncio
+async def test_late_signal_with_processed_id_is_skipped_not_duplicated():
+    t = t0()
+    runtime = V40PaperRuntime(initial_equity=D(2000), store=InMemoryCheckpointStore())
+    decision = runtime.admit(make_signal("AAA_USDT", 1, t))
+    assert decision.action == "ADMIT"
+    assert runtime.open_slots() == 1
+    # A late re-delivery of the same signal_id is rejected by the signal cursor.
+    late = runtime.admit(make_signal("AAA_USDT", 1, t))
+    assert late.action == "REJECT"
+    assert late.reason == "duplicate_signal_id"
+    assert runtime.open_slots() == 1  # no duplicate position
+    # And it survives a restart: the persisted signal_cursor skips it too.
+    runtime.persist()
+    runtime2 = V40PaperRuntime(initial_equity=D(2000), store=runtime.store)
+    assert runtime2.restore() is True
+    assert runtime2._signal_cursor == 1
+
+
+@pytest.mark.asyncio
+async def test_multiple_signals_same_timestamp_distinct_symbols():
+    t = t0()
+    signals = FakeSignalSource({
+        t: [make_signal("AAA_USDT", 1, t), make_signal("BBB_USDT", 2, t)],
+    })
+    runtime = V40PaperRuntime(initial_equity=D(2000), store=InMemoryCheckpointStore())
+    report = await runtime.run_continuous(
+        signal_source=signals, candle_source=FakeCandleSource({}),
+        funding_source=FakeFundingSource({}), clock=FakeClock(t),
+        start_ts=t, wait=NullWait(), max_bars=1,
+    )
+    assert report["open_positions"] == 2  # both distinct symbols admitted
+
+
+@pytest.mark.asyncio
+async def test_duplicate_funding_event_is_applied_once_per_bar():
+    t = t0()
+    runtime = V40PaperRuntime(initial_equity=D(2000), store=InMemoryCheckpointStore())
+    runtime.admit(make_signal("AAA_USDT", 1, t))
+    # Two bars, each with a funding event for the same symbol.
+    runtime.process_bar(t + BAR, {"AAA_USDT": candle(99, 99, 98, 98, 10_000_000)},
+                        {"AAA_USDT": D("0.001")})
+    runtime.process_bar(t + 2 * BAR, {"AAA_USDT": candle(99, 99, 98, 98, 10_000_000)},
+                        {"AAA_USDT": D("0.001")})
+    # Exactly one funding event per bar (no intra-bar double-count).
+    assert runtime._funding_events == 2
+    assert runtime._funding_net == D("2.376")  # 12*99*0.001 = 1.188 per bar
+
+
+class _MonitorStop(Exception):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_monitor_runs_alongside_portfolio_after_catchup():
+    t = t0()
+    signals = FakeSignalSource({t: [make_signal("AAA_USDT", 1, t)]})
+    calls = []
+
+    async def monitor():
+        calls.append(1)
+
+    class _Wait:
+        async def __call__(self):
+            raise _MonitorStop()
+
+    runtime = V40PaperRuntime(initial_equity=D(2000), store=InMemoryCheckpointStore())
+    with pytest.raises(_MonitorStop):
+        await runtime.run_continuous(
+            signal_source=signals, candle_source=FakeCandleSource({}),
+            funding_source=FakeFundingSource({}), clock=FakeClock(t),
+            start_ts=t, monitor=monitor, wait=_Wait(),  # max_bars=None => continuous
+        )
+    # The portfolio bar was processed, then the monitor ran in the idle cycle.
+    assert runtime.open_slots() == 1
+    assert calls == [1]

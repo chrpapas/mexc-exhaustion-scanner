@@ -87,6 +87,7 @@ class PaperPositionSnapshot:
     max_volume: str | None
     best_profit_pct: str
     trail_armed: bool
+    mark: str
     pending_exit: bool
     closed: bool
     realized_pnl: str
@@ -137,6 +138,53 @@ class JsonFileCheckpointStore:
         if not self._path.is_file():
             return None
         return self._json.loads(self._path.read_text(encoding="utf-8"))
+
+
+class BarQuota:
+    """Shared 5%-of-prior-turnover quota per symbol per bar (frozen semantics).
+
+    The frozen research shares one 5% quota per (symbol, bar) across entry,
+    normal exit, delayed exit and risk trim; ``start_bar`` resets it each bar.
+    This class reproduces that decrementing quota in mark USDT.
+    """
+
+    def __init__(self, prior_turnover: Mapping[str, D]) -> None:
+        self._quota: dict[str, D] = {
+            s: D(str(t)) * D("0.05") for s, t in prior_turnover.items()
+        }
+        self._used: dict[str, D] = {}
+
+    def free(self, symbol: str) -> D:
+        return max(D(0), self._quota.get(symbol, D(0)) - self._used.get(symbol, D(0)))
+
+    def consume(self, symbol: str, amount: D) -> D:
+        free = self.free(symbol)
+        take = min(max(D(0), amount), free)
+        self._used[symbol] = self._used.get(symbol, D(0)) + take
+        return take
+
+    def used(self, symbol: str) -> D:
+        return self._used.get(symbol, D(0))
+
+
+class WallClock:
+    """Concrete bar clock: latest safely-completed Min30 bar, with finality.
+
+    A bar is consumable only after its close plus ``close_finality_seconds``;
+    the returned ``latest_safe_open_ts`` is the most recent fully-completed bar
+    open timestamp. ``now`` is injectable for tests.
+    """
+
+    def __init__(self, *, now=None, bar_seconds: int = 1800,
+                 close_finality_seconds: int = 8) -> None:
+        import time as _time
+        self._now = now or _time.time
+        self._bar = bar_seconds
+        self._finality = close_finality_seconds
+
+    async def latest_safe_open_ts(self) -> int:
+        now = int(self._now())
+        return ((now - self._finality) // self._bar - 1) * self._bar
 
 
 class V40PaperRuntime:
@@ -192,6 +240,7 @@ class V40PaperRuntime:
                 max_volume=str(pos.maximum) if pos.maximum is not None else None,
                 best_profit_pct=str(pos.best_profit_pct),
                 trail_armed=pos.trail_armed,
+                mark=str(pos.mark),
                 pending_exit=pos.pending_exit,
                 closed=pos.closed,
                 realized_pnl=str(pos.realized_pnl),
@@ -229,7 +278,8 @@ class V40PaperRuntime:
                     "volume_step": p.volume_step,
                     "min_volume": p.min_volume, "max_volume": p.max_volume,
                     "best_profit_pct": p.best_profit_pct,
-                    "trail_armed": p.trail_armed, "pending_exit": p.pending_exit,
+                    "trail_armed": p.trail_armed, "mark": p.mark,
+                    "pending_exit": p.pending_exit,
                     "closed": p.closed, "realized_pnl": p.realized_pnl,
                     "fee_and_slip": p.fee_and_slip,
                 }
@@ -265,6 +315,7 @@ class V40PaperRuntime:
                 cost_bps=self.cost_bps,
                 best_profit_pct=_d(row["best_profit_pct"]),
                 trail_armed=bool(row["trail_armed"]),
+                mark=_d(row.get("mark", row["entry_price"])),
                 remaining_contracts=int(row["remaining_contracts"]),
                 pending_exit=bool(row["pending_exit"]),
                 closed=bool(row["closed"]),
@@ -306,7 +357,7 @@ class V40PaperRuntime:
     # ------------------------------------------------------------------
     # Admission / open
     # ------------------------------------------------------------------
-    def admit(self, signal: PaperSignal) -> V40Admission:
+    def admit(self, signal: PaperSignal, quota: BarQuota | None = None) -> V40Admission:
         # Exactly-once: skip a signal already processed in a prior run/bar.
         if signal.signal_id <= self._signal_cursor:
             decision = V40Admission("REJECT", "duplicate_signal_id")
@@ -326,7 +377,8 @@ class V40PaperRuntime:
                                         "symbol": signal.symbol, "reason": decision.reason})
             self.persist()
             return decision
-        mark = {s: p.entry_price for s, p in self._positions.items() if not p.closed}
+        mark = {s: p.mark for s, p in self._positions.items() if not p.closed}
+        used_same_bar = float(quota.used(signal.symbol)) if quota is not None else 0.0
         decision = admission(
             prior_bars=signal.prior_bars,
             admission_open_ts=signal.entry_ts,
@@ -335,6 +387,7 @@ class V40PaperRuntime:
             stage1_atr7_pct=signal.stage1_atr7_pct,
             active_positions=self.open_slots(),
             already_open_symbol=False,
+            used_same_bar_usdt=used_same_bar,
             cost_bps=float(self.cost_bps),
         )
         if decision.action != "ADMIT":
@@ -354,6 +407,11 @@ class V40PaperRuntime:
             max_volume=signal.max_volume,
             cost_bps=float(self.cost_bps),
         )
+        # Consume the shared quota by the quantized entry notional (frozen: the
+        # entry fill shares the same 5% per-symbol bar quota as exits/trims).
+        if quota is not None:
+            quantized = D(pos.contracts) * pos.step * pos.size * pos.entry_price
+            quota.consume(signal.symbol, quantized)
         self._positions[signal.symbol] = pos
         self._signal_ids[signal.symbol] = signal.signal_id
         self._emit("entry", signal.symbol, signal.signal_id,
@@ -373,14 +431,16 @@ class V40PaperRuntime:
     ) -> list[dict]:
         """One completed Min30 bar in the frozen chronological order:
 
-        1. funding (settles on the prior mark),
-        2. prior-close shock-buffer risk trim (at the bar open),
-        3. pending mandatory exits (delayed covers at the bar open),
+        1. funding (marked-notional, prior-mark, entry-before-settle eligibility),
+        2. prior-close shock-buffer risk trim (via the shared quota at the open),
+        3. pending mandatory exits (delayed covers at the open),
         4. admissions (signals at this bar),
-        5. adverse-first exit decisions.
+        5. adverse-first exit decisions,
+        6. mark update + close accounting + slot release.
 
-        ``candles`` maps symbol -> (open, high, low, close, turnover) as Decimals;
-        ``funding`` maps symbol -> settled funding rate (decimal).
+        ``candles`` maps symbol -> (open, high, low, close, prior_turnover);
+        the 5th element is the strictly-prior completed bar's turnover that funds
+        the shared 5% per-symbol bar quota. ``funding`` maps symbol -> rate.
         """
         events: list[dict] = []
 
@@ -393,19 +453,25 @@ class V40PaperRuntime:
             self._emit("exit", symbol, self._signal_ids.get(symbol, 0),
                        reason=fill.reason)
 
-        # 1. Funding settles on the prior mark before this bar's activity.
+        # Shared 5%-of-prior-turnover quota for this bar.
+        quota = BarQuota({
+            s: c[4] for s, c in candles.items() if c is not None
+        })
+
+        # 1. Funding settles on the prior mark; a position entered at or after
+        #    this bar's settle timestamp is not funded (frozen eligibility).
         for symbol, rate in funding.items():
             pos = self._positions.get(symbol)
-            if pos is None or pos.closed:
+            if pos is None or pos.closed or pos.entry_ts >= ts:
                 continue
-            marked = D(pos.remaining_contracts) * pos.step * pos.size * pos.entry_price
+            marked = D(pos.remaining_contracts) * pos.step * pos.size * pos.mark
             change = marked * _d(rate)
             self._funding_net += change
             self._funding_events += 1
             pos.realized_pnl += change
 
-        # 2. Prior-close shock-buffer risk trim (usually a no-op at 100 bps).
-        self._apply_risk_trim(ts, candles)
+        # 2. Prior-close shock-buffer risk trim (shared quota, at the open).
+        self._apply_risk_trim(ts, candles, quota)
 
         # 3. Pending mandatory exits (delayed covers at the open).
         for symbol, pos in list(self._positions.items()):
@@ -414,12 +480,12 @@ class V40PaperRuntime:
             c = candles.get(symbol)
             if c is None:
                 continue
-            for fill in pos.settle_pending(ts=ts, open_=c[0], turnover=c[4]):
+            for fill in pos.settle_pending(ts=ts, open_=c[0], quota=quota):
                 _record(symbol, fill)
 
         # 4. Admissions.
         for signal in signals:
-            self.admit(signal)
+            self.admit(signal, quota)
 
         # 5. Adverse-first exit decisions.
         for symbol, pos in list(self._positions.items()):
@@ -429,38 +495,42 @@ class V40PaperRuntime:
             if c is None:
                 continue
             for fill in pos.evaluate_exit(
-                ts=ts, open_=c[0], high=c[1], low=c[2], close=c[3], turnover=c[4],
+                ts=ts, open_=c[0], high=c[1], low=c[2], close=c[3], quota=quota,
             ):
                 _record(symbol, fill)
 
-        # 6. Close accounting + slot release for any position fully closed this bar
-        #    (either via a pending cover in step 3 or an exit decision in step 5).
+        # 6. Mark update (close) for surviving positions, then close accounting
+        #    and slot release for any position fully closed this bar.
         for symbol, pos in list(self._positions.items()):
-            if not pos.closed:
+            if pos.closed:
+                self._realized_pnl += pos.realized_pnl
+                self._fee_and_slip += pos.fee_and_slip
+                self._closed_trades.append({
+                    "symbol": symbol,
+                    "entry_ts": pos.entry_ts,
+                    "exit_ts": ts,
+                    "contracts": pos.contracts,
+                    "realized_pnl": str(pos.realized_pnl),
+                })
+                self._positions.pop(symbol, None)
+                self._signal_ids.pop(symbol, None)
                 continue
-            self._realized_pnl += pos.realized_pnl
-            self._fee_and_slip += pos.fee_and_slip
-            self._closed_trades.append({
-                "symbol": symbol,
-                "entry_ts": pos.entry_ts,
-                "exit_ts": ts,
-                "contracts": pos.contracts,
-                "realized_pnl": str(pos.realized_pnl),
-            })
-            self._positions.pop(symbol, None)
-            self._signal_ids.pop(symbol, None)
+            c = candles.get(symbol)
+            if c is not None:
+                pos.mark = c[3]  # prior close becomes the next funding mark
         self._last_bar_ts = ts
         self.persist()
         return events
 
     def _apply_risk_trim(
-        self, ts: int, candles: Mapping[str, tuple[D, D, D, D, D]],
+        self, ts: int, candles: Mapping[str, tuple[D, D, D, D, D]], quota: BarQuota,
     ) -> None:
         if not any(not p.closed for p in self._positions.values()):
             return
-        open_marks = {s: c[0] for s, c in candles.items() if c is not None}
-        eq = self.equity(open_marks)
-        gross = self.marked_gross(open_marks)
+        # Frozen prior-close risk trim uses the prior mark (not the open).
+        prior_marks = {s: p.mark for s, p in self._positions.items() if not p.closed}
+        eq = self.equity(prior_marks)
+        gross = self.marked_gross(prior_marks)
         if gross <= 0:
             return
         b = D("0.20") + D("1.20") / (D(5) * D("0.95"))
@@ -472,9 +542,9 @@ class V40PaperRuntime:
             reduce = min(gross, max(D(0), excess / (b - cost_rate)))
         if reduce <= D(0):
             return
+
         def _marked(sym: str, pos: SimulatedShortPosition) -> D:
-            open_ = open_marks.get(sym, pos.entry_price)
-            return D(pos.remaining_contracts) * pos.step * pos.size * open_
+            return D(pos.remaining_contracts) * pos.step * pos.size * prior_marks.get(sym, pos.mark)
 
         ranked = sorted(
             ((s, p) for s, p in self._positions.items() if not p.closed),
@@ -487,7 +557,8 @@ class V40PaperRuntime:
             if marked <= 0:
                 continue
             fraction = min(D(1), reduce / marked)
-            pos.trim(ts, open_marks.get(symbol, pos.entry_price), fraction)
+            open_ = candles[symbol][0] if symbol in candles else pos.mark
+            pos.trim(ts, open_, fraction, quota)
             reduce -= marked * fraction
 
     # ------------------------------------------------------------------
