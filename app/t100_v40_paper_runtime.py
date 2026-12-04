@@ -101,6 +101,7 @@ class PaperPortfolioSnapshot:
     funding_net: str
     funding_events: int
     last_bar_ts: int
+    signal_cursor: int = 0
     positions: list[PaperPositionSnapshot] = field(default_factory=list)
     closed_trades: list[dict] = field(default_factory=list)
 
@@ -170,6 +171,7 @@ class V40PaperRuntime:
         self._closed_trades: list[dict] = []
         self._last_bar_ts: int | None = None
         self._rejection_log: list[dict] = []
+        self._signal_cursor: int = 0
 
     # ------------------------------------------------------------------
     # Persistence / restart
@@ -202,6 +204,7 @@ class V40PaperRuntime:
             funding_net=str(self._funding_net),
             funding_events=self._funding_events,
             last_bar_ts=self._last_bar_ts if self._last_bar_ts is not None else 0,
+            signal_cursor=self._signal_cursor,
             positions=positions,
             closed_trades=list(self._closed_trades),
         )
@@ -215,6 +218,7 @@ class V40PaperRuntime:
             "funding_net": snap.funding_net,
             "funding_events": snap.funding_events,
             "last_bar_ts": snap.last_bar_ts,
+            "signal_cursor": snap.signal_cursor,
             "positions": [
                 {
                     "symbol": p.symbol, "signal_id": p.signal_id,
@@ -244,6 +248,7 @@ class V40PaperRuntime:
         self._funding_net = _d(data["funding_net"])
         self._funding_events = int(data["funding_events"])
         self._last_bar_ts = int(data["last_bar_ts"]) or None
+        self._signal_cursor = int(data.get("signal_cursor", 0))
         self._closed_trades = list(data["closed_trades"])
         self._positions = {}
         self._signal_ids = {}
@@ -302,15 +307,24 @@ class V40PaperRuntime:
     # Admission / open
     # ------------------------------------------------------------------
     def admit(self, signal: PaperSignal) -> V40Admission:
+        # Exactly-once: skip a signal already processed in a prior run/bar.
+        if signal.signal_id <= self._signal_cursor:
+            decision = V40Admission("REJECT", "duplicate_signal_id")
+            self._rejection_log.append({"signal_id": signal.signal_id,
+                                        "symbol": signal.symbol, "reason": decision.reason})
+            return decision
+        self._signal_cursor = signal.signal_id
         if signal.symbol in self._positions and not self._positions[signal.symbol].closed:
             decision = V40Admission("REJECT", "duplicate_symbol")
             self._rejection_log.append({"signal_id": signal.signal_id,
                                         "symbol": signal.symbol, "reason": decision.reason})
+            self.persist()
             return decision
         if self.open_slots() >= MAX_SLOTS:
             decision = V40Admission("REJECT", "four_slot_limit")
             self._rejection_log.append({"signal_id": signal.signal_id,
                                         "symbol": signal.symbol, "reason": decision.reason})
+            self.persist()
             return decision
         mark = {s: p.entry_price for s, p in self._positions.items() if not p.closed}
         decision = admission(
@@ -326,6 +340,7 @@ class V40PaperRuntime:
         if decision.action != "ADMIT":
             self._rejection_log.append({"signal_id": signal.signal_id,
                                         "symbol": signal.symbol, "reason": decision.reason})
+            self.persist()
             return decision
         pos = open_simulated_short(
             symbol=signal.symbol,
@@ -347,21 +362,38 @@ class V40PaperRuntime:
         return decision
 
     # ------------------------------------------------------------------
-    # Bar processing: exits + funding + risk trim
+    # Bar processing (frozen chronological ordering)
     # ------------------------------------------------------------------
     def process_bar(
         self,
         ts: int,
         candles: Mapping[str, tuple[D, D, D, D, D]],
         funding: Mapping[str, D],
+        signals: Sequence[PaperSignal] = (),
     ) -> list[dict]:
-        """One completed Min30 bar: funding, then risk trim, then exits.
+        """One completed Min30 bar in the frozen chronological order:
 
-        ``candles`` maps symbol -> (open, high, low, close, turnover) as Decimals.
-        ``funding`` maps symbol -> funding rate (decimal) settled this bar.
+        1. funding (settles on the prior mark),
+        2. prior-close shock-buffer risk trim (at the bar open),
+        3. pending mandatory exits (delayed covers at the bar open),
+        4. admissions (signals at this bar),
+        5. adverse-first exit decisions.
+
+        ``candles`` maps symbol -> (open, high, low, close, turnover) as Decimals;
+        ``funding`` maps symbol -> settled funding rate (decimal).
         """
         events: list[dict] = []
-        # Funding settles on the prior mark before this bar's activity.
+
+        def _record(symbol: str, fill: Any) -> None:
+            events.append({
+                "symbol": symbol, "ts": ts, "reason": fill.reason,
+                "contracts": fill.contracts, "price": str(fill.price),
+                "partial": fill.partial,
+            })
+            self._emit("exit", symbol, self._signal_ids.get(symbol, 0),
+                       reason=fill.reason)
+
+        # 1. Funding settles on the prior mark before this bar's activity.
         for symbol, rate in funding.items():
             pos = self._positions.get(symbol)
             if pos is None or pos.closed:
@@ -372,40 +404,51 @@ class V40PaperRuntime:
             self._funding_events += 1
             pos.realized_pnl += change
 
-        # Frozen prior-close shock-buffer risk trim (usually a no-op at 100 bps).
+        # 2. Prior-close shock-buffer risk trim (usually a no-op at 100 bps).
         self._apply_risk_trim(ts, candles)
 
-        # Adverse-first exit evaluation per open position.
+        # 3. Pending mandatory exits (delayed covers at the open).
         for symbol, pos in list(self._positions.items()):
-            if pos.closed:
+            if pos.closed or not pos.pending_exit:
                 continue
             c = candles.get(symbol)
             if c is None:
                 continue
-            open_, high, low, close, turnover = c
-            for fill in pos.process_bar(
-                ts=ts, open_=open_, high=high, low=low, close=close, turnover=turnover,
+            for fill in pos.settle_pending(ts=ts, open_=c[0], turnover=c[4]):
+                _record(symbol, fill)
+
+        # 4. Admissions.
+        for signal in signals:
+            self.admit(signal)
+
+        # 5. Adverse-first exit decisions.
+        for symbol, pos in list(self._positions.items()):
+            if pos.closed or pos.pending_exit:
+                continue
+            c = candles.get(symbol)
+            if c is None:
+                continue
+            for fill in pos.evaluate_exit(
+                ts=ts, open_=c[0], high=c[1], low=c[2], close=c[3], turnover=c[4],
             ):
-                events.append({
-                    "symbol": symbol, "ts": ts, "reason": fill.reason,
-                    "contracts": fill.contracts, "price": str(fill.price),
-                    "partial": fill.partial,
-                })
-                self._emit("exit", symbol, self._signal_ids.get(symbol, 0),
-                           reason=fill.reason)
-            if pos.closed:
-                self._realized_pnl += pos.realized_pnl
-                self._fee_and_slip += pos.fee_and_slip
-                self._closed_trades.append({
-                    "symbol": symbol,
-                    "entry_ts": pos.entry_ts,
-                    "exit_ts": ts,
-                    "contracts": pos.contracts,
-                    "realized_pnl": str(pos.realized_pnl),
-                })
-                # Slot release: a fully-closed position leaves the portfolio.
-                self._positions.pop(symbol, None)
-                self._signal_ids.pop(symbol, None)
+                _record(symbol, fill)
+
+        # 6. Close accounting + slot release for any position fully closed this bar
+        #    (either via a pending cover in step 3 or an exit decision in step 5).
+        for symbol, pos in list(self._positions.items()):
+            if not pos.closed:
+                continue
+            self._realized_pnl += pos.realized_pnl
+            self._fee_and_slip += pos.fee_and_slip
+            self._closed_trades.append({
+                "symbol": symbol,
+                "entry_ts": pos.entry_ts,
+                "exit_ts": ts,
+                "contracts": pos.contracts,
+                "realized_pnl": str(pos.realized_pnl),
+            })
+            self._positions.pop(symbol, None)
+            self._signal_ids.pop(symbol, None)
         self._last_bar_ts = ts
         self.persist()
         return events
@@ -489,17 +532,16 @@ class V40PaperRuntime:
         """Deterministic single-process scenario replay.
 
         Each bar is ``{"ts": int, "signals": [...], "candles": {...},
-        "funding": {...}}``. Signals are admitted then the bar is processed
-        (funding, risk trim, adverse-first exits, persistence).
+        "funding": {...}}``. Signals are admitted within the bar's frozen
+        ordering (funding → trim → pending → admission → exit).
         """
         for bar in bars:
             ts = bar["ts"]
-            for signal in bar.get("signals", ()):
-                self.admit(signal)
             self.process_bar(
                 ts,
                 bar.get("candles", {}),
                 bar.get("funding", {}),
+                bar.get("signals", ()),
             )
         return self.report()
 
@@ -533,6 +575,96 @@ class V40PaperRuntime:
     async def _send_via_runtime(self, env: Mapping[str, str], notice: OpsNotice) -> bool:
         # Fallback transport when no sender was injected: no webhook -> no send.
         return False
+
+    # ------------------------------------------------------------------
+    # Continuous runtime: async ingestion with exactly-once cursors
+    # ------------------------------------------------------------------
+    async def run_continuous(
+        self,
+        *,
+        signal_source: Any,
+        candle_source: Any,
+        funding_source: Any,
+        clock: Any,
+        start_ts: int | None = None,
+        monitor: Any = None,
+        wait: Any = None,
+        max_bars: int | None = None,
+    ) -> dict[str, Any]:
+        """Run the continuous paper runtime until cancelled or ``max_bars``.
+
+        Each completed Min30 bar between the persisted cursor (or ``start_ts``)
+        and the clock's ``latest_safe_open_ts()`` is processed exactly once:
+        signals are read via ``signal_source.pending_signals(after_ts, up_to_ts)``,
+        candles via ``candle_source.completed_candles(symbols, open_ts)``, and
+        funding via ``funding_source.funding(open_ts)``. The portfolio checkpoint
+        and the bar/signal cursors are persisted after every bar, so a restart
+        resumes without duplicate processing. ``monitor``, when supplied, is
+        awaited each idle cycle to keep the depth monitor alive in-process.
+        """
+        if self._last_bar_ts is None and start_ts is None:
+            raise PaperRuntimeHalted("PAPER_RUNTIME_START_TS_REQUIRED")
+        bars_done = 0
+        while True:
+            safe_open = await clock.latest_safe_open_ts()
+            next_bar = (
+                self._last_bar_ts + 1800
+                if self._last_bar_ts is not None
+                else int(start_ts)
+            )
+            while next_bar <= safe_open:
+                signals = await signal_source.pending_signals(
+                    after_ts=next_bar - 1800, up_to_ts=next_bar,
+                )
+                symbols = {s for s, p in self._positions.items() if not p.closed}
+                symbols.update(s.symbol for s in signals)
+                candles = await candle_source.completed_candles(
+                    symbols=symbols, open_ts=next_bar,
+                )
+                funding = await funding_source.funding(open_ts=next_bar)
+                self.process_bar(next_bar, candles, funding, signals)
+                bars_done += 1
+                next_bar += 1800
+                if max_bars is not None and bars_done >= max_bars:
+                    return self.report()
+            if max_bars is not None:
+                return self.report()
+            if monitor is not None:
+                await monitor()
+            if wait is not None:
+                await wait()
+            else:
+                import asyncio
+                await asyncio.sleep(1800)
+
+
+def signal_from_source_candidate(
+    candidate: Any,
+    *,
+    contract_size: Any = "1",
+    volume_step: Any = "1",
+    min_volume: Any = "1",
+    max_volume: Any = None,
+) -> PaperSignal:
+    """Adapt a read-only Stage2 source candidate into a runtime PaperSignal.
+
+    Maps ``V40SourceCandidate`` (admission_open_ts, entry_reference_price,
+    stage1_atr7_pct, prior_bars, signal_id, symbol) to the runtime input. The
+    contract-lot reference is supplied separately (current, explicitly
+    NOT historical, as in the frozen research).
+    """
+    return PaperSignal(
+        symbol=candidate.symbol,
+        signal_id=candidate.signal_id,
+        entry_ts=int(candidate.admission_open_ts),
+        entry_price=float(candidate.entry_reference_price),
+        stage1_atr7_pct=float(candidate.stage1_atr7_pct),
+        prior_bars=tuple(candidate.prior_bars),
+        contract_size=str(contract_size),
+        volume_step=str(volume_step),
+        min_volume=str(min_volume),
+        max_volume=str(max_volume) if max_volume is not None else None,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

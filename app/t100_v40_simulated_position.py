@@ -96,7 +96,19 @@ class SimulatedShortPosition:
     def rate(self) -> D:
         return FEE_RATE + self.cost_bps / D(10000)
 
-    def process_bar(
+    def settle_pending(self, *, ts: int, open_: D, turnover: D) -> list[SimulatedExit]:
+        """Cover a previously-triggered exit at this bar's OPEN (delayed forced exit).
+
+        Called before admissions, matching the frozen research ordering. While
+        pending, no new stop/trail is evaluated.
+        """
+        if self.closed or not self.pending_exit:
+            return []
+        if open_ <= 0 or turnover <= 0:
+            raise SimulatedPositionHalted("SIM_POSITION_BAD_BAR")
+        return self._cover(ts, open_, "delayed_forced_exit", turnover)
+
+    def evaluate_exit(
         self,
         *,
         ts: int,
@@ -106,25 +118,14 @@ class SimulatedShortPosition:
         close: D,
         turnover: D,
     ) -> list[SimulatedExit]:
-        """Apply the frozen adverse-first exit rule to one completed Min30 bar.
-
-        Returns any simulated exit fills produced this bar (entry-price basis).
-        A partial cover leaves the remainder pending; a subsequent bar with
-        sufficient quota completes it via the same frozen rule.
-        """
-        if self.closed:
+        """Adverse-first SL75/A14/G0.5 exit decision for a non-pending position."""
+        if self.closed or self.pending_exit:
             return []
-        for name, value in (("open", open_), ("high", high), ("low", low), ("close", close), ("turnover", turnover)):
+        for value in (open_, high, low, close, turnover):
             if value <= 0:
                 raise SimulatedPositionHalted("SIM_POSITION_BAD_BAR")
         if high < max(open_, close) or low > min(open_, close):
             raise SimulatedPositionHalted("SIM_POSITION_BAD_OHLC")
-
-        # A previously triggered cover that could not fill last bar retries at
-        # this bar's OPEN (delayed forced exit), matching the frozen research
-        # ordering. While pending, no new stop/trail is evaluated.
-        if self.pending_exit:
-            return self._cover(ts, open_, "delayed_forced_exit", turnover)
 
         decision = evaluate_completed_bar(
             entry=float(self.entry_price),
@@ -151,6 +152,30 @@ class SimulatedShortPosition:
             else decision.reason
         )
         return self._cover(ts, fill_price, reason, turnover)
+
+    def process_bar(
+        self,
+        *,
+        ts: int,
+        open_: D,
+        high: D,
+        low: D,
+        close: D,
+        turnover: D,
+    ) -> list[SimulatedExit]:
+        """Convenience wrapper: settle a pending cover, else evaluate the exit.
+
+        Retained for backward compatibility with position-level tests; the
+        runtime drives `settle_pending` and `evaluate_exit` separately to
+        preserve the frozen funding → trim → pending → admit → exit ordering.
+        """
+        if self.closed:
+            return []
+        if self.pending_exit:
+            return self.settle_pending(ts=ts, open_=open_, turnover=turnover)
+        return self.evaluate_exit(
+            ts=ts, open_=open_, high=high, low=low, close=close, turnover=turnover,
+        )
 
     def _cover(
         self, ts: int, price: D, reason: str, turnover: D,
