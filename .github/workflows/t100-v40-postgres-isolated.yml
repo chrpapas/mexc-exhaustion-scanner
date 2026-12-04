@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - codex/t100-readiness-issue-14
+      - integration/t100-v40-live-signal-intake-20261108
   pull_request:
     paths:
       - 'pyproject.toml'
@@ -26,6 +27,7 @@ on:
       - 'app/t100_live_shared_restart_recovery.py'
       - 'app/t100_live_shared_protected_finalization.py'
       - '.github/workflows/t100-v40-postgres-isolated.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

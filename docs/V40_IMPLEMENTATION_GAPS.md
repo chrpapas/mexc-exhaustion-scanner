@@ -449,8 +449,25 @@ Remaining, documented differences:
    `LIVE_ADAPTER_STATUS=NOT_IMPLEMENTED` and require an independently issued certified transport
    permit; nothing in this pass changes that.
 
-New pure components added this pass (all offline-tested, no I/O):
-`app/t100_v40_depth_ws_monitor.py` (continuous read-only WS monitor), and
-`app/t100_v40_simulated_position.py` (simulated short lifecycle). New notice builders in
-`app/t100_v40_discord_events.py`: `simulated_trade_notice`, `connection_failure_notice`,
-`connection_recovery_notice`.
+### 9.1 Component status — implemented modules vs. integrated runtime vs. verified behavior
+
+| Component | Implemented module | Integrated runtime | Verified behavior |
+|---|---|---|---|
+| Continuous WS monitor (`monitor_depth_events`) | ✅ `t100_v40_depth_ws_monitor.py` | ✅ `t100_v40_depth_monitor_worker.py` (drives it + delivers Discord notices) | ✅ offline integration test (reconnect, failure→recovery notice delivery) |
+| Simulated position lifecycle (`SimulatedShortPosition`) | ✅ `t100_v40_simulated_position.py` (pure) | ⚠️ standalone — *not* wired to scanner/portfolio/checkpoint | ✅ unit tests (stop/trail/partial/delayed/dust) |
+| Checkpoint persistence + restart (`recover_nonflat`, `protected_commit`) | ✅ existing | ✅ via `test_t100_live_four_slot_simulated_lifecycle.py` (real classes, fake DB/venue) | ✅ offline; ❌ disposable-Postgres restart (CI-only) |
+| Discord notices (builders + delivery) | ✅ `t100_v40_discord_events.py` | ✅ `t100_v40_depth_monitor_worker.py` calls `send_v40_notice` | ✅ builders + delivered-notice tests |
+| PostgreSQL integration (`RealPostgres*`) | ✅ tests exist | ❌ not run locally (no Postgres) | ⏳ GitHub CI only — `t100-v40-postgres-isolated.yml` (isolated `postgres:16`, never production) |
+
+New components added this pass (offline-tested, non-executing):
+`app/t100_v40_depth_ws_monitor.py` (continuous monitor), `app/t100_v40_depth_monitor_worker.py`
+(integrated monitor runtime with Discord delivery), and `app/t100_v40_simulated_position.py`
+(simulated short lifecycle). New notice builders in `app/t100_v40_discord_events.py`:
+`simulated_trade_notice`, `connection_failure_notice`, `connection_recovery_notice`.
+
+**Honest limitation:** the depth monitor worker and simulated position are the only components
+newly *integrated* this pass. `SimulatedShortPosition` remains a standalone pure module (the
+checkpoint/restart connection is exercised by the pre-existing `test_t100_live_four_slot_simulated_lifecycle.py`,
+not by a new runtime). Restart recovery against a disposable PostgreSQL cannot be verified in this
+environment (no local Postgres/Docker); the 40 `RealPostgres*` tests are CI-only by design and the
+`t100-v40-postgres-isolated.yml` workflow now also triggers on this branch and via manual dispatch.
