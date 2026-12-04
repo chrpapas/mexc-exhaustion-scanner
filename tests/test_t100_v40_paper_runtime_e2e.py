@@ -95,7 +95,7 @@ def test_partial_then_delayed_exit_and_slot_release():
     events = runtime.process_bar(
         t0 + BAR,
         {"PIPPIN_USDT": candle(100, 176, 99, 99, 20_000)},
-        {"PIPPIN_USDT": D("0.0001")},
+        [("PIPPIN_USDT", t0 + BAR, D("0.0001"))],
     )
     assert len(events) == 1
     assert events[0]["reason"] == "pretrail_stop_partial"
@@ -131,8 +131,11 @@ def test_restart_reconstruction_preserves_positions(tmp_path):
     runtime1.admit(make_signal("BBB_USDT", 2, t0))
     runtime1.process_bar(
         t0 + BAR,
-        {"AAA_USDT": candle(100, 176, 99, 99, 20_000)},
-        {},
+        {
+            "AAA_USDT": candle(100, 176, 99, 99, 20_000),
+            "BBB_USDT": candle(100, 100, 100, 100, 10_000_000),
+        },
+        [],
     )
     assert runtime1.open_slots() == 2
     assert runtime1._positions["AAA_USDT"].pending_exit is True
@@ -152,8 +155,11 @@ def test_restart_reconstruction_preserves_positions(tmp_path):
     # Finish the delayed cover after restart, releasing the slot.
     events = runtime2.process_bar(
         t0 + 2 * BAR,
-        {"AAA_USDT": candle(99, 99, 98, 98, 10_000_000)},
-        {},
+        {
+            "AAA_USDT": candle(99, 99, 98, 98, 10_000_000),
+            "BBB_USDT": candle(99, 99, 99, 99, 10_000_000),
+        },
+        [],
     )
     assert events and events[0]["reason"] == "delayed_forced_exit"
     assert runtime2.open_slots() == 1  # BBB_USDT remains open
@@ -164,6 +170,24 @@ def test_restart_reconstruction_preserves_positions(tmp_path):
     assert runtime3.restore() is True
     assert runtime3.open_slots() == 1
     assert set(runtime3._positions) == {"BBB_USDT"}
+
+
+def test_checkpoint_save_is_atomic_and_prior_state_survives(tmp_path, monkeypatch):
+    import os
+
+    checkpoint = tmp_path / "ck.json"
+    store = JsonFileCheckpointStore(str(checkpoint))
+    store.save({"k": "v1"})
+    assert store.load() == {"k": "v1"}
+
+    # Fault injection: the atomic rename fails mid-save (e.g. disk full).
+    monkeypatch.setattr(os, "replace", lambda src, dst: (_ for _ in ()).throw(OSError("disk full")))
+
+    with pytest.raises(OSError):
+        store.save({"k": "v2"})
+
+    # The durable checkpoint is intact — the temp file never clobbered it.
+    assert store.load() == {"k": "v1"}
 
 
 @pytest.mark.asyncio

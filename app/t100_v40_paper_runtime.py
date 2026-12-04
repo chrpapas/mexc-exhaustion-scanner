@@ -20,6 +20,7 @@ No exchange order is ever submitted; fills are simulated from completed Min30 ba
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from decimal import Decimal as D
 from decimal import InvalidOperation
@@ -103,6 +104,7 @@ class PaperPortfolioSnapshot:
     funding_events: int
     last_bar_ts: int
     signal_cursor: int = 0
+    processed_funding: list[str] = field(default_factory=list)
     positions: list[PaperPositionSnapshot] = field(default_factory=list)
     closed_trades: list[dict] = field(default_factory=list)
 
@@ -131,8 +133,13 @@ class JsonFileCheckpointStore:
         self._path = Path(path)
 
     def save(self, snapshot: dict[str, Any]) -> None:
+        import os
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(self._json.dumps(snapshot, sort_keys=True), encoding="utf-8")
+        # Atomic write: temp file + rename so a crash mid-write never corrupts
+        # the durable checkpoint or its cursors.
+        tmp = self._path.with_name(self._path.name + ".tmp")
+        tmp.write_text(self._json.dumps(snapshot, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, self._path)
 
     def load(self) -> dict[str, Any] | None:
         if not self._path.is_file():
@@ -220,6 +227,7 @@ class V40PaperRuntime:
         self._last_bar_ts: int | None = None
         self._rejection_log: list[dict] = []
         self._signal_cursor: int = 0
+        self._processed_funding: set[str] = set()
 
     # ------------------------------------------------------------------
     # Persistence / restart
@@ -254,6 +262,7 @@ class V40PaperRuntime:
             funding_events=self._funding_events,
             last_bar_ts=self._last_bar_ts if self._last_bar_ts is not None else 0,
             signal_cursor=self._signal_cursor,
+            processed_funding=sorted(self._processed_funding),
             positions=positions,
             closed_trades=list(self._closed_trades),
         )
@@ -268,6 +277,7 @@ class V40PaperRuntime:
             "funding_events": snap.funding_events,
             "last_bar_ts": snap.last_bar_ts,
             "signal_cursor": snap.signal_cursor,
+            "processed_funding": snap.processed_funding,
             "positions": [
                 {
                     "symbol": p.symbol, "signal_id": p.signal_id,
@@ -299,6 +309,7 @@ class V40PaperRuntime:
         self._funding_events = int(data["funding_events"])
         self._last_bar_ts = int(data["last_bar_ts"]) or None
         self._signal_cursor = int(data.get("signal_cursor", 0))
+        self._processed_funding = set(data.get("processed_funding", []))
         self._closed_trades = list(data["closed_trades"])
         self._positions = {}
         self._signal_ids = {}
@@ -426,12 +437,14 @@ class V40PaperRuntime:
         self,
         ts: int,
         candles: Mapping[str, tuple[D, D, D, D, D]],
-        funding: Mapping[str, D],
+        funding: Sequence[tuple[str, int, D]],
         signals: Sequence[PaperSignal] = (),
     ) -> list[dict]:
         """One completed Min30 bar in the frozen chronological order:
 
-        1. funding (marked-notional, prior-mark, entry-before-settle eligibility),
+        1. funding (marked-notional, prior-mark, entry-before-settle eligibility,
+           deduplicated by (symbol, settle_ts) so repeated deliveries or restart
+           never double-count a settlement),
         2. prior-close shock-buffer risk trim (via the shared quota at the open),
         3. pending mandatory exits (delayed covers at the open),
         4. admissions (signals at this bar),
@@ -440,7 +453,8 @@ class V40PaperRuntime:
 
         ``candles`` maps symbol -> (open, high, low, close, prior_turnover);
         the 5th element is the strictly-prior completed bar's turnover that funds
-        the shared 5% per-symbol bar quota. ``funding`` maps symbol -> rate.
+        the shared 5% per-symbol bar quota. ``funding`` is a sequence of
+        ``(symbol, settle_ts, rate)`` events.
         """
         events: list[dict] = []
 
@@ -459,10 +473,15 @@ class V40PaperRuntime:
         })
 
         # 1. Funding settles on the prior mark; a position entered at or after
-        #    this bar's settle timestamp is not funded (frozen eligibility).
-        for symbol, rate in funding.items():
+        #    its settle timestamp is not funded (frozen eligibility). Each
+        #    (symbol, settle_ts) settlement is applied exactly once.
+        for symbol, settle_ts, rate in funding:
+            identity = f"{symbol}:{settle_ts}"
+            if identity in self._processed_funding:
+                continue
+            self._processed_funding.add(identity)
             pos = self._positions.get(symbol)
-            if pos is None or pos.closed or pos.entry_ts >= ts:
+            if pos is None or pos.closed or pos.entry_ts >= settle_ts:
                 continue
             marked = D(pos.remaining_contracts) * pos.step * pos.size * pos.mark
             change = marked * _d(rate)
@@ -479,7 +498,9 @@ class V40PaperRuntime:
                 continue
             c = candles.get(symbol)
             if c is None:
-                continue
+                # A pending cover cannot be silently skipped: the cursor must
+                # not advance past an unprocessed position-management decision.
+                raise PaperRuntimeHalted("PAPER_RUNTIME_MISSING_CANDLE")
             for fill in pos.settle_pending(ts=ts, open_=c[0], quota=quota):
                 _record(symbol, fill)
 
@@ -493,7 +514,9 @@ class V40PaperRuntime:
                 continue
             c = candles.get(symbol)
             if c is None:
-                continue
+                # Missing required candle: halt, never advance the cursor past
+                # an unprocessed position-management decision.
+                raise PaperRuntimeHalted("PAPER_RUNTIME_MISSING_CANDLE")
             for fill in pos.evaluate_exit(
                 ts=ts, open_=c[0], high=c[1], low=c[2], close=c[3], quota=quota,
             ):
@@ -603,15 +626,20 @@ class V40PaperRuntime:
         """Deterministic single-process scenario replay.
 
         Each bar is ``{"ts": int, "signals": [...], "candles": {...},
-        "funding": {...}}``. Signals are admitted within the bar's frozen
-        ordering (funding → trim → pending → admission → exit).
+        "funding": {...}}`` where ``funding`` maps symbol -> rate (the bar's
+        open_ts is used as the settlement identity). Signals are admitted within
+        the bar's frozen ordering (funding → trim → pending → admission → exit).
         """
         for bar in bars:
             ts = bar["ts"]
+            funding = [
+                (sym, ts, D(str(rate)))
+                for sym, rate in bar.get("funding", {}).items()
+            ]
             self.process_bar(
                 ts,
                 bar.get("candles", {}),
-                bar.get("funding", {}),
+                funding,
                 bar.get("signals", ()),
             )
         return self.report()
@@ -669,44 +697,61 @@ class V40PaperRuntime:
         signals are read via ``signal_source.pending_signals(after_ts, up_to_ts)``,
         candles via ``candle_source.completed_candles(symbols, open_ts)``, and
         funding via ``funding_source.funding(open_ts)``. The portfolio checkpoint
-        and the bar/signal cursors are persisted after every bar, so a restart
-        resumes without duplicate processing. ``monitor``, when supplied, is
-        awaited each idle cycle to keep the depth monitor alive in-process.
+        and the bar/signal/funding cursors are persisted after every bar, so a
+        restart resumes without duplicate processing.
+
+        ``monitor`` is a coroutine factory (e.g. a lambda calling
+        ``run_depth_monitor_worker``) launched as a genuinely concurrent
+        asyncio task, so the depth monitor keeps running during historical
+        catch-up and portfolio processing rather than only during idle cycles.
         """
+        import asyncio
         if self._last_bar_ts is None and start_ts is None:
             raise PaperRuntimeHalted("PAPER_RUNTIME_START_TS_REQUIRED")
-        bars_done = 0
-        while True:
-            safe_open = await clock.latest_safe_open_ts()
-            next_bar = (
-                self._last_bar_ts + 1800
-                if self._last_bar_ts is not None
-                else int(start_ts)
-            )
-            while next_bar <= safe_open:
-                signals = await signal_source.pending_signals(
-                    after_ts=next_bar - 1800, up_to_ts=next_bar,
+        monitor_task: asyncio.Task | None = None
+        if monitor is not None:
+            monitor_task = asyncio.create_task(monitor())
+            # Yield once so the monitor task actually starts running before the
+            # first bar is processed (sources may otherwise complete without
+            # yielding to the event loop).
+            await asyncio.sleep(0)
+        try:
+            bars_done = 0
+            while True:
+                safe_open = await clock.latest_safe_open_ts()
+                next_bar = (
+                    self._last_bar_ts + 1800
+                    if self._last_bar_ts is not None
+                    else int(start_ts)
                 )
-                symbols = {s for s, p in self._positions.items() if not p.closed}
-                symbols.update(s.symbol for s in signals)
-                candles = await candle_source.completed_candles(
-                    symbols=symbols, open_ts=next_bar,
-                )
-                funding = await funding_source.funding(open_ts=next_bar)
-                self.process_bar(next_bar, candles, funding, signals)
-                bars_done += 1
-                next_bar += 1800
-                if max_bars is not None and bars_done >= max_bars:
+                while next_bar <= safe_open:
+                    signals = await signal_source.pending_signals(
+                        after_ts=next_bar - 1800, up_to_ts=next_bar,
+                    )
+                    symbols = {s for s, p in self._positions.items() if not p.closed}
+                    symbols.update(s.symbol for s in signals)
+                    candles = await candle_source.completed_candles(
+                        symbols=symbols, open_ts=next_bar,
+                    )
+                    funding = await funding_source.funding(open_ts=next_bar)
+                    self.process_bar(next_bar, candles, funding, signals)
+                    bars_done += 1
+                    next_bar += 1800
+                    if max_bars is not None and bars_done >= max_bars:
+                        return self.report()
+                if max_bars is not None:
                     return self.report()
-            if max_bars is not None:
-                return self.report()
-            if monitor is not None:
-                await monitor()
-            if wait is not None:
-                await wait()
-            else:
-                import asyncio
-                await asyncio.sleep(1800)
+                if wait is not None:
+                    await wait()
+                else:
+                    await asyncio.sleep(1800)
+        finally:
+            if monitor_task is not None:
+                monitor_task.cancel()
+                # Best-effort teardown: never mask the portfolio exit path with
+                # a monitor cancellation or crash.
+                with suppress(asyncio.CancelledError, Exception):
+                    await monitor_task
 
 
 def signal_from_source_candidate(
@@ -739,12 +784,15 @@ def signal_from_source_candidate(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Executable entry point: restore a checkpoint, replay a scenario, persist.
+    """Executable entry point.
 
-    Usage:
+    Scenario replay:
       python -m app.t100_v40_paper_runtime --checkpoint FILE --scenario FILE
-    The scenario JSON is a list of bars:
-      [{"ts": ..., "signals": [...], "candles": {...}, "funding": {...}}, ...]
+
+    Continuous paper runtime (concrete read-only PostgreSQL adapters):
+      python -m app.t100_v40_paper_runtime --continuous --checkpoint FILE
+          [--start-ts TS] [--monitor-symbol SYM] [--max-bars N]
+    Requires DATABASE_URL; reads only (candles / t100_p2_signals / funding_rates).
     """
     import argparse
     import json
@@ -755,6 +803,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="JSON checkpoint file (restored on start, saved on exit)")
     parser.add_argument("--scenario", type=str, default=None,
                         help="JSON scenario file to replay")
+    parser.add_argument("--continuous", action="store_true",
+                        help="Run the continuous paper runtime with real PostgreSQL adapters")
+    parser.add_argument("--start-ts", type=int, default=None,
+                        help="First Min30 bar open_ts (epoch seconds) for --continuous")
+    parser.add_argument("--monitor-symbol", type=str, default=None,
+                        help="Depth monitor symbol for --continuous (optional)")
+    parser.add_argument("--max-bars", type=int, default=None,
+                        help="Bound bars processed for --continuous (test/dry-run)")
     parser.add_argument("--cost-bps", type=float, default=100.0)
     parser.add_argument("--initial-equity", type=str, default="2000")
     args = parser.parse_args(argv)
@@ -767,6 +823,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         env=dict(os.environ),
     )
     restored = runtime.restore()
+    if args.continuous:
+        return _run_continuous_main(runtime, args, restored)
     if args.scenario:
         with open(args.scenario, encoding="utf-8") as fh:
             bars = json.load(fh)
@@ -800,6 +858,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         runtime.drive(normalized)
     runtime.persist()
     print(json.dumps({"restored": restored, **runtime.report()}, sort_keys=True))
+    return 0
+
+
+def _run_continuous_main(runtime: V40PaperRuntime, args: Any, restored: bool) -> int:
+    import asyncio
+    import json
+
+    async def _run() -> dict[str, Any]:
+        import asyncpg
+
+        from app.t100_v40_paper_adapters import (
+            PostgresPaperCandleSource,
+            PostgresPaperFundingSource,
+            PostgresPaperSignalSource,
+        )
+        pool = await asyncpg.create_pool(
+            dsn=runtime.env.get("DATABASE_URL", ""),
+            min_size=1, max_size=4,
+        )
+        try:
+            signal_source = PostgresPaperSignalSource(pool)
+            candle_source = PostgresPaperCandleSource(pool)
+            funding_source = PostgresPaperFundingSource(pool)
+            clock = WallClock()
+            monitor = None
+            if args.monitor_symbol:
+                def _monitor():
+                    return runtime.run_monitor(symbol=args.monitor_symbol)
+                monitor = _monitor
+            return await runtime.run_continuous(
+                signal_source=signal_source,
+                candle_source=candle_source,
+                funding_source=funding_source,
+                clock=clock,
+                start_ts=args.start_ts,
+                monitor=monitor,
+                max_bars=args.max_bars,
+            )
+        finally:
+            await pool.close()
+
+    report = asyncio.run(_run())
+    print(json.dumps({"restored": restored, **report}, sort_keys=True))
     return 0
 
 
