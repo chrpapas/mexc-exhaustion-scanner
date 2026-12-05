@@ -666,10 +666,106 @@ class V40PaperRuntime:
         if sender is None:
             sender = self._send_via_runtime
         return await run_depth_monitor_worker(
-            self.env, symbol=symbol, connect=connect, http=http,
+            self._monitor_env(), symbol=symbol, connect=connect, http=http,
             clock_ms=clock_ms, sleep=sleep, notice_sender=sender,
             max_events=max_events,
         )
+
+    def _monitor_env(self) -> dict[str, str]:
+        """Paper/kill-latched env for the read-only depth monitor.
+
+        The depth monitor is a pure WebSocket client: it never opens a database
+        connection, so ``DATABASE_URL`` is dropped from its view. Every other
+        scope guard (paper mode, kill switch, execution disabled) is preserved
+        unchanged.
+        """
+        return {k: v for k, v in self.env.items() if k != "DATABASE_URL"}
+
+    async def run_occupied_depth_monitor(
+        self,
+        *,
+        connect: Any = None,
+        http: Any = None,
+        clock_ms: Any = None,
+        sleep: Any = None,
+        notice_sender: Any = None,
+        poll_interval: float = 1.0,
+    ) -> dict[str, Any]:
+        """Dynamically subscribe the depth monitor to every occupied position.
+
+        One read-only ``run_depth_monitor_worker`` is launched per occupied
+        simulated symbol and cancelled when that symbol's position is released,
+        re-reconciling on every poll so WebSocket subscriptions track the live
+        portfolio exactly (open -> subscribe, close -> unsubscribe). Never
+        authorizes trading or submits an order.
+        """
+        import asyncio
+
+        from app.t100_v40_depth_monitor_worker import run_depth_monitor_worker
+
+        sender = notice_sender if notice_sender is not None else self.notice_sender
+        if sender is None:
+            sender = self._send_via_runtime
+        env = self._monitor_env()
+
+        def occupied() -> set[str]:
+            return {s for s, p in self._positions.items() if not p.closed}
+
+        async def reap(task: asyncio.Task) -> None:
+            """Await a cancelled worker, re-raising only our own cancellation.
+
+            ``await task`` can raise ``CancelledError`` for two reasons: the
+            worker was cancelled (expected, suppress it) or this supervisor was
+            cancelled (must propagate, otherwise shutdown hangs). ``cancelling()``
+            distinguishes the latter.
+            """
+            try:
+                await task
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
+            except Exception:  # noqa: BLE001, S110 - a crashed worker is best-effort
+                pass
+
+        tasks: dict[str, asyncio.Task] = {}
+        started: set[str] = set()
+        stopped: list[str] = []
+        try:
+            while True:
+                wanted = occupied()
+                # Cancel subscriptions for released symbols.
+                for sym in list(tasks):
+                    if sym not in wanted:
+                        task = tasks.pop(sym)
+                        task.cancel()
+                        await reap(task)
+                        started.discard(sym)
+                        stopped.append(sym)
+                # Start subscriptions for newly occupied symbols.
+                for sym in sorted(wanted - started):
+                    started.add(sym)
+                    tasks[sym] = asyncio.create_task(
+                        run_depth_monitor_worker(
+                            env, symbol=sym, connect=connect, http=http,
+                            clock_ms=clock_ms, sleep=sleep, notice_sender=sender,
+                        )
+                    )
+                await asyncio.sleep(poll_interval)
+        finally:
+            for task in tasks.values():
+                task.cancel()
+            for task in tasks.values():
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+        return {
+            "status": "V40_DEPTH_MONITOR_SUPERVISOR_STOPPED_READONLY",
+            "subscribed": sorted(started),
+            "released": stopped,
+            "live_authorization": False,
+            "exchange_posts": 0,
+            "database_writes": 0,
+        }
 
     async def _send_via_runtime(self, env: Mapping[str, str], notice: OpsNotice) -> bool:
         # Fallback transport when no sender was injected: no webhook -> no send.
@@ -809,6 +905,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="First Min30 bar open_ts (epoch seconds) for --continuous")
     parser.add_argument("--monitor-symbol", type=str, default=None,
                         help="Depth monitor symbol for --continuous (optional)")
+    parser.add_argument("--monitor-occupied", action="store_true",
+                        help="Dynamically monitor depth for every occupied simulated position")
     parser.add_argument("--max-bars", type=int, default=None,
                         help="Bound bars processed for --continuous (test/dry-run)")
     parser.add_argument("--cost-bps", type=float, default=100.0)
@@ -883,7 +981,11 @@ def _run_continuous_main(runtime: V40PaperRuntime, args: Any, restored: bool) ->
             funding_source = PostgresPaperFundingSource(pool)
             clock = WallClock()
             monitor = None
-            if args.monitor_symbol:
+            if args.monitor_occupied:
+                def _monitor():
+                    return runtime.run_occupied_depth_monitor()
+                monitor = _monitor
+            elif args.monitor_symbol:
                 def _monitor():
                     return runtime.run_monitor(symbol=args.monitor_symbol)
                 monitor = _monitor

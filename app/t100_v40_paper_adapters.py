@@ -58,8 +58,11 @@ class PostgresPaperSignalSource:
         self.contract_specs = contract_specs or {}
 
     async def pending_signals(self, *, after_ts: int, up_to_ts: int) -> list[PaperSignal]:
+        from datetime import datetime, timezone
         rows = await self.pool.fetch(
-            _SIGNALS_SQL, STRATEGY_ID, after_ts, up_to_ts,
+            _SIGNALS_SQL, STRATEGY_ID,
+            datetime.fromtimestamp(after_ts, tz=timezone.utc),
+            datetime.fromtimestamp(up_to_ts, tz=timezone.utc),
         )
         signals: list[PaperSignal] = []
         for row in rows:

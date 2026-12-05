@@ -77,9 +77,9 @@ async def test_signal_source_adapter_builds_paper_signals():
     assert len(sig.prior_bars) == 49
     assert sig.contract_size == "0.01"
     assert sig.max_volume == "10000"
-    # The signal query filters by strategy id and the p2_at window.
+    # The signal query filters by strategy id and the p2_at window (as datetimes).
     assert pool.queries[0][0] == "fetch"
-    assert pool.queries[0][2] == (STRATEGY_ID, T - BAR, T)
+    assert pool.queries[0][2] == (STRATEGY_ID, _dt(T - BAR), _dt(T))
 
 
 @pytest.mark.asyncio
