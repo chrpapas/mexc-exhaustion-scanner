@@ -23,7 +23,6 @@ services:
     autoDeployTrigger: off
     buildCommand: pip install .
     startCommand: python -m app.t100_v40_paper_runtime --continuous --checkpoint /var/data/v40-paper-checkpoint.json --monitor-occupied
-    maxShutdownDelaySeconds: 60
     disk:
       name: v40-paper-checkpoint
       mountPath: /var/data
