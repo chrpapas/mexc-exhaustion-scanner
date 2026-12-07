@@ -1,9 +1,14 @@
--- V40 continuous paper runtime: read-only signal/candle/funding reader role.
+-- V40 continuous paper-runtime: read-only signal/candle/funding reader grants.
 --
--- The paper runtime only ever SELECTs from candles, t100_p2_signals and
--- funding_rates (plus the read-only DB health probe). This role enforces that
--- boundary at the database level: no INSERT/UPDATE/DELETE/TRUNCATE, no sequence
--- usage, no DDL. Apply as the database owner, never as the runtime role.
+-- REVIEW ONLY. NEVER auto-run from the paper runtime or any worker.
+-- Requires a separately created role:
+--   t100_v40_paper_reader   LOGIN, unique password, NOINHERIT
+-- (the trusted database owner creates the role and sets its password; the
+-- password is supplied in the Render Dashboard, never in this repository).
+--
+-- Grants SELECT-only over candles/t100_p2_signals/funding_rates so the paper
+-- runtime can never INSERT/UPDATE/DELETE/TRUNCATE or alter the schema.
+-- Apply with the trusted database owner, never as the runtime role.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='15s';
@@ -12,14 +17,13 @@ BEGIN
     IF current_database() <> 'mexc_exhaustion' THEN
         RAISE EXCEPTION 'V40_PAPER_READER_DATABASE_INVALID';
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='t100_v40_paper_reader') THEN
+        RAISE EXCEPTION 'V40_PAPER_READER_ROLE_MUST_BE_PROVISIONED_FIRST';
+    END IF;
     IF to_regclass('public.candles') IS NULL
        OR to_regclass('public.t100_p2_signals') IS NULL
        OR to_regclass('public.funding_rates') IS NULL THEN
         RAISE EXCEPTION 'V40_PAPER_READER_TABLES_MISSING';
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='t100_v40_paper_reader') THEN
-        CREATE ROLE t100_v40_paper_reader LOGIN
-            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
     END IF;
 END $$;
 GRANT CONNECT ON DATABASE mexc_exhaustion TO t100_v40_paper_reader;
