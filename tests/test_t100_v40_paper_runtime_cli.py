@@ -69,3 +69,22 @@ def test_cli_requires_checkpoint_or_reports_clean_state(tmp_path):
     assert report["restored"] is False
     assert report["open_positions"] == 0
     assert report["live_authorization"] is False
+
+
+def test_cli_health_check_reports_db_unreachable(tmp_path):
+    import os
+
+    # An unreachable database makes the health probe exit non-zero, with a
+    # redacted status (never a connection string or exception text).
+    env = dict(os.environ)
+    env["DATABASE_URL"] = "postgresql://postgres:x@127.0.0.1:5999/none"
+    proc = subprocess.run(
+        [sys.executable, "-m", "app.t100_v40_paper_runtime",
+         "--health-check", "--checkpoint", str(tmp_path / "ck.json")],
+        capture_output=True, text=True, timeout=30, cwd=".", check=False, env=env,
+    )
+    assert proc.returncode == 1
+    report = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert report["status"] == "V40_HEALTH_DB_UNREACHABLE"
+    assert report["live_authorization"] is False
+    assert report["exchange_posts"] == 0
