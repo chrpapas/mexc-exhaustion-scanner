@@ -94,29 +94,43 @@ async def run_depth_monitor_worker(
     notices = 0
     last_version = 0
     failed = False
-    async for event in monitor_depth_events(
-        symbol,
-        http=http,
-        config=DepthWsMonitorConfig(symbol),
-        connect=connect,
-        clock_ms=clock_ms,
-        sleep=sleep,
-    ):
-        events_seen += 1
-        if event.version:
-            last_version = event.version
-        if event.kind in _FAILURE_KINDS and not failed:
-            failed = True
-            if await notice_sender(env, connection_failure_notice(SCOPE)):
-                notices += 1
-                failures += 1
-        elif event.kind == "SUBSCRIBED" and failed:
-            failed = False
-            if await notice_sender(env, connection_recovery_notice(SCOPE)):
-                notices += 1
-                recoveries += 1
-        if max_events is not None and events_seen >= max_events:
-            break
+    owns_http = False
+    if http is None:
+        # The read-only REST seed client is created here when the caller (the
+        # worker CLI) does not inject one. It is closed exactly once on exit.
+        import httpx
+        http = httpx.AsyncClient(
+            base_url=env.get("MEXC_BASE_URL", "https://contract.mexc.com"),
+            timeout=10.0,
+        )
+        owns_http = True
+    try:
+        async for event in monitor_depth_events(
+            symbol,
+            http=http,
+            config=DepthWsMonitorConfig(symbol),
+            connect=connect,
+            clock_ms=clock_ms,
+            sleep=sleep,
+        ):
+            events_seen += 1
+            if event.version:
+                last_version = event.version
+            if event.kind in _FAILURE_KINDS and not failed:
+                failed = True
+                if await notice_sender(env, connection_failure_notice(SCOPE)):
+                    notices += 1
+                    failures += 1
+            elif event.kind == "SUBSCRIBED" and failed:
+                failed = False
+                if await notice_sender(env, connection_recovery_notice(SCOPE)):
+                    notices += 1
+                    recoveries += 1
+            if max_events is not None and events_seen >= max_events:
+                break
+    finally:
+        if owns_http:
+            await http.aclose()
     return DepthMonitorWorkerReport(
         status="V40_DEPTH_MONITOR_COMPLETED_READONLY",
         events_seen=events_seen,

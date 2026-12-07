@@ -383,12 +383,16 @@ async def diagnose_futures_ws_depth(
                     ):
                         raise V40DepthWsUntrusted("WS_DEPTH_COMMITS_RESPONSE_INVALID")
                     target_version=delta["begin"]-1
-                    for commit in commits:
-                        if (
+                    for commit in sorted(
+                        commits,
+                        key=lambda c: c.get("version", 0) if isinstance(c, dict) else 0,
+                    ):
+                        if not (
                             type(commit) is dict
                             and type(commit.get("version")) is int
-                            and commit["version"]>target_version
                         ):
+                            raise V40DepthWsUntrusted("WS_DEPTH_COMMITS_RESPONSE_INVALID")
+                        if commit["version"]>target_version:
                             break
                         book.apply_rest_commit(commit)
                         if book.version==target_version:

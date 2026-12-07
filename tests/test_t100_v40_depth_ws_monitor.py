@@ -195,6 +195,27 @@ async def test_gap_triggers_commit_reconciliation():
 
 
 @pytest.mark.asyncio
+async def test_gap_reconciliation_accepts_newest_first_commits():
+    # The real MEXC /depth_commits endpoint returns commits newest-first; the
+    # catch-up must sort them ascending before applying the contiguous range.
+    http = FakeHTTP(commits=[
+        {"version": 12, "bids": [], "asks": []},
+        {"version": 11, "bids": [], "asks": []},
+    ])
+    ws = FakeWs([push(begin=13, end=13)])
+    connect = FakeConnect([ws])
+    events = await collect(
+        monitor_depth_events(
+            SYM, http=http, connect=connect, clock_ms=lambda: 2100,
+            sleep=lambda _: asyncio.sleep(0),
+        ),
+        2,
+    )
+    assert [e.kind for e in events] == ["SUBSCRIBED", "BOOK_RECOVERED"]
+    assert events[1].version == 13
+
+
+@pytest.mark.asyncio
 async def test_reconnect_budget_exhaustion_emits_exhausted():
     connect = FakeConnect([FakeWs([ConnectionError("closed")])])
     config = DepthWsMonitorConfig(SYM, max_reconnects=2)

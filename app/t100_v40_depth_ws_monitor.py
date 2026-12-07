@@ -152,12 +152,10 @@ async def _catch_up_commits(
         or not 0 < len(commits) <= 1000
     ):
         raise V40DepthWsUntrusted("WS_DEPTH_COMMITS_RESPONSE_INVALID")
-    for commit in commits:
-        if (
-            type(commit) is dict
-            and type(commit.get("version")) is int
-            and commit["version"] > target_version
-        ):
+    for commit in sorted(commits, key=lambda c: c.get("version", 0) if isinstance(c, dict) else 0):
+        if not (type(commit) is dict and type(commit.get("version")) is int):
+            raise V40DepthWsUntrusted("WS_DEPTH_COMMITS_RESPONSE_INVALID")
+        if commit["version"] > target_version:
             break
         book.apply_rest_commit(commit)
         if book.version == target_version:
