@@ -1,4 +1,4 @@
-"""Actual 1–3 owned CROSS-short MEXC candidate and executable bid-depth GET.
+"""Actual 0–3 owned CROSS-short MEXC candidate and executable bid-depth GET.
 
 Unlike the first-canary flat-account market witness, this reader refuses to
 treat existing authenticated V40-owned positions as unexpected exposure. It
@@ -8,6 +8,11 @@ candidate, account equity/available margin bookends, actual key order-write
 permission, complete UTC-day closed-position history and a fresh sized MEXC
 depth book. It does NOT claim future liquidation survival, write a trade,
 grant a permit, or substitute the four-slot frozen allocation algorithm.
+
+Zero slots is the four-slot portfolio's first entry: the snapshot coordinator
+must have VERIFIED a flat account (double ledger/inventory bookends and
+completeness), so owned exposure is exactly zero and no same-signer owned-risk
+read exists. All other evidence above is still required.
 
 The returned "cross_collateral_verified" refers strictly to current observed
 signed available balance and already-owned protected account economics, NOT
@@ -59,6 +64,7 @@ class V40OwnedCrossCandidateWitness:
         clock_ms:Callable[[],int],
         max_book_age_ms:int=1500,
         operator_max_cross_leverage:int=5,
+        required_cross_leverage:int|None=None,
     )->None:
         if (
             type(ledger) is not PostgresFourSlotLedgerReader
@@ -80,6 +86,13 @@ class V40OwnedCrossCandidateWitness:
             or not 0<max_book_age_ms<=2000
             or type(operator_max_cross_leverage) is not int
             or not 1<=operator_max_cross_leverage<=5
+            or (
+                required_cross_leverage is not None
+                and (
+                    type(required_cross_leverage) is not int
+                    or not 1<=required_cross_leverage<=operator_max_cross_leverage
+                )
+            )
         ):
             raise V40OwnedCrossCandidateHalted(
                 "V40_OWNED_CROSS_SAME_ACCOUNT_READERS_AND_WRITER_SCOPE_REQUIRED"
@@ -95,6 +108,10 @@ class V40OwnedCrossCandidateWitness:
         self.clock_ms=clock_ms
         self.max_book_age_ms=max_book_age_ms
         self.operator_max_cross_leverage=operator_max_cross_leverage
+        # The configured leverage the permit/dispatch/transport will use; the
+        # account's short-CROSS setting must equal it and the exact-lot plan
+        # is evaluated at it (never a cheaper, unconfigured leverage).
+        self.required_cross_leverage=required_cross_leverage
 
     async def _public(self,path:str,params:dict[str,str]|None)->dict[str,Any]:
         try:
@@ -188,31 +205,46 @@ class V40OwnedCrossCandidateWitness:
             ) from None
         start=self.clock_ms()
         first=await self.snapshots.inspect()
+        flat=(
+            first.status=="FLAT_OBSERVED_NONAUTHORIZING"
+            and first.occupied_slots==0
+            and first.recovery is None
+        )
+        owned_slots=(
+            first.status=="NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING"
+            and 1<=first.occupied_slots<=3
+            and first.recovery is not None
+            and signal.symbol not in {p.symbol for p in first.recovery.recovered}
+        )
         if (
-            first.status!="NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING"
-            or not 1<=first.occupied_slots<=3
-            or first.recovery is None
+            not (flat or owned_slots)
+            or first.entry_allowed is not False
+            or first.live_authorization is not False
             or not first.ledger_hash or not first.critical_inventory_hash
-            or signal.symbol in {p.symbol for p in first.recovery.recovered}
         ):
             raise V40OwnedCrossCandidateHalted(
-                "V40_OWNED_CROSS_ONE_TO_THREE_PROTECTED_SLOTS_REQUIRED"
+                "V40_OWNED_CROSS_VERIFIED_FLAT_OR_ONE_TO_THREE_SLOTS_REQUIRED"
             )
-        # Its entire 1..3-slot current risk uses the very same signer.
-        owned=await self.same_signer_risk.observe_current()
-        if (
-            type(owned) is not V40PortfolioCurrentRisk
-            or owned.status!="V40_CURRENT_EXACT_FOUR_SLOT_FAIR_AND_TIER_RESEARCH_NONAUTHORIZING"
-            or owned.slots!=first.occupied_slots
-            or owned.all_owned_positions_and_native_stops_verified is not True
-            or owned.same_venue_inventory_in_both_readers is not True
-            or owned.current_private_public_tiers_verified is not True
-            or owned.entry_allowed is not False
-            or owned.live_authorization is not False
-        ):
-            raise V40OwnedCrossCandidateHalted(
-                "V40_OWNED_CROSS_EXISTING_MARGIN_AND_STOPS_NOT_VERIFIED"
-            )
+        owned_gross=D(0)
+        owned_equity=None
+        if owned_slots:
+            # Its entire 1..3-slot current risk uses the very same signer.
+            owned=await self.same_signer_risk.observe_current()
+            if (
+                type(owned) is not V40PortfolioCurrentRisk
+                or owned.status!="V40_CURRENT_EXACT_FOUR_SLOT_FAIR_AND_TIER_RESEARCH_NONAUTHORIZING"
+                or owned.slots!=first.occupied_slots
+                or owned.all_owned_positions_and_native_stops_verified is not True
+                or owned.same_venue_inventory_in_both_readers is not True
+                or owned.current_private_public_tiers_verified is not True
+                or owned.entry_allowed is not False
+                or owned.live_authorization is not False
+            ):
+                raise V40OwnedCrossCandidateHalted(
+                    "V40_OWNED_CROSS_EXISTING_MARGIN_AND_STOPS_NOT_VERIFIED"
+                )
+            owned_gross=owned.current_gross_fair_notional_usdt
+            owned_equity=owned.observed_account_equity_usdt
         # Independent candidate settings, not guessed from owned symbols.
         try:
             mode=await self.private.raw_position_mode()
@@ -242,7 +274,10 @@ class V40OwnedCrossCandidateWitness:
             end_equity,end_available,end_cash=self._usdt_assets(again)
             if (equity,available,cash)!=(end_equity,end_available,end_cash):
                 raise ValueError()
-            if abs(owned.observed_account_equity_usdt-equity)>D("0.00000001"):
+            if (
+                owned_equity is not None
+                and abs(owned_equity-equity)>D("0.00000001")
+            ):
                 raise ValueError()
             if (
                 type(lev) is not list or not 1<=len(lev)<=2
@@ -259,6 +294,7 @@ class V40OwnedCrossCandidateWitness:
                 or set(tiers)!={signal.symbol}
             ):
                 raise ValueError()
+            configured_leverage=config["leverage"]
             shorts=[r for r in tiers[signal.symbol]
                     if type(r) is dict and r.get("positionType")==2]
             if len(shorts)!=1:
@@ -322,6 +358,16 @@ class V40OwnedCrossCandidateWitness:
             raise V40OwnedCrossCandidateHalted(
                 "V40_OWNED_CROSS_CANDIDATE_CONFIG_OR_ACCOUNT_DRIFT"
             ) from None
+        if (
+            self.required_cross_leverage is not None
+            and configured_leverage!=self.required_cross_leverage
+        ):
+            # The exchange applies the account's configured short-CROSS
+            # leverage; a plan at any other leverage misstates margin and
+            # liquidation exposure. No account setting is ever changed here.
+            raise V40OwnedCrossCandidateHalted(
+                "V40_OWNED_CROSS_ACCOUNT_LEVERAGE_NOT_CONFIGURED_LEVERAGE"
+            )
         # These are the current *observed* MEXC economic facts; this
         # doesn't certify stressed 75% liquidation or guarantee SL fills.
         terms=V40ContractTerms(
@@ -331,18 +377,22 @@ class V40OwnedCrossCandidateWitness:
             market_state_and_country_verified=True,
         )
         quote=V40CandidateQuote(
-            status="V40_GET_ONLY_OWNED_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING",
+            status=(
+                "V40_GET_ONLY_FLAT_PORTFOLIO_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING"
+                if flat else
+                "V40_GET_ONLY_OWNED_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING"
+            ),
             symbol=signal.symbol,observed_at_ms=end,
             book_age_ms=end-depth["timestamp"],
             account_equity_usdt=equity,account_available_usdt=available,
             candidate_contract=terms,
             current_private_short_max_vol=private_max,
             top_bid=bids[0][0],top_ask=asks[0][0],
-            bookended_flat_account=False,hedge_mode_observed=True,
+            bookended_flat_account=flat,hedge_mode_observed=True,
             private_risk_row_observed=True,
             # Newly-added strict owned-mode check in sized-depth gate.
             owned_protected_positions_bookended=first.occupied_slots,
-            owned_gross_marked_notional_usdt=owned.current_gross_fair_notional_usdt,
+            owned_gross_marked_notional_usdt=owned_gross,
             observed_contract_max_cross_leverage=contract_ceiling,
             observed_account_max_cross_leverage=private_ceiling,
             full_cross_collateral_verified=False,
@@ -352,7 +402,7 @@ class V40OwnedCrossCandidateWitness:
         r=V40CurrentRiskEvidence(
             current_account_equity_usdt=equity,
             available_margin_usdt=available,
-            portfolio_notional_usdt=owned.current_gross_fair_notional_usdt,
+            portfolio_notional_usdt=owned_gross,
             realized_today_loss_usdt=daily_loss,
             current_owned_positions=first.occupied_slots,
             signal_age_seconds=max(
@@ -418,9 +468,10 @@ class V40OwnedCrossCandidateWitness:
                 "V40_OWNED_CROSS_UNEXECUTABLE_LOT_OR_SLIPPAGE"
             )
         # The exact executable frozen quantity is known only HERE, not at
-        # initial account inspection. Choose minimum nominal CROSS
-        # leverage without changing strategy notional, accounting for
-        # an explicit 2% fee/price buffer and 5% equity headroom.
+        # initial account inspection. Plan the nominal CROSS margin at the
+        # configured leverage (or the minimum one when none is configured)
+        # without changing strategy notional, accounting for an explicit
+        # 2% fee/price buffer and 5% equity headroom.
         # This does NOT certify liquidation survival before the SL75.
         try:
             plan=assess_exact_v40_cross_leverage(
@@ -442,6 +493,7 @@ class V40OwnedCrossCandidateWitness:
                         quote.observed_account_max_cross_leverage
                     ),
                     operator_max_cross_leverage=self.operator_max_cross_leverage,
+                    required_exchange_cross_leverage=self.required_cross_leverage,
                     account_cross_mode_verified=True,
                     account_identity_bookended_verified=True,
                     available_margin_private_signed_get_verified=True,

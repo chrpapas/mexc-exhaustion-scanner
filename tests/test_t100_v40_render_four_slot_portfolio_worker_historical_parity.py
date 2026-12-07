@@ -22,9 +22,10 @@ isolated non-executing account fixtures:
 
 Not demonstrated here: historical occupancy and marked exposure at each entry
 (the archive proves the shock budget and same-bar quota were not binding for
-these rows, which the test asserts), HYBRID lot rounding with historical
-contract specifications, the 14 occupancy-rejected candidates without an
-archived gate row, and any venue execution.
+these rows, which the test asserts), and any venue execution. The target
+HYBRID scenario (integer lots with the replay's contract specifications,
+reconstructed occupancy, the 14 occupancy-rejected candidates) is covered by
+``test_t100_v40_render_four_slot_portfolio_worker_hybrid_parity.py``.
 """
 from __future__ import annotations
 
@@ -70,6 +71,15 @@ _PERMIT_UNAVAILABLE = (
     "V40_PORTFOLIO_WORKER_SUPERVISOR_V40_SUPERVISOR_ENTRY_PERMIT_UNAVAILABLE"
 )
 _VOL30 = "V40_PORTFOLIO_WORKER_GENUINE_VOL30_SKIP"
+# Operator limits that never bind at any archived capital, isolating the
+# frozen strategy decision (the worker refuses a frozen lot above real caps).
+HISTORICAL_LEVERAGE = 5
+NON_BINDING_ENV = _env(
+    T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE=str(HISTORICAL_LEVERAGE),
+    T100_V40_PORTFOLIO_MAX_ORDER_USDT="1000000000",
+    T100_V40_PORTFOLIO_MAX_TOTAL_USDT="1000000000",
+    T100_V40_PORTFOLIO_MAX_DAILY_LOSS_USDT="1000000000",
+)
 
 
 def _close(actual, expected, tol=TOLERANCE):
@@ -165,9 +175,9 @@ async def test_worker_decisions_reproduce_archived_gate_and_reference_entries(
         equity = entry["equity_at_entry"] if entry is not None else capital
         witness = _IsolatedWitness(
             pin.frame.snapshot, equity=equity, marked="0", available=equity,
-            terms=GRID,
+            terms=GRID, operator_max_leverage=HISTORICAL_LEVERAGE,
         )
-        out = await run_portfolio_cycle(_env(), deps=_deps() + (witness,))
+        out = await run_portfolio_cycle(NON_BINDING_ENV, deps=_deps() + (witness,))
         # Decision-output fields are read defensively so that a worker which
         # does not expose them is counted as a parity mismatch, not an error.
         action = getattr(out, "admission_action", None)

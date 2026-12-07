@@ -237,8 +237,18 @@ def assemble_concrete_v40_signal_graph(
         or not callable(now_ms)
         or not callable(getattr(entry_risk_witness,"inspect",None))
         or not callable(getattr(depth_witness,"quote_exact_intent",None))
-        or (current_stop_preflight is not None
-            and type(current_stop_preflight) is not V40RealCurrentStopPreflight)
+        # A supplied stop preflight must read the SAME account: same runtime
+        # ledger pool, signer probe, public client and scanner bar pool (its
+        # constructor binds the remaining readers to these). When omitted,
+        # the default below is bound to this graph's own readers.
+        or (current_stop_preflight is not None and (
+            type(current_stop_preflight) is not V40RealCurrentStopPreflight
+            or current_stop_preflight.ledger.pool is not ledger_pool
+            or current_stop_preflight.venue.probe is not probe
+            or current_stop_preflight.completeness.probe is not probe
+            or current_stop_preflight.public_get is not public_get
+            or current_stop_preflight.owned_bars.scanner_pool is not source_pool
+        ))
         or context.leverage_plan.signal_id!=signal.signal_id
         or context.leverage_plan.symbol!=signal.symbol
         or context.frozen_order_notional_usdt!=

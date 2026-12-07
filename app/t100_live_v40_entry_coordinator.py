@@ -65,6 +65,7 @@ from app.t100_live_strategy_parity_gate import (
 from app.t100_live_v40_stage2_source import (
     PostgresV40Stage2Source, V40SourceCandidate, V40SourceBatch,
 )
+from app.t100_v40_admission import VOL_SKIP_THRESHOLD
 
 
 class V40CoordinatorHalted(RuntimeError):
@@ -149,7 +150,8 @@ def verify_fresh_exact_depth(
 
     A top-of-book price is insufficient. Validate both independent sources
     agree on economics and immutable lot grid before any dispatch claim.
-    Flat canary and separately proven 1..3-owned CROSS quote have distinct
+    The flat single-canary quote and the four-slot portfolio quote (verified
+    flat or 1..3 owned slots, with an exact-lot CROSS plan) have distinct
     strict freshness/lot and collateral checks. No permit is created here.
     """
     # Local import breaks the module dependency cycle: the standalone
@@ -182,11 +184,29 @@ def verify_fresh_exact_depth(
         and intent.notional_usdt*D("1.02")<=quote.account_available_usdt
     )
     plan=quote.exact_cross_leverage_plan
+    # The four-slot portfolio quote carries an exact-lot CROSS plan for 1..3
+    # owned slots or, for its first entry, a verified flat account (0 slots).
+    # The single-canary flat quote above never carries a plan.
+    owned_slots=quote.owned_protected_positions_bookended
+    portfolio_account=(
+        type(owned_slots) is int
+        and (
+            (
+                quote.status==
+                    "V40_GET_ONLY_OWNED_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING"
+                and quote.bookended_flat_account is False
+                and 1<=owned_slots<=3
+            )
+            or (
+                quote.status==
+                    "V40_GET_ONLY_FLAT_PORTFOLIO_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING"
+                and quote.bookended_flat_account is True
+                and owned_slots==0
+            )
+        )
+    )
     owned=(
-        quote.status=="V40_GET_ONLY_OWNED_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING"
-        and quote.bookended_flat_account is False
-        and type(quote.owned_protected_positions_bookended) is int
-        and 1<=quote.owned_protected_positions_bookended<=3
+        portfolio_account
         and quote.owned_protected_positions_bookended==risk.current_owned_positions
         and quote.private_key_order_permission_verified is True
         and quote.complete_realized_daily_loss_verified is True
@@ -379,17 +399,112 @@ def prepare_candidate(
     return V40PreparedEntry(signal,plan,intent,terms)
 
 
+FROZEN_ADMISSION_REJECT = "frozen_admission_reject"
+
+
+@dataclass(frozen=True)
+class V40FrozenRejection:
+    """One frozen-strategy rejection of an exact Stage2 identity.
+
+    ``SKIP`` (VOL30) is re-derivable by every component from the candidate's
+    own immutable 49 prior bars. ``REJECT`` (frozen admission) depends on
+    account evidence, so the coordinator re-derives it from FRESH evidence
+    before any later candidate may be entered. Decision evidence only; never
+    an order permission.
+    """
+    signal_id: int
+    symbol: str
+    admission_open_ts: int
+    pre24_vol_pct: float
+    action: str
+    reason: str
+    entry_allowed: bool = False
+    live_authorization: bool = False
+
+
+def _frozen_rejection_matches(
+    record: V40FrozenRejection, candidate: V40SourceCandidate,
+) -> bool:
+    return (
+        type(record) is V40FrozenRejection
+        and type(candidate) is V40SourceCandidate
+        and record.entry_allowed is False and record.live_authorization is False
+        and record.signal_id==candidate.signal_id
+        and record.symbol==candidate.symbol
+        and record.admission_open_ts==candidate.admission_open_ts
+        and record.pre24_vol_pct==candidate.pre24_vol_pct
+        and (
+            (record.action=="SKIP" and record.reason=="vol_ge_30"
+             and candidate.pre24_vol_pct>=VOL_SKIP_THRESHOLD)
+            or (record.action=="REJECT"
+                and record.reason==FROZEN_ADMISSION_REJECT
+                and candidate.pre24_vol_pct<VOL_SKIP_THRESHOLD)
+        )
+    )
+
+
+def frozen_rejection_for(
+    signal: V40SourceCandidate, *, action: str, reason: str,
+) -> V40FrozenRejection:
+    """Record a frozen VOL30 SKIP or admission REJECT of this exact Stage2."""
+    record=V40FrozenRejection(
+        signal_id=getattr(signal,"signal_id",None),
+        symbol=getattr(signal,"symbol",None),
+        admission_open_ts=getattr(signal,"admission_open_ts",None),
+        pre24_vol_pct=getattr(signal,"pre24_vol_pct",None),
+        action=action,reason=reason,
+    )
+    if not _frozen_rejection_matches(record,signal):
+        raise V40CoordinatorHalted("V40_FROZEN_REJECTION_EVIDENCE_INVALID")
+    return record
+
+
+def frozen_eligible_queue(
+    candidates: tuple[V40SourceCandidate, ...],
+    frozen_rejections: frozenset[V40FrozenRejection],
+) -> tuple[tuple[V40SourceCandidate, ...], tuple[V40SourceCandidate, ...]]:
+    """Split frozen-ordered unheld candidates into (eligible, rejected).
+
+    One pure implementation for the worker, supervisor and coordinator, so
+    all of them select the same next candidate after an ordinary rejection.
+    A record for a signal no longer in the tape is stale and ignored; a
+    record that contradicts its tape row fails closed.
+    """
+    if (
+        type(candidates) is not tuple
+        or any(type(c) is not V40SourceCandidate for c in candidates)
+        or type(frozen_rejections) is not frozenset
+        or any(type(r) is not V40FrozenRejection for r in frozen_rejections)
+        or len({r.signal_id for r in frozen_rejections})!=len(frozen_rejections)
+    ):
+        raise V40CoordinatorHalted("V40_FROZEN_REJECTION_EVIDENCE_INVALID")
+    records={r.signal_id:r for r in frozen_rejections}
+    eligible:list[V40SourceCandidate]=[]
+    rejected:list[V40SourceCandidate]=[]
+    for candidate in candidates:
+        record=records.get(candidate.signal_id)
+        if record is None:
+            eligible.append(candidate)
+        elif _frozen_rejection_matches(record,candidate):
+            rejected.append(candidate)
+        else:
+            raise V40CoordinatorHalted("V40_FROZEN_REJECTION_EVIDENCE_INVALID")
+    return tuple(eligible),tuple(rejected)
+
+
 def select_frozen_portfolio_pinned_candidate(
     tape: V40SourceBatch, snapshot: FourSlotSnapshotResult, *,
     signal_id: int, symbol: str, tier: str,
+    frozen_rejections: frozenset[V40FrozenRejection] = frozenset(),
 ) -> V40SourceCandidate:
-    """First NOT-HELD frozen-priority signal after a fresh fenced snapshot.
+    """First NOT-HELD, not frozen-rejected frozen-priority signal.
 
-    The supervisor may skip already-owned symbols. The coordinator MUST
-    independently reconstruct the exact same eligible queue after obtaining
-    its own full-account snapshot; it may never select a later unheld signal,
-    swap a pinned permit, or reuse a prior snapshot's ordering.
-    No network request, database write or exchange POST occurs here.
+    The supervisor may skip already-owned symbols and Stage2 rows the frozen
+    strategy already rejected (verified ``V40FrozenRejection`` records). The
+    coordinator MUST independently reconstruct the exact same eligible queue
+    after obtaining its own full-account snapshot; it may never select a
+    later eligible signal, swap a pinned permit, or reuse a prior snapshot's
+    ordering. No network request, database write or exchange POST occurs here.
     """
     if (
         type(tape) is not V40SourceBatch
@@ -447,7 +562,10 @@ def select_frozen_portfolio_pinned_candidate(
     remaining=tuple(c for c in tape.candidates if c.symbol not in held)
     if not remaining:
         raise V40CoordinatorHalted("V40_PORTFOLIO_ALL_STAGE2_SYMBOLS_HELD")
-    chosen=remaining[0]
+    eligible,_rejected=frozen_eligible_queue(remaining,frozen_rejections)
+    if not eligible:
+        raise V40CoordinatorHalted("V40_PORTFOLIO_ALL_STAGE2_FROZEN_REJECTED")
+    chosen=eligible[0]
     if (
         chosen.signal_id!=signal_id
         or chosen.symbol!=symbol
@@ -593,6 +711,7 @@ class V40OneShotCoordinator:
         monitored_signal_id: int | None = None,
         monitored_symbol: str | None = None,
         monitored_tier: str | None = None,
+        frozen_rejections: frozenset[V40FrozenRejection] = frozenset(),
     ) -> V40OneShotReport:
         # Absolutely no PG writes, API GETs, lease renewal or POST before
         # independently issued permit and full historical strategy gate.
@@ -616,6 +735,14 @@ class V40OneShotCoordinator:
             raise V40CoordinatorHalted(
                 "V40_PORTFOLIO_EXACT_MONITORED_STAGE2_REQUIRED"
             )
+        # Frozen rejections only advance the four-slot portfolio queue; the
+        # single canary and legacy scopes never accept them.
+        if (
+            type(frozen_rejections) is not frozenset
+            or any(type(r) is not V40FrozenRejection for r in frozen_rejections)
+            or (frozen_rejections and not is_four_slot_portfolio)
+        ):
+            raise V40CoordinatorHalted("V40_FROZEN_REJECTION_EVIDENCE_INVALID")
         if getattr(permit,'scope',None)==V40_CANARY_SCOPE and (
             self.initial_pilot_only is not True
             or monitored_signal_id!=permit.signal_id
@@ -720,19 +847,56 @@ class V40OneShotCoordinator:
                 raise V40CoordinatorHalted(
                     "V40_INITIAL_PILOT_REQUIRES_FLAT_ACCOUNT_NO_LEGACY_EXPOSURE"
                 )
-            # The portfolio supervisor selected the first frozen-priority
-            # signal. With a pinned permit, NEVER fall through to a later
-            # signal when the first fails admission or depth/risk evidence.
-            # Other same-bar signals need their own fresh fenced cycles.
+            # The portfolio supervisor selected the first eligible (unheld,
+            # not frozen-rejected) frozen-priority signal. With a pinned
+            # permit, NEVER fall through to a later signal when the first
+            # fails admission or depth/risk evidence. Other same-bar signals
+            # need their own fresh fenced cycles.
             eligible_for_this_attempt=(
                 (select_frozen_portfolio_pinned_candidate(
                     tape,pre,
                     signal_id=monitored_signal_id,
                     symbol=monitored_symbol,tier=monitored_tier,
+                    frozen_rejections=frozen_rejections,
                 ),)
                 if is_four_slot_portfolio else
                 tape.candidates[:1] if monitored else tape.candidates
             )
+            if is_four_slot_portfolio and frozen_rejections:
+                # A VOL30 SKIP was re-derived from immutable bars above. An
+                # admission REJECT depends on account evidence: re-derive it
+                # from FRESH evidence; never skip a currently admissible
+                # earlier candidate. Nothing durable exists yet.
+                pinned=eligible_for_this_attempt[0]
+                held=(
+                    {p.symbol for p in pre.recovery.recovered}
+                    if pre.recovery is not None else set()
+                )
+                _eligible,rejected=frozen_eligible_queue(
+                    tuple(c for c in tape.candidates if c.symbol not in held),
+                    frozen_rejections,
+                )
+                actions={r.signal_id:r.action for r in frozen_rejections}
+                priority=lambda c:(c.admission_open_ts,c.signal_id)
+                for earlier in rejected:
+                    if (
+                        priority(earlier)>=priority(pinned)
+                        or actions[earlier.signal_id]!="REJECT"
+                    ):
+                        continue
+                    try:
+                        risk_e,terms_e=await self.witness.inspect(earlier)
+                        again=prepare_candidate(
+                            signal=earlier,witness=pre,risk=risk_e,
+                            terms=terms_e,cost_bps=cost_bps,
+                        )
+                    except Exception:
+                        again=False
+                    if again is not None:
+                        return V40OneShotReport(
+                            "V40_PORTFOLIO_FROZEN_REJECTION_NOT_REPRODUCED",
+                            signal_id=earlier.signal_id,
+                        )
             for signal in eligible_for_this_attempt:
                 risk, terms=await self.witness.inspect(signal)
                 # Tiny real-money pilot is an explicit capped-size
@@ -911,6 +1075,7 @@ class V40OneShotCoordinator:
                             signal_id=selected.signal.signal_id,
                             symbol=selected.signal.symbol,
                             tier=selected.signal.tier,
+                            frozen_rejections=frozen_rejections,
                         )
                         if is_four_slot_portfolio else
                         final_tape.candidates[0]

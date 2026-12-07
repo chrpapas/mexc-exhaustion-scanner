@@ -49,6 +49,11 @@ class V40CrossLeverageInputs:
     available_margin_private_signed_get_verified:bool
     per_contract_and_private_leverage_tiers_verified:bool
     frozen_strategy_lot_and_signal_verified:bool
+    # The single configured CROSS leverage that permit issuance, dispatch,
+    # coordinator and transport all require. When set, feasibility is
+    # evaluated at exactly this leverage; None keeps the minimum-leverage
+    # review. Neither mode ever resizes the frozen lot.
+    required_exchange_cross_leverage:int|None=None
 
 
 @dataclass(frozen=True)
@@ -81,7 +86,8 @@ def _amount(v:object,*,positive:bool)->bool:
 
 
 def assess_exact_v40_cross_leverage(witness:V40CrossLeverageInputs)->V40CrossLeveragePlan:
-    """Select the minimum nominal leverage; NEVER modify the V40 order size.
+    """Select the minimum nominal leverage (or check exactly the required
+    configured leverage); NEVER modify the V40 order size.
 
     The initial margin for a new SHORT is approximated as N / L. Existing
     positions have ALREADY consumed initial margin, so their margin MUST NOT
@@ -116,6 +122,13 @@ def assess_exact_v40_cross_leverage(witness:V40CrossLeverageInputs)->V40CrossLev
                 w.operator_max_cross_leverage,
             )
         )
+        or (
+            w.required_exchange_cross_leverage is not None
+            and (
+                type(w.required_exchange_cross_leverage) is not int
+                or not 1<=w.required_exchange_cross_leverage<=125
+            )
+        )
     ):
         raise V40LeveragePlanHalted("V40_LEVERAGE_SOURCE_OR_LIMITS_INVALID")
     if (
@@ -138,7 +151,12 @@ def assess_exact_v40_cross_leverage(witness:V40CrossLeverageInputs)->V40CrossLev
     available=w.signed_available_initial_margin_usdt
     reserve=w.independent_fee_reserve_usdt
     headroom=w.required_remaining_margin_headroom_usdt
-    for lev in range(1,ceiling+1):
+    required=w.required_exchange_cross_leverage
+    levels=(
+        range(1,ceiling+1) if required is None
+        else (required,) if required<=ceiling else ()
+    )
+    for lev in levels:
         needed=w.frozen_lot_notional_usdt/D(lev)
         remaining=available-needed-reserve
         if remaining>=headroom:

@@ -19,7 +19,12 @@ from typing import Any, Awaitable, Callable, Protocol
 from app.t100_live_authorization import LiveMutationPermit, require_certified_transport_permit
 from app.t100_live_execution import LiveCaps
 from app.t100_live_four_slot_snapshot_coordinator import FourSlotSnapshotResult
-from app.t100_live_v40_entry_coordinator import V40OneShotReport
+from app.t100_live_v40_entry_coordinator import (
+    V40CoordinatorHalted,
+    V40FrozenRejection,
+    V40OneShotReport,
+    frozen_eligible_queue,
+)
 from app.t100_live_v40_stage2_source import V40SourceBatch, V40SourceCandidate
 from app.t100_v40_guardian_post_gate import V40GuardianPostGateEvidence
 from app.t100_v40_unreleased_nonflat_guardian_evidence import V40NonflatGuardianEvidence
@@ -99,6 +104,7 @@ class V40PortfolioPorts(Protocol):
         parity_report: dict[str, Any], holder_id: str,
         monitored_signal_id: int, monitored_symbol: str,
         monitored_tier: str,
+        frozen_rejections: frozenset[V40FrozenRejection],
     ) -> V40OneShotReport: ...
 
 
@@ -242,6 +248,7 @@ class V40PortfolioSupervisor:
     async def run_one(
         self, *, permit: LiveMutationPermit | None = None,
         close_lease: LeaderLease | None = None,
+        frozen_rejections: frozenset[V40FrozenRejection] = frozenset(),
     ) -> V40PortfolioSupervisorReport:
         try:
             frame = await self.ports.observe()
@@ -529,7 +536,22 @@ class V40PortfolioSupervisor:
             return self._halt(
                 "V40_SUPERVISOR_SAME_BAR_PRIORITY_UNVERIFIED", slots=slots,
             )
-        signal = frozen_order[0]
+        # Stage2 rows the frozen strategy already rejected (VOL30 SKIP or
+        # admission REJECT) are excluded by the SAME pure selection the
+        # worker and coordinator use; contradictory evidence halts.
+        try:
+            eligible,_rejected=frozen_eligible_queue(
+                tuple(frozen_order),frozen_rejections,
+            )
+        except V40CoordinatorHalted:
+            return self._halt(
+                "V40_SUPERVISOR_FROZEN_REJECTION_EVIDENCE_INVALID", slots=slots,
+            )
+        if not eligible:
+            return self._halt(
+                "V40_SUPERVISOR_ALL_STAGE2_FROZEN_REJECTED", slots=slots,
+            )
+        signal = eligible[0]
         if not self._permit_valid(permit):
             return self._halt(
                 "V40_SUPERVISOR_ENTRY_PERMIT_UNAVAILABLE", slots=slots,
@@ -543,6 +565,7 @@ class V40PortfolioSupervisor:
                 permit=permit,caps=self.caps,parity_report=self.parity,
                 holder_id=self.holder,monitored_signal_id=signal.signal_id,
                 monitored_symbol=signal.symbol,monitored_tier=signal.tier,
+                frozen_rejections=frozen_rejections,
             )
         except BaseException:
             return self._halt(
@@ -582,6 +605,7 @@ async def run_v40_portfolio_supervisor(
     pause: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     interval_seconds: int = 15,
     max_cycles: int | None = None,
+    frozen_rejections: frozenset[V40FrozenRejection] = frozenset(),
 ) -> V40PortfolioSupervisorReport:
     """Continuous worker loop; terminal halt on ANY unknown transition."""
     if (
@@ -595,12 +619,15 @@ async def run_v40_portfolio_supervisor(
         "V40_SUPERVISOR_WAIT_GENUINE_STAGE2",
         "V40_SUPERVISOR_DUPLICATE_SYMBOL_SKIP",
         "V40_SUPERVISOR_FOUR_SLOTS_OCCUPIED",
+        "V40_SUPERVISOR_ALL_STAGE2_FROZEN_REJECTED",
         "V40_SUPERVISOR_BAR_COMMITTED_REOBSERVE",
         "V40_SUPERVISOR_ONE_PROTECTED_ENTRY_REOBSERVE",
     }
     count=0
     while True:
-        result=await controller.run_one(permit=permit)
+        result=await controller.run_one(
+            permit=permit,frozen_rejections=frozen_rejections,
+        )
         count+=1
         if result.status not in repeat or result.must_reconcile_before_next_cycle:
             return result

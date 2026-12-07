@@ -345,22 +345,36 @@ Tests: `test_t100_v40_scanner_migrate_040/046.py`, `test_t100_v40_claim_journal_
 | `t100_v40_render_signal_intake.py` | (probe) | 🧪 | "Real V40 Stage2 + subaccount integration probe, strictly NO ORDERS" |
 | `t100_v40_render_stage2_scanner.py` | (candidate) | 📐 | "engineering candidate, NOT deployed" |
 
-The four-slot portfolio worker makes the frozen candidate decision (VOL30 gate,
-`prepare_candidate` → `plan_four_slot_v40` → `admission`, lot, CROSS context, signal graph)
-with 0–3 occupied slots and stops at the supervisor's `ENTRY_PERMIT_UNAVAILABLE` gate. Its
-unresolved dependencies, each failing closed: venue-account identity evidence (the scope pin
-equals `sha256(MEXC_API_KEY)`, i.e. credential consistency only); a four-slot FLAT-account
-candidate witness (`V40OwnedCrossCandidateWitness` requires 1–3 slots, so a FLAT account halts
-after the VOL30 gate); an independently supplied current-stop preflight
-(`current_stop_preflight=None`, factory default substituted, stop tightening unreachable);
-the supervisor/coordinator pinned-first-unheld gate, which ignores the worker's frozen
-rejections (a later same-window candidate is reported, not entered); and the live mutation
-permit. Archived-decision parity
-(`test_t100_v40_render_four_slot_portfolio_worker_historical_parity.py`) runs only where the
-local-only pinned archive is present.
+The four-slot portfolio worker makes the frozen candidate decision (VOL30 gate, candidate
+witness, `prepare_candidate` → `plan_four_slot_v40` → `admission`, lot, existing risk limits,
+CROSS plan, signal graph) with 0–3 occupied slots and stops at the supervisor's
+`ENTRY_PERMIT_UNAVAILABLE` gate. The candidate witness accepts a snapshot-coordinator-verified
+FLAT account (first entry) or 1–3 protected slots. Worker, supervisor and one-shot coordinator
+select the next candidate with the same `frozen_eligible_queue` over typed `V40FrozenRejection`
+records; the coordinator re-derives every earlier admission REJECT from fresh evidence before
+entering a later candidate. The exact-lot CROSS plan is evaluated at the configured leverage
+(the account's short-CROSS setting must equal it), and an unchanged frozen lot above the order,
+portfolio, leverage-capacity or modeled-SL75 daily-loss limits halts precisely
+(`V40_PORTFOLIO_WORKER_FROZEN_LOT_EXCEEDS_RISK_LIMIT_HALT`); it is never resized. An injected
+stop preflight must be bound to the graph's own ledger pool, signer and public client.
+Unresolved dependencies, each failing closed: venue-account identity evidence (scope pin and
+signed key-info `accessKey` prove credential consistency only, not the MEXC UID/sub-account);
+native-stop amendment certification (`LIVE_NATIVE_STOP_AMENDMENT_STATUS` stays uncertified, so
+stop tightening is unreachable); child-order splitting (the live path places one order, so a
+frozen lot above the contract's current maxVol halts with
+`V40_CONTRACT_LOT_CANNOT_EXECUTE_MODELED_SIZE`: 12 of 108 HYBRID entries at capital 2000); and
+the live mutation permit. Archived-decision parity runs only where the local-only pinned
+evidence is present: `test_t100_v40_render_four_slot_portfolio_worker_historical_parity.py`
+(REFERENCE) and `test_t100_v40_render_four_slot_portfolio_worker_hybrid_parity.py` (target
+HYBRID: integer lots, reconstructed occupancy, entry quota, all 14 capacity/duplicate
+rejections — the 2 archived duplicates occurred with four slots full and are labelled
+`FOUR_SLOTS_OCCUPIED`, because the supervisor checks capacity first; marked exposure bounded
+only; exits/funding/trims evidence counts only).
 
 Tests: `test_t100_v40_render_connected_portfolio_worker.py`,
 `test_t100_v40_render_four_slot_portfolio_worker.py`,
+`test_t100_v40_four_slot_worker_integration_closure.py`,
+`test_t100_v40_render_four_slot_portfolio_worker_hybrid_parity.py`,
 `test_t100_v40_render_supervised_pilot_worker.py`, `test_t100_v40_render_real_canary_worker.py`,
 `test_t100_v40_live_signal_handoff.py`, `test_t100_v40_render_signal_intake.py`,
 `test_t100_v40_render_stage2_scanner.py`, `test_t100_live_v40_entry_coordinator.py`,

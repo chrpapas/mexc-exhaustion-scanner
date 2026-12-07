@@ -12,17 +12,23 @@ No ``LiveMutationPermit`` exists, so no order can be submitted.
 Regression tests for the reviewed defects:
   D1 entry consideration restricted to FLAT accounts (occupied_slots == 0)
   D2 the default worker path passed deps=None into the signal-specific entry
-  D3 rejected_signal_ids were not excluded from the frozen candidate choice
+  D3 rejected signals were not excluded from the frozen candidate choice
   D4 worker-native rejections were prefixed and halted the monitor
   D5 sha256(api_key) was presented as account identity evidence
   D6 current_stop_preflight=None was an undeclared dependency
   D7 decision-output parity relied on a mocked prepare_candidate
+(The follow-up closure tests are in
+``test_t100_v40_four_slot_worker_integration_closure.py``.)
+
+The default operator limits below are consistent with the frozen strategy on
+the 10,000 USDT fixture account (the worker now refuses an unchanged frozen
+lot that would exceed them).
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import timedelta
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -35,7 +41,11 @@ from app.t100_live_execution import EntryIntent, LiveCaps
 from app.t100_live_four_slot_snapshot_coordinator import FourSlotSnapshotCoordinator
 from app.t100_live_readonly_probe import ReadOnlyMexcProbe
 from app.t100_live_v40_dispatch_executor import V40CurrentRiskEvidence
-from app.t100_live_v40_entry_coordinator import V40ContractTerms
+from app.t100_live_v40_entry_coordinator import (
+    FROZEN_ADMISSION_REJECT,
+    V40ContractTerms,
+    frozen_rejection_for,
+)
 from app.t100_live_v40_stage2_source import (
     PostgresV40Stage2Source,
     inspect_stage2_candidate,
@@ -74,8 +84,7 @@ _PERMIT_UNAVAILABLE = (
 _VOL30 = "V40_PORTFOLIO_WORKER_GENUINE_VOL30_SKIP"
 _REJECTED = "V40_PORTFOLIO_WORKER_FROZEN_ADMISSION_REJECTED"
 _ALL_REJECTED_WAIT = "V40_PORTFOLIO_WORKER_CANDIDATES_ALREADY_REJECTED_WAIT"
-_PINNED_TO_REJECTED = "V40_PORTFOLIO_WORKER_ENTRY_GATE_PINNED_TO_REJECTED_CANDIDATE"
-_FLAT_WITNESS_HALT = "V40_PORTFOLIO_WORKER_FLAT_CANDIDATE_WITNESS_UNAVAILABLE_HALT"
+_LEVERAGE = 3
 _VOLATILE = [100.0 if i % 2 == 0 else 150.0 for i in range(49)]
 # Marked exposure witnessed per occupancy. At three slots it binds the frozen
 # shock budget, so the frozen lot depends on the occupied account state.
@@ -134,10 +143,10 @@ def _env(**overrides):
         "T100_V40_EXECUTOR_RUNTIME_DSN": "postgresql://r2:pw@h/runtime",
         "T100_V40_PORTFOLIO_WRITER_DSN": "postgresql://r3:pw@h/writer",
         "T100_V40_ACCOUNT_SCOPE_SHA256": _scope(),
-        "T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE": "2",
-        "T100_V40_PORTFOLIO_MAX_ORDER_USDT": "500",
-        "T100_V40_PORTFOLIO_MAX_TOTAL_USDT": "1000",
-        "T100_V40_PORTFOLIO_MAX_DAILY_LOSS_USDT": "100",
+        "T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE": str(_LEVERAGE),
+        "T100_V40_PORTFOLIO_MAX_ORDER_USDT": "10000",
+        "T100_V40_PORTFOLIO_MAX_TOTAL_USDT": "40000",
+        "T100_V40_PORTFOLIO_MAX_DAILY_LOSS_USDT": "10000",
         "MEXC_API_KEY": _API_KEY,
         "MEXC_API_SECRET": "s" * 16,
     }
@@ -147,8 +156,8 @@ def _env(**overrides):
 
 def _caps():
     return LiveCaps(
-        max_order_usdt=D("500"), max_portfolio_usdt=D("1000"),
-        max_daily_loss_usdt=D("100"), leverage=2,
+        max_order_usdt=D("10000"), max_portfolio_usdt=D("40000"),
+        max_daily_loss_usdt=D("10000"), leverage=_LEVERAGE,
         risk_profile="T100_V40_FOUR_SLOT_PRODUCTION_TRIAL",
     )
 
@@ -231,10 +240,11 @@ class _FramePin:
 
 class _IsolatedWitness:
     """Non-executing candidate witness: typed account evidence for one observed
-    snapshot, and the exact-lot CROSS plan from the REAL leverage arithmetic."""
+    snapshot, and the exact-lot CROSS plan from the REAL leverage arithmetic,
+    evaluated at the configured leverage as the real witness does."""
 
     def __init__(self, snapshot, *, equity, marked, available, terms=None,
-                 operator_max_leverage=2):
+                 operator_max_leverage=_LEVERAGE):
         self.snapshot = snapshot
         self.equity, self.marked = D(equity), D(marked)
         self.available = D(available)
@@ -273,6 +283,7 @@ class _IsolatedWitness:
             observed_contract_max_cross_leverage=5,
             observed_account_max_cross_leverage=5,
             operator_max_cross_leverage=self.operator_max_leverage,
+            required_exchange_cross_leverage=self.operator_max_leverage,
             account_cross_mode_verified=True,
             account_identity_bookended_verified=True,
             available_margin_private_signed_get_verified=True,
@@ -351,6 +362,12 @@ async def _assemble_idle_frame(frame, *, monkeypatch, close_witness=None):
 
 async def _no_pause(_seconds):
     return None
+
+
+def _rejection(signal, action="REJECT"):
+    """Typed frozen rejection record, as the worker reports it."""
+    reason = "vol_ge_30" if action == "SKIP" else FROZEN_ADMISSION_REJECT
+    return frozen_rejection_for(signal, action=action, reason=reason)
 
 
 # ---------------------------------------------------------------------------
@@ -639,34 +656,24 @@ def _assert_default_resources_created_and_closed(created, env):
     assert created["clients"][0].closed and created["public"][0].closed
 
 
+@pytest.mark.parametrize("occupied", [0, 1])
 @pytest.mark.asyncio
-async def test_d2_default_path_flat_candidate_reaches_decision_not_typeerror(
-    monkeypatch,
+async def test_d2_default_path_builds_real_witness_and_signal_graph(
+    monkeypatch, occupied,
 ):
-    created = _install_default_dependency_fakes(monkeypatch)
-    _FramePin(monkeypatch, await _frame(0, (candidate(),)))
-    env = _env()
-    out = await run_portfolio_cycle(env)  # deps=None: the normal worker path
-    # No four-slot FLAT candidate witness exists: fail closed, explicitly,
-    # BEFORE any signed GET; never a TypeError masked as an unknown halt.
-    assert out.status == _FLAT_WITNESS_HALT, out
-    assert out.order_post_may_have_occurred is False
-    assert out.signal_id == 42
-    assert "FLAT_ACCOUNT_FOUR_SLOT_CANDIDATE_WITNESS" in worker.UNRESOLVED_DEPENDENCIES
-    _assert_default_resources_created_and_closed(created, env)
-
-
-@pytest.mark.asyncio
-async def test_d2_default_path_builds_real_witness_and_signal_graph(monkeypatch):
+    # deps=None, FLAT (first entry) or occupied: the default real witness is
+    # built and the decision is reached; never a TypeError masked as an
+    # unknown halt. (Its real GET-only validation runs in the closure tests.)
     from app.t100_v40_owned_cross_candidate_witness import (
         V40OwnedCrossCandidateWitness,
     )
 
     created = _install_default_dependency_fakes(monkeypatch)
-    frame = await _frame(1, (candidate(),))
+    frame = await _frame(occupied, (candidate(),))
     _FramePin(monkeypatch, frame)
     isolated = _IsolatedWitness(
-        frame.snapshot, equity="10000", marked="2000", available="8000",
+        frame.snapshot, equity="10000", marked=_MARKED[occupied],
+        available="8000",
     )
     bound = []
 
@@ -697,6 +704,8 @@ async def test_d2_default_path_builds_real_witness_and_signal_graph(monkeypatch)
     assert type(witness) is V40OwnedCrossCandidateWitness
     assert witness.private._client is client and witness.public is public
     assert witness.ledger.pool is ledger_pool
+    assert witness.required_cross_leverage == _LEVERAGE
+    assert witness.operator_max_cross_leverage == _LEVERAGE
     kwargs = graphs[0]["kwargs"]
     assert kwargs["source_pool"] is source_pool
     assert kwargs["ledger_pool"] is ledger_pool
@@ -715,7 +724,8 @@ async def test_d2_default_path_builds_real_witness_and_signal_graph(monkeypatch)
 async def test_d3_rejected_first_candidate_excluded_second_considered(
     monkeypatch, occupied,
 ):
-    first, second = candidate(), _stage2(43, "SECOND_USDT")
+    first = _stage2(42, "FIRST_USDT", amount=1e-7)   # frozen admission REJECT
+    second = _stage2(43, "SECOND_USDT")
     frame = await _frame(occupied, (first, second))
     _FramePin(monkeypatch, frame)
     witness = _IsolatedWitness(
@@ -726,7 +736,7 @@ async def test_d3_rejected_first_candidate_excluded_second_considered(
 
     out = await run_portfolio_cycle(
         _env(), deps=_deps() + (witness,),
-        rejected_signal_ids=frozenset({first.signal_id}),
+        frozen_rejections=frozenset({_rejection(first)}),
     )
 
     assert witness.calls[:1] == [("inspect", 43)], out.status
@@ -739,11 +749,10 @@ async def test_d3_rejected_first_candidate_excluded_second_considered(
     ).notional_usdt
     assert out.signal_id == 43 and out.symbol == "SECOND_USDT"
     assert out.modeled_notional_usdt == direct.modeled_notional_usdt
-    # The supervisor's existing pinned-first-unheld entry gate is unchanged:
-    # it still selects the earlier (already rejected) Stage2, so this entry
-    # remains blocked even with a permit. Reported, never bypassed.
-    assert out.status == _PINNED_TO_REJECTED
-    assert out.supervisor_signal_id == first.signal_id
+    # The supervisor applies the same records: its pinned entry gate selects
+    # the same second candidate (and stops only at the missing permit).
+    assert out.status == _PERMIT_UNAVAILABLE
+    assert out.supervisor_signal_id == second.signal_id
     assert out.entry_allowed is False and out.live_authorization is False
 
 
@@ -766,10 +775,10 @@ async def test_d3_unexplained_supervisor_candidate_change_halts(monkeypatch, cap
         frame.snapshot, equity="10000", marked="0", available="10000",
     )
 
-    async def cycle(env, *, rejected_signal_ids):
+    async def cycle(env, *, frozen_rejections):
         return await run_portfolio_cycle(
             env, deps=_deps() + (witness,),
-            rejected_signal_ids=rejected_signal_ids,
+            frozen_rejections=frozen_rejections,
         )
 
     code = await run_portfolio_monitor(
@@ -785,11 +794,16 @@ async def test_d3_unexplained_supervisor_candidate_change_halts(monkeypatch, cap
 async def test_d3_frozen_first_candidate_excludes_rejected_and_held():
     frame = await _frame(2, ())
     held = frame.snapshot.recovery.recovered[0].symbol
-    batch = (candidate(), _stage2(43, held), _stage2(44, "THIRD_USDT"))
+    first, third = candidate(), _stage2(44, "THIRD_USDT")
+    batch = (first, _stage2(43, held), third)
     frame = replace(frame, source=replace(frame.source, candidates=batch))
     assert worker._frozen_first_candidate(frame, frozenset()).signal_id == 42
-    assert worker._frozen_first_candidate(frame, frozenset({42})).signal_id == 44
-    assert worker._frozen_first_candidate(frame, frozenset({42, 44})) is None
+    assert worker._frozen_first_candidate(
+        frame, frozenset({_rejection(first)}),
+    ).signal_id == 44
+    assert worker._frozen_first_candidate(
+        frame, frozenset({_rejection(first), _rejection(third)}),
+    ) is None
 
 
 # ---------------------------------------------------------------------------
@@ -818,11 +832,11 @@ async def test_d4_monitor_advances_after_vol30_and_admission_rejection(
     )
     seen = []
 
-    async def cycle(env, *, rejected_signal_ids):
-        seen.append(rejected_signal_ids)
+    async def cycle(env, *, frozen_rejections):
+        seen.append(frozen_rejections)
         return await run_portfolio_cycle(
             env, deps=_deps() + (witness,),
-            rejected_signal_ids=rejected_signal_ids,
+            frozen_rejections=frozen_rejections,
         )
 
     code = await run_portfolio_monitor(
@@ -833,11 +847,31 @@ async def test_d4_monitor_advances_after_vol30_and_admission_rejection(
         _VOL30, _REJECTED, _ALL_REJECTED_WAIT, _ALL_REJECTED_WAIT,
     ]
     assert [x["signal_id"] for x in lines] == [42, 43, None, None]
+    skip, reject = _rejection(volatile, "SKIP"), _rejection(illiquid)
+    assert [x["frozen_rejection"] for x in lines] == [
+        asdict(skip), asdict(reject), None, None,
+    ]
     assert seen == [
-        frozenset(), frozenset({42}), frozenset({42, 43}), frozenset({42, 43}),
+        frozenset(), frozenset({skip}), frozenset({skip, reject}),
+        frozenset({skip, reject}),
     ]
     assert witness.calls == [("inspect", 43)]
     assert code == 0
+
+
+@pytest.mark.asyncio
+async def test_d4_rejection_status_without_its_record_is_not_ordinary(capsys):
+    async def cycle(env, *, frozen_rejections):
+        return V40PortfolioWorkerStatus(
+            _REJECTED, release_config_verified=True, signal_id=42,
+            symbol="EXAMPLE_USDT",
+        )
+
+    code = await run_portfolio_monitor(
+        _env(), max_cycles=3, cycle=cycle, pause=_no_pause,
+    )
+    assert len(capsys.readouterr().out.splitlines()) == 1
+    assert code == 2
 
 
 @pytest.mark.asyncio
@@ -845,9 +879,9 @@ async def test_d4_monitor_still_halts_on_non_ordinary_outcome(monkeypatch, capsy
     frame = active(2, low="86", with_candidate=False)  # due stop tightening
     _FramePin(monkeypatch, frame)
 
-    async def cycle(env, *, rejected_signal_ids):
+    async def cycle(env, *, frozen_rejections):
         return await run_portfolio_cycle(
-            env, deps=_deps(), rejected_signal_ids=rejected_signal_ids,
+            env, deps=_deps(), frozen_rejections=frozen_rejections,
         )
 
     code = await run_portfolio_monitor(
@@ -861,11 +895,14 @@ async def test_d4_monitor_still_halts_on_non_ordinary_outcome(monkeypatch, capsy
 
 
 # ---------------------------------------------------------------------------
-# D6: current_stop_preflight is an unresolved dependency and fails closed
+# D6: the stop preflight dependency is declared and stop tightening fails closed
 # ---------------------------------------------------------------------------
-def test_d6_current_stop_preflight_dependency_is_declared_unresolved():
+def test_d6_stop_preflight_default_and_uncertified_amendment_are_declared():
+    # None: the factory binds its default preflight to the graph's own
+    # readers (closure test I4). The native-stop amendment contract itself
+    # remains uncertified and is declared unresolved, never asserted.
     assert worker.CURRENT_STOP_PREFLIGHT is None
-    assert "INDEPENDENT_CURRENT_STOP_PREFLIGHT" in worker.UNRESOLVED_DEPENDENCIES
+    assert "NATIVE_STOP_AMENDMENT_CERTIFICATION" in worker.UNRESOLVED_DEPENDENCIES
 
 
 @pytest.mark.asyncio
@@ -1012,6 +1049,7 @@ async def test_build_context_binds_frozen_lot_and_plan():
                              symbol=signal.symbol)
     ctx = build_portfolio_post_context(
         signal=signal, snapshot=snapshot, quote=quote, intent=intent,
+        configured_leverage=2,
     )
     assert ctx.frozen_order_notional_usdt == D("100")
     assert ctx.leverage_plan is plan
@@ -1030,6 +1068,7 @@ async def test_build_context_rejects_resized_or_foreign_plan():
     with pytest.raises(ValueError, match="FROZEN_PLAN_UNVERIFIED"):
         build_portfolio_post_context(
             signal=signal, snapshot=snapshot, quote=quote, intent=intent,
+            configured_leverage=2,
         )
     foreign = replace(plan, signal_id=signal.signal_id + 1)
     quote2 = SimpleNamespace(exact_cross_leverage_plan=foreign)
@@ -1038,7 +1077,23 @@ async def test_build_context_rejects_resized_or_foreign_plan():
     with pytest.raises(ValueError, match="FROZEN_PLAN_UNVERIFIED"):
         build_portfolio_post_context(
             signal=signal, snapshot=snapshot, quote=quote2, intent=intent,
+            configured_leverage=2,
         )
+
+
+@pytest.mark.asyncio
+async def test_build_context_rejects_plan_at_other_than_configured_leverage():
+    signal = candidate()
+    snapshot = await clean_flat()
+    quote = SimpleNamespace(exact_cross_leverage_plan=_plan(signal))   # 2x
+    intent = SimpleNamespace(notional_usdt=D("100"), signal_id=signal.signal_id,
+                             symbol=signal.symbol)
+    for configured in (1, 3, "2"):
+        with pytest.raises(ValueError, match="PLAN_LEVERAGE_NOT_CONFIGURED"):
+            build_portfolio_post_context(
+                signal=signal, snapshot=snapshot, quote=quote, intent=intent,
+                configured_leverage=configured,
+            )
 
 
 # ---------------------------------------------------------------------------

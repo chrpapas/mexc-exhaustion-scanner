@@ -9,35 +9,39 @@ roles, choosing per cycle from a single fresh account observation:
           idle supervisor (completed-bar / exit / stop / cursor / funding /
           native-close reconciliation; it has no entry coordinator)
       0..3 occupied slots, no due bar, an unheld Stage2:
-          frozen strategy decision for the first unheld candidate, in frozen
-          (admission_open_ts, signal_id) order, that the frozen strategy has
-          not already rejected in this process:
-            VOL30 gate -> prepare_candidate (plan_four_slot_v40 -> admission)
-            -> executable lot -> CROSS leverage context
+          frozen strategy decision for the first ELIGIBLE candidate: unheld,
+          in frozen (admission_open_ts, signal_id) order, and not already
+          rejected by the frozen strategy in this process. The selection is
+          ``frozen_eligible_queue`` over typed ``V40FrozenRejection`` records,
+          the same one the supervisor and the one-shot coordinator apply:
+            VOL30 gate -> candidate witness (a VERIFIED flat account or 1..3
+            protected slots) -> prepare_candidate (plan_four_slot_v40 ->
+            admission) -> executable lot -> existing risk limits on the
+            unchanged lot -> exact-lot CROSS plan at the configured leverage
             -> assemble_concrete_v40_signal_graph -> supervisor (permit=None)
 
 No ``LiveMutationPermit`` is issued here, so the signal-specific supervisor
-reports ``ENTRY_PERMIT_UNAVAILABLE`` and never submits an order.
+reports ``ENTRY_PERMIT_UNAVAILABLE`` and never submits an order. Failures
+before the signal graph is assembled are GET-only or arithmetic and are
+reported precisely, never as a possible order POST.
 
 Configuration inputs are operator-supplied and only validated for format and
-range (caps, leverage) or consistency (scope pin); they are not independently
-verified venue facts. Unresolved dependencies (``UNRESOLVED_DEPENDENCIES``),
-each of which fails closed and none of which is claimed resolved:
+range (caps, leverage) or consistency (scope pin, frozen lot versus caps);
+they are not independently verified venue facts. Unresolved dependencies
+(``UNRESOLVED_DEPENDENCIES``), each of which fails closed and none of which
+is claimed resolved:
 
 * VENUE_ACCOUNT_IDENTITY_EVIDENCE: ``T100_V40_ACCOUNT_SCOPE_SHA256`` must equal
-  sha256(``MEXC_API_KEY``). That proves credential/scope-pin consistency only
-  (the configured key is the key the pin was enrolled with). It does not
-  identify or verify the MEXC account (UID / sub-account) behind the key.
-* FLAT_ACCOUNT_FOUR_SLOT_CANDIDATE_WITNESS: the only four-slot candidate witness
-  (``V40OwnedCrossCandidateWitness``) requires 1..3 protected slots. On a FLAT
-  account the default worker halts after the VOL30 gate, before any GET.
-* INDEPENDENT_CURRENT_STOP_PREFLIGHT: see ``CURRENT_STOP_PREFLIGHT``.
-* COORDINATOR_PINNED_GATE_AFTER_FROZEN_REJECTION: the supervisor and one-shot
-  coordinator pin the FIRST unheld Stage2 of their own fresh tape and do not
-  know this worker's frozen rejections. A later candidate considered after an
-  earlier same-window rejection is reported as
-  ``V40_PORTFOLIO_WORKER_ENTRY_GATE_PINNED_TO_REJECTED_CANDIDATE`` and cannot be
-  entered, even with a permit.
+  sha256(``MEXC_API_KEY``) and the candidate witness requires the signed
+  key-info ``accessKey`` to equal that key with futures order-write scope.
+  That proves credential consistency only; no endpoint used here returns a
+  verifiable MEXC account (UID / sub-account) identity.
+* NATIVE_STOP_AMENDMENT_CERTIFICATION: see ``CURRENT_STOP_PREFLIGHT``.
+* CHILD_ORDER_SPLITTING: the live path submits ONE order per entry. A frozen
+  lot above the contract's current maxVol (the historical replay split such
+  lots into child orders) halts with
+  ``V40_CONTRACT_LOT_CANNOT_EXECUTE_MODELED_SIZE``; it is never resized or
+  skipped.
 * LIVE_MUTATION_PERMIT: no certified portfolio permit or transport exists.
 """
 from __future__ import annotations
@@ -49,7 +53,10 @@ import os
 import re
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal as D
-from typing import Any, Callable, Mapping, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple
+
+if TYPE_CHECKING:
+    from app.t100_live_v40_entry_coordinator import V40FrozenRejection
 
 FLAG = "T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED"
 SOURCE_DSN = "T100_V40_SIGNAL_READER_DSN"
@@ -66,20 +73,20 @@ FEE_RESERVE_RATIO = D("0.02")
 
 UNRESOLVED_DEPENDENCIES: tuple[str, ...] = (
     "VENUE_ACCOUNT_IDENTITY_EVIDENCE",
-    "FLAT_ACCOUNT_FOUR_SLOT_CANDIDATE_WITNESS",
-    "INDEPENDENT_CURRENT_STOP_PREFLIGHT",
-    "COORDINATOR_PINNED_GATE_AFTER_FROZEN_REJECTION",
+    "NATIVE_STOP_AMENDMENT_CERTIFICATION",
+    "CHILD_ORDER_SPLITTING",
     "LIVE_MUTATION_PERMIT",
 )
 
-# Unresolved dependency: this worker supplies no independently constructed or
-# reviewed current-stop preflight to the signal-specific graph. With ``None``
-# the factory substitutes its default ``V40RealCurrentStopPreflight`` bound to
-# that graph's own readers. Stop tightening must therefore stay unreachable,
-# and it fails closed before any preflight, stop journal or POST: no permit is
+# The worker injects no stop preflight of its own. With ``None`` the concrete
+# factory binds its default ``V40RealCurrentStopPreflight`` to the signal
+# graph's OWN ledger pool, signer probe, public client and scanner bar pool;
+# it rejects an injected preflight bound to any other readers. Stop tightening
+# still fails closed before any preflight, stop journal or POST: no permit is
 # issued (STOP_PERMIT_UNAVAILABLE is not ordinary, so the monitor halts), the
 # ports refuse uncertified transport permits, and the stop port halts while
-# LIVE_NATIVE_STOP_AMENDMENT_STATUS is not CERTIFIED.
+# LIVE_NATIVE_STOP_AMENDMENT_STATUS is not CERTIFIED (unresolved; never
+# asserted here).
 CURRENT_STOP_PREFLIGHT: None = None
 
 _SUPERVISOR_PREFIX = "V40_PORTFOLIO_WORKER_SUPERVISOR_"
@@ -89,12 +96,14 @@ _SUPERVISOR_REPEAT_STATUSES = frozenset({
     "V40_SUPERVISOR_WAIT_GENUINE_STAGE2",
     "V40_SUPERVISOR_DUPLICATE_SYMBOL_SKIP",
     "V40_SUPERVISOR_FOUR_SLOTS_OCCUPIED",
+    "V40_SUPERVISOR_ALL_STAGE2_FROZEN_REJECTED",
     "V40_SUPERVISOR_ENTRY_PERMIT_UNAVAILABLE",
     "V40_SUPERVISOR_BAR_COMMITTED_REOBSERVE",
     "V40_SUPERVISOR_ONE_PROTECTED_ENTRY_REOBSERVE",
 })
-# Worker-native frozen strategy rejections. The rejected signal is never
-# re-selected in this process, so a later Stage2 remains eligible.
+# Worker-native frozen strategy rejections. Each carries the typed
+# ``V40FrozenRejection`` record; the monitor forwards the records so the
+# worker, supervisor and coordinator all skip exactly the rejected signals.
 _REJECTION_STATUSES = frozenset({
     "V40_PORTFOLIO_WORKER_GENUINE_VOL30_SKIP",
     "V40_PORTFOLIO_WORKER_FROZEN_ADMISSION_REJECTED",
@@ -103,10 +112,7 @@ _REJECTION_STATUSES = frozenset({
 _REPEAT_STATUSES = frozenset(
     {_SUPERVISOR_PREFIX + status for status in _SUPERVISOR_REPEAT_STATUSES}
     | _REJECTION_STATUSES
-    | {
-        "V40_PORTFOLIO_WORKER_CANDIDATES_ALREADY_REJECTED_WAIT",
-        "V40_PORTFOLIO_WORKER_ENTRY_GATE_PINNED_TO_REJECTED_CANDIDATE",
-    }
+    | {"V40_PORTFOLIO_WORKER_CANDIDATES_ALREADY_REJECTED_WAIT"}
 )
 
 
@@ -136,6 +142,8 @@ class V40PortfolioWorkerStatus:
     order_volume_contracts: str | None = None
     # The candidate the supervisor's own pinned entry gate selected.
     supervisor_signal_id: int | None = None
+    # Typed record of a frozen VOL30 SKIP / admission REJECT of this signal.
+    frozen_rejection: V40FrozenRejection | None = None
 
 
 class _WorkerDependencies(NamedTuple):
@@ -253,8 +261,13 @@ def build_portfolio_post_context(
     snapshot: Any,
     quote: Any,
     intent: Any,
+    configured_leverage: int,
 ) -> Any:
-    """Construct the frozen cross-leverage order context for one candidate."""
+    """Construct the frozen cross-leverage order context for one candidate.
+
+    The plan must be for the unchanged frozen lot at exactly the configured
+    leverage that permit issuance, dispatch, coordinator and transport require.
+    """
     from app.t100_v40_exchange_leverage_plan import (
         STATUS_FEASIBLE,
         V40CrossLeveragePlan,
@@ -271,6 +284,11 @@ def build_portfolio_post_context(
         or plan.exact_order_notional_usdt != intent.notional_usdt
     ):
         raise ValueError("V40_PORTFOLIO_CONTEXT_FROZEN_PLAN_UNVERIFIED")
+    if (
+        type(configured_leverage) is not int
+        or plan.selected_exchange_cross_leverage != configured_leverage
+    ):
+        raise ValueError("V40_PORTFOLIO_CONTEXT_PLAN_LEVERAGE_NOT_CONFIGURED")
     occupied = int(getattr(snapshot, "occupied_slots", 0))
     owned_ids: tuple[str, ...] = ()
     recovery = getattr(snapshot, "recovery", None)
@@ -291,6 +309,38 @@ def build_portfolio_post_context(
         fee_reserve_usdt=intent.notional_usdt * FEE_RESERVE_RATIO,
         leverage_plan=plan,
     )
+
+
+def frozen_lot_risk_limit_exceeded(intent: Any, risk: Any, caps: Any) -> str | None:
+    """The first existing risk limit the UNCHANGED frozen lot would exceed.
+
+    Mirrors the existing gates: permit issuance (portfolio gross within
+    equity x configured leverage), the coordinator's pre-reservation checks
+    and dispatch (order, portfolio and modeled SL75 daily-loss caps). The lot
+    is never resized to fit; a breach means the operator limits cannot carry
+    the frozen strategy decision. Arithmetic only, no I/O.
+    """
+    from app.t100_live_execution import modeled_short_loss_at_native_stop
+
+    lot = intent.notional_usdt
+    realized = risk.realized_today_loss_usdt
+    if (
+        type(realized) is not D or not realized.is_finite() or realized < 0
+    ):
+        return "V40_FROZEN_LOT_DAILY_LOSS_EVIDENCE_INVALID"
+    gross = risk.portfolio_notional_usdt + lot
+    if lot > caps.max_order_usdt:
+        return "V40_FROZEN_LOT_EXCEEDS_MAX_ORDER"
+    if gross > caps.max_portfolio_usdt:
+        return "V40_FROZEN_LOT_EXCEEDS_MAX_PORTFOLIO"
+    if gross > risk.current_account_equity_usdt * caps.leverage:
+        return "V40_FROZEN_LOT_EXCEEDS_LEVERAGE_CAPACITY"
+    modeled_loss = modeled_short_loss_at_native_stop(
+        intent, max_adverse_slippage_bps=caps.max_slippage_bps,
+    )
+    if realized + modeled_loss >= caps.max_daily_loss_usdt:
+        return "V40_FROZEN_LOT_EXCEEDS_DAILY_LOSS"
+    return None
 
 
 async def _assemble_idle_and_run_one(
@@ -353,7 +403,7 @@ async def run_portfolio_cycle(
     *,
     act: Any = None,
     deps: Any = None,
-    rejected_signal_ids: frozenset[int] = frozenset(),
+    frozen_rejections: frozenset[V40FrozenRejection] = frozenset(),
 ) -> V40PortfolioWorkerStatus:
     """One bounded, fenced portfolio pass; terminal halt on any unknown result.
 
@@ -361,10 +411,23 @@ async def run_portfolio_cycle(
     (and optional candidate witness) bundle for the offline tests. The default
     (``deps=None``) builds the real pools/clients and runs the combined
     composition (idle position management + signal-specific entry decision).
+    ``frozen_rejections`` are this process's typed frozen rejections, passed
+    unchanged to the worker's, the supervisor's and the coordinator's
+    candidate selection.
     """
+    from app.t100_live_v40_entry_coordinator import V40FrozenRejection
+
     configured = validate_portfolio_config(env)
     if not configured.release_config_verified:
         return configured
+    if (
+        type(frozen_rejections) is not frozenset
+        or any(type(r) is not V40FrozenRejection for r in frozen_rejections)
+    ):
+        return _with_gate_evidence(_redact(
+            "V40_PORTFOLIO_WORKER_FROZEN_REJECTION_EVIDENCE_INVALID_HALT",
+            release_config_verified=True,
+        ), configured)
     if act is not None:
         try:
             outcome = await act(env)
@@ -383,7 +446,7 @@ async def run_portfolio_cycle(
             ), configured)
         return _with_gate_evidence(outcome, configured)
     return _with_gate_evidence(await _run_real_portfolio_cycle(
-        env, deps=deps, rejected_signal_ids=rejected_signal_ids,
+        env, deps=deps, frozen_rejections=frozen_rejections,
     ), configured)
 
 
@@ -411,17 +474,20 @@ def _unheld_candidates(frame: Any) -> tuple[Any, ...]:
 
 
 def _frozen_first_candidate(
-    frame: Any, rejected_signal_ids: frozenset[int],
+    frame: Any, frozen_rejections: frozenset[V40FrozenRejection],
 ) -> Any:
     """First unheld Stage2 in frozen (admission_open_ts, signal_id) order that
-    the frozen strategy has not already rejected in this process."""
-    if type(rejected_signal_ids) is not frozenset:
-        raise ValueError("V40_PORTFOLIO_WORKER_REJECTED_SIGNAL_IDS_INVALID")
-    eligible = [
-        c for c in _unheld_candidates(frame)
-        if c.signal_id not in rejected_signal_ids
-    ]
-    return min(eligible, key=_frozen_priority) if eligible else None
+    the frozen strategy has not already rejected in this process.
+
+    ``frozen_eligible_queue`` is the selection the supervisor and the one-shot
+    coordinator apply, so all three agree on the next eligible candidate.
+    Contradictory rejection evidence raises ``V40CoordinatorHalted``.
+    """
+    from app.t100_live_v40_entry_coordinator import frozen_eligible_queue
+
+    unheld = tuple(sorted(_unheld_candidates(frame), key=_frozen_priority))
+    eligible, _rejected = frozen_eligible_queue(unheld, frozen_rejections)
+    return eligible[0] if eligible else None
 
 
 def _signal_specific_entry_applies(frame: Any) -> bool:
@@ -454,7 +520,7 @@ async def _run_real_portfolio_cycle(
     env: Mapping[str, str],
     *,
     deps: Any = None,
-    rejected_signal_ids: frozenset[int] = frozenset(),
+    frozen_rejections: frozenset[V40FrozenRejection] = frozenset(),
 ) -> V40PortfolioWorkerStatus:
     """Real combined idle + signal-specific wiring (gated)."""
     import asyncpg
@@ -548,15 +614,17 @@ async def _run_real_portfolio_cycle(
             return await _run_signal_entry(
                 env, frame=frame, deps=resolved, witness=witness, caps=caps,
                 parity_report=parity_report, account_scope=account_scope,
-                rejected_signal_ids=rejected_signal_ids,
+                frozen_rejections=frozen_rejections,
             )
         # Position management, four slots, no unheld Stage2, native-close
-        # mismatch or an invalid frame: the idle supervisor.
+        # mismatch or an invalid frame: the idle supervisor. Its own fresh
+        # observation applies the same frozen candidate selection.
         from app.t100_v40_live_portfolio_supervisor import (
             run_v40_portfolio_supervisor,
         )
         report = await run_v40_portfolio_supervisor(
             idle.supervisor, permit=None, max_cycles=1,
+            frozen_rejections=frozen_rejections,
         )
         return _map_report(report)
     except Exception as error:  # noqa: BLE001 - redacted halt
@@ -596,25 +664,42 @@ async def _run_signal_entry(
     caps: Any,
     parity_report: dict[str, Any],
     account_scope: str,
-    rejected_signal_ids: frozenset[int],
+    frozen_rejections: frozenset[V40FrozenRejection],
 ) -> V40PortfolioWorkerStatus:
     """Frozen strategy decision for one candidate with 0..3 occupied slots.
 
     Every outcome is a worker-native status carrying the decision output;
     no permit is issued, so an admitted candidate ends at the supervisor's
-    ENTRY_PERMIT_UNAVAILABLE gate.
+    ENTRY_PERMIT_UNAVAILABLE gate. Until the signal graph is assembled only
+    signed/public GETs and arithmetic have run, so a failure there is reported
+    with its precise code and ``order_post_may_have_occurred`` False.
     """
-    from app.t100_live_v40_entry_coordinator import prepare_candidate
+    from app.t100_live_v40_entry_coordinator import (
+        FROZEN_ADMISSION_REJECT,
+        V40CoordinatorHalted,
+        frozen_rejection_for,
+        prepare_candidate,
+    )
     from app.t100_v40_admission import VOL_SKIP_THRESHOLD
     from app.t100_v40_concrete_portfolio_factory import (
         assemble_concrete_v40_signal_graph,
     )
     from app.t100_v40_live_portfolio_supervisor import run_v40_portfolio_supervisor
+    from app.t100_v40_owned_cross_candidate_witness import (
+        V40OwnedCrossCandidateHalted,
+    )
 
     if type(deps) is not _WorkerDependencies:
         raise ValueError("V40_PORTFOLIO_WORKER_DEPENDENCIES_UNRESOLVED")
     slots = frame.snapshot.occupied_slots
-    signal = _frozen_first_candidate(frame, rejected_signal_ids)
+    try:
+        signal = _frozen_first_candidate(frame, frozen_rejections)
+    except V40CoordinatorHalted as error:
+        return _redact(
+            "V40_PORTFOLIO_WORKER_FROZEN_REJECTION_EVIDENCE_INVALID_HALT",
+            release_config_verified=True, observed_slots=slots,
+            precheck_failure_code=_safe_code(error),
+        )
     if signal is None:
         # Every unheld Stage2 in the current window was already rejected by the
         # frozen strategy in this process: nothing new to decide.
@@ -630,31 +715,48 @@ async def _run_signal_entry(
     if signal.pre24_vol_pct >= VOL_SKIP_THRESHOLD:
         return _redact(
             "V40_PORTFOLIO_WORKER_GENUINE_VOL30_SKIP",
-            admission_action="SKIP", admission_reason="vol_ge_30", **observed,
+            admission_action="SKIP", admission_reason="vol_ge_30",
+            frozen_rejection=frozen_rejection_for(
+                signal, action="SKIP", reason="vol_ge_30",
+            ),
+            **observed,
         )
     if witness is None:
-        if slots == 0:
-            # Unresolved dependency: V40OwnedCrossCandidateWitness requires
-            # 1..3 protected slots and no four-slot FLAT witness exists. Halt
-            # explicitly, before any signed GET, instead of failing inside it.
-            return _redact(
-                "V40_PORTFOLIO_WORKER_FLAT_CANDIDATE_WITNESS_UNAVAILABLE_HALT",
-                **observed,
-            )
+        # One witness for 0..3 slots: a coordinator-verified FLAT account or
+        # 1..3 recovered protected slots, planned at the configured leverage.
         witness = await _build_witness(
             env, source_pool=deps.source_pool, ledger_pool=deps.ledger_pool,
             client=deps.client, probe=deps.probe, public_get=deps.public_get,
+            caps=caps,
         )
-    risk, terms = await witness.inspect(signal)
-    planned = prepare_candidate(
-        signal=signal, witness=frame.snapshot, risk=risk, terms=terms,
-        cost_bps=100.0,
-    )
+    try:
+        risk, terms = await witness.inspect(signal)
+    except V40OwnedCrossCandidateHalted as error:
+        return _redact(
+            "V40_PORTFOLIO_WORKER_CANDIDATE_WITNESS_HALT",
+            precheck_failure_code=_safe_code(error), **observed,
+        )
+    try:
+        planned = prepare_candidate(
+            signal=signal, witness=frame.snapshot, risk=risk, terms=terms,
+            cost_bps=100.0,
+        )
+    except V40CoordinatorHalted as error:
+        # e.g. a frozen lot the single live order cannot execute (above the
+        # contract's maxVol): never resized, skipped or split here.
+        return _redact(
+            "V40_PORTFOLIO_WORKER_FROZEN_DECISION_HALT",
+            precheck_failure_code=_safe_code(error), **observed,
+        )
     if planned is None:
         # VOL30 was decided above, so the frozen plan rejected this candidate.
         return _redact(
             "V40_PORTFOLIO_WORKER_FROZEN_ADMISSION_REJECTED",
-            admission_action="REJECT", **observed,
+            admission_action="REJECT",
+            frozen_rejection=frozen_rejection_for(
+                signal, action="REJECT", reason=FROZEN_ADMISSION_REJECT,
+            ),
+            **observed,
         )
     decision = {
         "genuine_signal_observed": True,
@@ -666,12 +768,32 @@ async def _run_signal_entry(
         "order_notional_usdt": str(planned.intent.notional_usdt),
         "order_volume_contracts": str(planned.intent.volume_contracts),
     }
-    quote, _depth = await witness.quote_exact_intent(
-        signal, planned.intent, max_slippage_bps=caps.max_slippage_bps,
-    )
-    context = build_portfolio_post_context(
-        signal=signal, snapshot=frame.snapshot, quote=quote, intent=planned.intent,
-    )
+    decided = {**observed, **decision}
+    exceeded = frozen_lot_risk_limit_exceeded(planned.intent, risk, caps)
+    if exceeded is not None:
+        return _redact(
+            "V40_PORTFOLIO_WORKER_FROZEN_LOT_EXCEEDS_RISK_LIMIT_HALT",
+            precheck_failure_code=exceeded, **decided,
+        )
+    try:
+        quote, _depth = await witness.quote_exact_intent(
+            signal, planned.intent, max_slippage_bps=caps.max_slippage_bps,
+        )
+    except V40OwnedCrossCandidateHalted as error:
+        return _redact(
+            "V40_PORTFOLIO_WORKER_CANDIDATE_WITNESS_HALT",
+            precheck_failure_code=_safe_code(error), **decided,
+        )
+    try:
+        context = build_portfolio_post_context(
+            signal=signal, snapshot=frame.snapshot, quote=quote,
+            intent=planned.intent, configured_leverage=caps.leverage,
+        )
+    except ValueError as error:
+        return _redact(
+            "V40_PORTFOLIO_WORKER_FROZEN_DECISION_HALT",
+            precheck_failure_code=_safe_code(error), **decided,
+        )
     graph = assemble_concrete_v40_signal_graph(
         source_pool=deps.source_pool, ledger_pool=deps.ledger_pool,
         writer_pool=deps.writer_pool, client=deps.client, probe=deps.probe,
@@ -686,6 +808,7 @@ async def _run_signal_entry(
     )
     report = await run_v40_portfolio_supervisor(
         graph.supervisor, permit=None, max_cycles=1,
+        frozen_rejections=frozen_rejections,
     )
     mapped = _map_report(report)
     if not mapped.status.startswith(_SUPERVISOR_PREFIX):
@@ -695,13 +818,9 @@ async def _run_signal_entry(
         report.status == "V40_SUPERVISOR_ENTRY_PERMIT_UNAVAILABLE"
         and report.signal_id != signal.signal_id
     ):
-        # The supervisor's existing pinned-first-unheld gate selected another
-        # Stage2 from its own fresh tape. Report it; never bypass it.
-        status = (
-            "V40_PORTFOLIO_WORKER_ENTRY_GATE_PINNED_TO_REJECTED_CANDIDATE"
-            if report.signal_id in rejected_signal_ids
-            else "V40_PORTFOLIO_WORKER_SUPERVISOR_CANDIDATE_MISMATCH_HALT"
-        )
+        # Same records, same frozen selection: a different pinned candidate
+        # means the supervisor's fresh tape changed. Halt; never bypass it.
+        status = "V40_PORTFOLIO_WORKER_SUPERVISOR_CANDIDATE_MISMATCH_HALT"
     return replace(
         mapped, status=status, supervisor_signal_id=report.signal_id, **decision,
     )
@@ -709,9 +828,13 @@ async def _run_signal_entry(
 
 async def _build_witness(
     env: Mapping[str, str], *, source_pool: Any, ledger_pool: Any, client: Any,
-    probe: Any, public_get: Any,
+    probe: Any, public_get: Any, caps: Any,
 ) -> Any:
-    """Construct the real signed 1..3-owned cross-candidate witness (gated)."""
+    """Construct the real signed 0..3-slot cross-candidate witness (gated).
+
+    Its exact-lot CROSS plan is evaluated at the configured leverage, and the
+    account's short-CROSS leverage setting must equal it.
+    """
     from datetime import datetime, timezone
 
     from app.t100_live_four_slot_ledger_reader import PostgresFourSlotLedgerReader
@@ -767,6 +890,8 @@ async def _build_witness(
         read_key_permissions=_permissions,
         read_daily_loss=_daily_loss,
         clock_ms=lambda: int(_now_ms()),
+        operator_max_cross_leverage=caps.leverage,
+        required_cross_leverage=caps.leverage,
     )
 
 
@@ -821,16 +946,19 @@ async def run_portfolio_monitor(
 ) -> int:
     """Continuous loop. Ordinary non-entry outcomes continue; genuine terminal
     or ambiguous execution incidents halt with a non-zero exit and are never
-    auto-retried. Rejected candidates advance and are never re-selected.
+    auto-retried. Rejected candidates advance and are never re-selected: their
+    typed records are forwarded to every later cycle.
     """
+    from app.t100_live_v40_entry_coordinator import V40FrozenRejection
+
     if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 1):
         return 2
     count = 0
-    rejected_signal_ids: set[int] = set()
+    frozen_rejections: dict[int, V40FrozenRejection] = {}
     while True:
         try:
             report = await cycle(
-                env, rejected_signal_ids=frozenset(rejected_signal_ids),
+                env, frozen_rejections=frozenset(frozen_rejections.values()),
             )
         except Exception as error:  # noqa: BLE001 - redacted halt
             report = _redact(
@@ -842,14 +970,22 @@ async def run_portfolio_monitor(
             report = _redact("V40_PORTFOLIO_WORKER_UNTRUSTED_CYCLE_RESULT_HALT")
         print(json.dumps(asdict(report), sort_keys=True), flush=True)
         # Advance past a frozen strategy rejection so a later genuine Stage2
-        # remains eligible within the same process.
-        if (
-            report.status in _REJECTION_STATUSES
+        # remains eligible within the same process. A rejection status without
+        # its own typed record is not ordinary.
+        record = report.frozen_rejection
+        rejection_recorded = (
+            type(record) is V40FrozenRejection
             and type(report.signal_id) is int and report.signal_id > 0
-        ):
-            rejected_signal_ids.add(report.signal_id)
+            and record.signal_id == report.signal_id
+            and record.symbol == report.symbol
+            and record.entry_allowed is False
+            and record.live_authorization is False
+        )
+        if report.status in _REJECTION_STATUSES and rejection_recorded:
+            frozen_rejections.setdefault(record.signal_id, record)
         ordinary = (
             report.status in _REPEAT_STATUSES
+            and (report.status not in _REJECTION_STATUSES or rejection_recorded)
             and report.must_reconcile_before_next_cycle is False
             and report.order_post_may_have_occurred is False
         )

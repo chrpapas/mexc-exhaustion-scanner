@@ -145,6 +145,7 @@ def setup(n=2):
     w.clock_ms=lambda:now
     w.max_book_age_ms=1500
     w.operator_max_cross_leverage=5
+    w.required_cross_leverage=None
     plan=V40CrossLeveragePlan(
         STATUS_FEASIBLE,signal_id=signal.signal_id,
         symbol=signal.symbol,
@@ -297,6 +298,93 @@ async def test_nominal_margin_plan_wrong_signal_or_insufficient_funds_rejected()
                 terms=terms,caps=f.caps,quote=q,
                 depth=depth,now_ms=f.now,
             )
+
+
+def _verified_flat():
+    return FourSlotSnapshotResult(
+        "FLAT_OBSERVED_NONAUTHORIZING",
+        ledger_hash="a"*64,critical_inventory_hash="b"*64,
+    )
+
+
+@pytest.mark.asyncio
+async def test_verified_flat_account_is_the_portfolio_first_entry():
+    f=setup(1)
+    f.state.snapshot=_verified_flat()
+    risk,terms=await f.w.inspect(f.signal)
+    assert risk.current_owned_positions==0
+    assert risk.portfolio_notional_usdt==D(0)
+    # Zero owned positions: there is no same-signer owned-risk read.
+    assert "owned_same_signer_risk" not in f.state.calls
+    quote,depth=await f.w.quote_exact_intent(
+        f.signal,f.intent,max_slippage_bps=D("100"),
+    )
+    assert quote.status==(
+        "V40_GET_ONLY_FLAT_PORTFOLIO_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING"
+    )
+    assert quote.bookended_flat_account is True
+    assert quote.owned_protected_positions_bookended==0
+    plan=quote.exact_cross_leverage_plan
+    assert plan.portfolio_gross_after_entry_usdt==f.intent.notional_usdt
+    sized=verify_fresh_exact_depth(
+        signal=f.signal,intent=f.intent,risk=risk,terms=terms,caps=f.caps,
+        quote=quote,depth=depth,now_ms=f.now,
+    )
+    assert sized.cross_leverage_plan is plan
+    assert sized.current_owned_positions==0
+    # Flat-portfolio and owned / single-canary quote fields cannot be mixed.
+    for bad in (
+        replace(quote,bookended_flat_account=False),
+        replace(quote,owned_protected_positions_bookended=1),
+        replace(quote,status=
+                "V40_GET_ONLY_FLAT_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING"),
+        replace(quote,status=
+                "V40_GET_ONLY_OWNED_ACCOUNT_AND_MARKET_QUOTED_NONAUTHORIZING"),
+    ):
+        with pytest.raises(V40CoordinatorHalted):
+            verify_fresh_exact_depth(
+                signal=f.signal,intent=f.intent,risk=risk,terms=terms,
+                caps=f.caps,quote=bad,depth=depth,now_ms=f.now,
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot",[
+    FourSlotSnapshotResult("FLAT_REVIEWED_ABORT_NOT_CERTIFIED_NO_AUTHORIZATION"),
+    FourSlotSnapshotResult("FLAT_OBSERVED_NONAUTHORIZING"),   # no bookends
+    replace(_verified_flat(),occupied_slots=1),
+    replace(_verified_flat(),status="NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING"),
+    replace(_verified_flat(),entry_allowed=True),
+])
+async def test_flat_entry_requires_a_coordinator_verified_flat_snapshot(snapshot):
+    f=setup(1)
+    f.state.snapshot=snapshot
+    with pytest.raises(
+        m.V40OwnedCrossCandidateHalted,match="VERIFIED_FLAT_OR_ONE_TO_THREE",
+    ):
+        await f.w.inspect(f.signal)
+    assert "owned_same_signer_risk" not in f.state.calls
+
+
+@pytest.mark.asyncio
+async def test_required_leverage_is_the_account_setting_and_the_plan_leverage():
+    f=setup(1)
+    f.w.required_cross_leverage=3
+    # The account's short-CROSS setting (2x) is not the configured 3x.
+    with pytest.raises(
+        m.V40OwnedCrossCandidateHalted,match="ACCOUNT_LEVERAGE_NOT_CONFIGURED",
+    ):
+        await f.w.inspect(f.signal)
+    f.state.leverage=3
+    f.state.available="50"          # 1x and 2x would also fit nominally
+    await f.w.inspect(f.signal)
+    quote,_depth=await f.w.quote_exact_intent(
+        f.signal,f.intent,max_slippage_bps=D("100"),
+    )
+    plan=quote.exact_cross_leverage_plan
+    assert plan.selected_exchange_cross_leverage==3
+    assert plan.required_initial_margin_usdt==D("10")/D(3)
+    assert plan.exact_order_notional_usdt==f.intent.notional_usdt
 
 
 @pytest.mark.asyncio
