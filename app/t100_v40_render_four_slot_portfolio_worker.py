@@ -1,18 +1,22 @@
 """Real V40 four-slot portfolio execution worker (gated, non-autonomous).
 
-This is the missing application-level composition and lifecycle integration
-that drives the exact frozen four-slot strategy end-to-end:
+This is the application-level composition and lifecycle integration that drives
+the exact frozen four-slot strategy end-to-end:
 
-    source observation -> frozen admission/lot -> signed cross-leverage context
-    -> assemble_concrete_v40_signal_graph -> V40PortfolioSupervisor
+    idle account/stop/settlement graph -> V40PortfolioSupervisor
     -> run_v40_portfolio_supervisor
 
-It is NOT a live executor by default. Every activation flag is off, the three
-SQL DSNs are separated, no ``LiveMutationPermit`` is issued here, and the
-certified transport permit gate is preserved. It fails closed on any missing
-guard. A brand-new concrete graph is assembled for each distinct candidate
-(one signal, one frozen lot, one CROSS leverage plan); no graph is reused
-across signals.
+Position management is independent of new Stage2 availability: the idle graph
+has NO entry coordinator, so a NONFLAT account continues to receive completed-
+bar projections, exit decisions, stop/cursor commits, funding and native-close
+reconciliation even when there are no new candidates. A genuine FLAT + signal
+entry requires the separate signal-specific factory plus a certified four-slot
+permit, neither of which is issued here.
+
+No ``LiveMutationPermit`` is issued, no order is placed, and every verified
+input (account scope, caps, leverage, parity report) must be supplied by the
+operator; missing or invalid inputs fail closed rather than substituting
+arbitrary placeholder values.
 """
 from __future__ import annotations
 
@@ -20,20 +24,34 @@ import argparse
 import asyncio
 import json
 import os
+import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
 from decimal import Decimal as D
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 FLAG = "T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED"
 SOURCE_DSN = "T100_V40_SIGNAL_READER_DSN"
 LEDGER_DSN = "T100_V40_EXECUTOR_RUNTIME_DSN"
 WRITER_DSN = "T100_V40_PORTFOLIO_WRITER_DSN"
+ACCOUNT_SCOPE_KEY = "T100_V40_ACCOUNT_SCOPE_SHA256"
+LEVERAGE_KEY = "T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE"
+MAX_ORDER_KEY = "T100_V40_PORTFOLIO_MAX_ORDER_USDT"
+MAX_TOTAL_KEY = "T100_V40_PORTFOLIO_MAX_TOTAL_USDT"
+MAX_DAILY_KEY = "T100_V40_PORTFOLIO_MAX_DAILY_LOSS_USDT"
 PORTFOLIO_SCOPE = "T100_V40_FOUR_SLOT_PRODUCTION_TRIAL"
-FEE_RESERVE_RATIO = D("0.02")
 INTERVAL_SECONDS = 15
+FEE_RESERVE_RATIO = D("0.02")
 
-_FROZEN_SOURCE_OK = "FROZEN_V40_STAGE2_SOURCE_VALIDATED_NONAUTHORIZING"
+# Supervisor statuses that represent an ordinary, non-terminal outcome that
+# must continue monitoring (not a genuine ambiguous/terminal incident).
+_REPEAT_STATUSES = frozenset({
+    "V40_SUPERVISOR_WAIT_GENUINE_STAGE2",
+    "V40_SUPERVISOR_DUPLICATE_SYMBOL_SKIP",
+    "V40_SUPERVISOR_FOUR_SLOTS_OCCUPIED",
+    "V40_SUPERVISOR_ENTRY_PERMIT_UNAVAILABLE",
+    "V40_SUPERVISOR_BAR_COMMITTED_REOBSERVE",
+    "V40_SUPERVISOR_ONE_PROTECTED_ENTRY_REOBSERVE",
+})
 
 
 @dataclass(frozen=True)
@@ -44,8 +62,10 @@ class V40PortfolioWorkerStatus:
     order_post_may_have_occurred: bool = False
     entry_allowed: bool = False
     live_authorization: bool = False
+    observed_slots: int = 0
     signal_id: int | None = None
     symbol: str | None = None
+    must_reconcile_before_next_cycle: bool = False
     precheck_failure_code: str | None = None
 
 
@@ -53,13 +73,25 @@ def _redact(status: str, **kwargs: Any) -> V40PortfolioWorkerStatus:
     return V40PortfolioWorkerStatus(status=status, **kwargs)
 
 
+def _positive_decimal(raw: str | None) -> D | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        value = D(raw)
+    except Exception:  # noqa: BLE001 - invalid decimal string yields None, never raised
+        return None
+    if not value.is_finite() or value <= 0:
+        return None
+    return value
+
+
 def validate_portfolio_config(env: Mapping[str, str]) -> V40PortfolioWorkerStatus:
-    """Hard paper/kill + separated-role + four-slot gate, BEFORE any network I/O.
+    """Hard paper/kill + separated-role + verified-input gate, BEFORE any I/O.
 
     The four-slot worker is disabled by default. It HALTS unless the operator
-    explicitly enables it AND keeps the legacy global order API off (the
-    four-slot path uses the distinct typed portfolio permit, never the legacy
-    global adapter). No flag here fabricates a permit.
+    explicitly enables it AND supplies the independently verified account scope,
+    the frozen portfolio caps and leverage, and the three separated SQL roles.
+    No flag here fabricates a permit or substitutes a placeholder value.
     """
     if not isinstance(env, Mapping):
         return _redact("V40_PORTFOLIO_WORKER_ENV_NOT_MAPPING")
@@ -94,6 +126,22 @@ def validate_portfolio_config(env: Mapping[str, str]) -> V40PortfolioWorkerStatu
         or type(secret) is not str or len(secret) < 16 or secret != secret.strip()
     ):
         return _redact("V40_PORTFOLIO_WORKER_PILOT_ACCOUNT_KEY_MISSING")
+    scope = env.get(ACCOUNT_SCOPE_KEY, "")
+    if type(scope) is not str or re.fullmatch(r"[a-f0-9]{64}", scope) is None:
+        return _redact("V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_UNVERIFIED")
+    leverage_raw = env.get(LEVERAGE_KEY, "")
+    if (
+        type(leverage_raw) is not str or not leverage_raw.isdecimal()
+        or not 1 <= int(leverage_raw) <= 5
+    ):
+        return _redact("V40_PORTFOLIO_WORKER_LEVERAGE_UNVERIFIED")
+    caps = (
+        _positive_decimal(env.get(MAX_ORDER_KEY)),
+        _positive_decimal(env.get(MAX_TOTAL_KEY)),
+        _positive_decimal(env.get(MAX_DAILY_KEY)),
+    )
+    if any(v is None for v in caps):
+        return _redact("V40_PORTFOLIO_WORKER_CAPS_UNVERIFIED")
     return _redact(
         "V40_PORTFOLIO_WORKER_RELEASE_CONFIG_VERIFIED",
         release_config_verified=True,
@@ -109,12 +157,12 @@ def build_portfolio_post_context(
 ) -> Any:
     """Construct the frozen cross-leverage order context for one candidate.
 
-    The context binds the exact frozen lot notional (never resized), the
-    portfolio gross after entry, the equity observed at plan time, the
-    protected remaining margin headroom, the fixed 2% fee reserve, and the
-    selected CROSS leverage plan. It is a pure computation: no POST, no SQL,
-    no permit. ``quote.exact_cross_leverage_plan`` must be the feasible frozen
-    plan produced by ``V40OwnedCrossCandidateWitness.quote_exact_intent``.
+    Binds the exact frozen lot notional (never resized), the portfolio gross
+    after entry, the equity observed at plan time, the protected remaining
+    margin headroom, the fixed 2% fee reserve, and the feasible CROSS leverage
+    plan. Pure computation: no POST, no SQL, no permit. This is used only by the
+    separate signal-specific entry path (gated behind a certified permit); the
+    idle worker never constructs it.
     """
     from app.t100_v40_exchange_leverage_plan import (
         STATUS_FEASIBLE,
@@ -154,19 +202,75 @@ def build_portfolio_post_context(
     )
 
 
+async def _assemble_idle_and_run_one(
+    env: Mapping[str, str],
+    *,
+    source_pool: Any,
+    ledger_pool: Any,
+    writer_pool: Any,
+    client: Any,
+    probe: Any,
+    public_get: Any,
+    caps: Any,
+    parity_report: dict[str, Any],
+    account_scope_sha256: str,
+    holder_id: str,
+) -> Any:
+    """Real idle-graph assembly + one supervisor cycle (no entry, no permit)."""
+    from app.t100_v40_concrete_idle_portfolio_factory import (
+        assemble_concrete_v40_idle_portfolio_graph,
+    )
+    from app.t100_v40_live_portfolio_supervisor import run_v40_portfolio_supervisor
+
+    graph = assemble_concrete_v40_idle_portfolio_graph(
+        source_pool=source_pool, ledger_pool=ledger_pool, writer_pool=writer_pool,
+        client=client, probe=probe, public_get=public_get,
+        account_scope_sha256=account_scope_sha256, caps=caps,
+        parity_report=parity_report, holder_id=holder_id,
+        now_ms=lambda: int(_now_ms()),
+    )
+    return await run_v40_portfolio_supervisor(
+        graph.supervisor, permit=None, max_cycles=1,
+    )
+
+
+def _now_ms() -> int:
+    import time
+    return int(time.time() * 1000)
+
+
+def _caps_from_env(env: Mapping[str, str]) -> Any:
+    from app.t100_live_execution import LiveCaps
+    return LiveCaps(
+        max_order_usdt=_positive_decimal(env.get(MAX_ORDER_KEY)),
+        max_portfolio_usdt=_positive_decimal(env.get(MAX_TOTAL_KEY)),
+        max_daily_loss_usdt=_positive_decimal(env.get(MAX_DAILY_KEY)),
+        leverage=int(env.get(LEVERAGE_KEY, "1")),
+        risk_profile=PORTFOLIO_SCOPE,
+    )
+
+
+def _parity_report() -> dict[str, Any]:
+    from app.t100_v40_first_canary_parity_evidence import (
+        load_verified_frozen_v40_entry_parity,
+    )
+    return load_verified_frozen_v40_entry_parity()
+
+
 async def run_portfolio_cycle(
     env: Mapping[str, str],
     *,
     act: Any = None,
+    deps: Any = None,
 ) -> V40PortfolioWorkerStatus:
     """One bounded, fenced portfolio pass; terminal halt on any unknown result.
 
-    ``act`` injects a synthetic action for the offline integration tests. When
-    omitted, the REAL signal-specific four-slot action runs: it observes the
-    current account + genuine Stage2 candidate, computes the frozen cross-
-    leverage context, assembles the concrete graph, and runs one supervisor
-    cycle. It is gated: no ``LiveMutationPermit`` is issued here, so the
-    supervisor reports ``ENTRY_PERMIT_UNAVAILABLE`` and never places an order.
+    ``act`` / ``deps`` inject a synthetic action or dependency bundle for the
+    offline integration tests. The default runs the REAL idle-graph composition:
+    observe the current account, run the supervisor for exits/stops/cursors and
+    (when FLAT) the entry decision. Position management proceeds with no new
+    Stage2 signal; a genuine entry requires the separate signal-specific factory
+    and a certified permit, neither of which is issued here.
     """
     configured = validate_portfolio_config(env)
     if not configured.release_config_verified:
@@ -174,7 +278,7 @@ async def run_portfolio_cycle(
     if act is not None:
         try:
             outcome = await act(env)
-        except Exception as error:  # noqa: BLE001 - redacted halt, never surfaced exception text
+        except Exception as error:  # noqa: BLE001 - redacted halt
             return _redact(
                 "V40_PORTFOLIO_WORKER_ACT_UNKNOWN_HALT",
                 release_config_verified=True,
@@ -188,213 +292,80 @@ async def run_portfolio_cycle(
                 order_post_may_have_occurred=True,
             )
         return outcome
-    return await _run_real_portfolio_cycle(env)
+    return await _run_real_portfolio_cycle(env, deps=deps)
 
 
 async def _run_real_portfolio_cycle(
     env: Mapping[str, str],
+    *,
+    deps: Any = None,
 ) -> V40PortfolioWorkerStatus:
-    """Real source/signed-GET/frozen-context/graph/supervisor wiring (gated)."""
-    import time
-    from hashlib import sha256
-
+    """Real source/signed-GET/idle-graph/supervisor wiring (gated)."""
     import asyncpg
     import httpx
 
     from app.mexc_trade import MexcTradeClient
-    from app.t100_live_execution import LiveCaps
-    from app.t100_live_four_slot_ledger_reader import PostgresFourSlotLedgerReader
-    from app.t100_live_four_slot_mexc_readonly import (
-        FourSlotMexcCompleteness,
-        FourSlotMexcReadVenue,
-    )
-    from app.t100_live_four_slot_snapshot_coordinator import (
-        FourSlotSnapshotCoordinator,
-    )
     from app.t100_live_readonly_probe import ReadOnlyMexcProbe
-    from app.t100_live_v40_entry_coordinator import prepare_candidate
-    from app.t100_live_v40_stage2_source import (
-        PostgresV40Stage2Source,
-        V40SourceCandidate,
-    )
-    from app.t100_v40_admission import VOL_SKIP_THRESHOLD
-    from app.t100_v40_canary_daily_loss import (
-        V40HistoryGetOnly,
-        observe_daily_loss,
-    )
-    from app.t100_v40_canary_key_permissions import (
-        read_v40_key_permissions_signed_get,
-    )
-    from app.t100_v40_concrete_portfolio_factory import (
-        assemble_concrete_v40_signal_graph,
-    )
-    from app.t100_v40_guardian_post_gate import PostgresV40GuardianPostGate
-    from app.t100_v40_live_portfolio_supervisor import run_v40_portfolio_supervisor
-    from app.t100_v40_owned_cross_candidate_witness import (
-        V40OwnedCrossCandidateWitness,
-    )
-    from app.t100_v40_unreleased_same_signer_risk_reader import (
-        V40SameSignerCurrentRiskReader,
-    )
 
     source_pool = ledger_pool = writer_pool = None
     venue_client = None
     try:
-        source_pool = await asyncpg.create_pool(
-            dsn=env[SOURCE_DSN], ssl="require", min_size=1, max_size=1,
-            timeout=12, command_timeout=15,
-            server_settings={"default_transaction_read_only": "on"},
-        )
-        ledger_pool = await asyncpg.create_pool(
-            dsn=env[LEDGER_DSN], ssl="require", min_size=1, max_size=1,
-            timeout=12, command_timeout=15,
-            server_settings={"default_transaction_read_only": "on"},
-        )
-        writer_pool = await asyncpg.create_pool(
-            dsn=env[WRITER_DSN], ssl="require", min_size=1, max_size=1,
-            timeout=12, command_timeout=15,
-        )
+        if deps is not None:
+            (
+                source_pool, ledger_pool, writer_pool,
+                venue_client, probe, public_get,
+            ) = deps
+        else:
+            source_pool = await asyncpg.create_pool(
+                dsn=env[SOURCE_DSN], ssl="require", min_size=1, max_size=1,
+                timeout=12, command_timeout=15,
+                server_settings={"default_transaction_read_only": "on"},
+            )
+            ledger_pool = await asyncpg.create_pool(
+                dsn=env[LEDGER_DSN], ssl="require", min_size=1, max_size=1,
+                timeout=12, command_timeout=15,
+                server_settings={"default_transaction_read_only": "on"},
+            )
+            writer_pool = await asyncpg.create_pool(
+                dsn=env[WRITER_DSN], ssl="require", min_size=1, max_size=1,
+                timeout=12, command_timeout=15,
+            )
+            venue_client = MexcTradeClient(
+                "https://api.mexc.com",
+                api_key=env["MEXC_API_KEY"],
+                api_secret=env["MEXC_API_SECRET"],
+            )
+            probe = ReadOnlyMexcProbe(venue_client)
+            public_get = None
         if len({id(source_pool), id(ledger_pool), id(writer_pool)}) != 3:
             return _redact(
                 "V40_PORTFOLIO_WORKER_SQL_POOL_COLLISION_HALT",
                 release_config_verified=True,
             )
-        signer_scope = sha256(
-            b"T100_V40_PORTFOLIO_SIGNER_CORRELATION_V1\x00"
-            + env["MEXC_API_KEY"].encode()
-        ).hexdigest()
-        venue_client = MexcTradeClient(
-            "https://api.mexc.com",
-            api_key=env["MEXC_API_KEY"],
-            api_secret=env["MEXC_API_SECRET"],
-        )
-        probe = ReadOnlyMexcProbe(venue_client)
-        ledger = PostgresFourSlotLedgerReader(ledger_pool)
-        venue = FourSlotMexcReadVenue(probe)
-        completeness = FourSlotMexcCompleteness(probe, venue)
-        snapshots = FourSlotSnapshotCoordinator(
-            ledger=ledger, venue=venue, completeness=completeness,
-        )
-        source = PostgresV40Stage2Source(
-            source_pool, restricted_source_reader=True,
-        )
-        async with httpx.AsyncClient(
-            base_url="https://api.mexc.com",
-            trust_env=False, follow_redirects=False,
-            timeout=httpx.Timeout(10.0),
-        ) as public_http:
-            same_signer = V40SameSignerCurrentRiskReader(
-                ledger=ledger, private=probe, public=public_http,
-                clock_ms=lambda: int(time.time() * 1000),
+        if public_get is None:
+            public_get = httpx.AsyncClient(
+                base_url="https://api.mexc.com",
+                trust_env=False, follow_redirects=False,
+                timeout=httpx.Timeout(10.0),
             )
-
-            async def _permissions():
-                return await read_v40_key_permissions_signed_get(
-                    key=env["MEXC_API_KEY"], secret=env["MEXC_API_SECRET"],
-                    client=public_http,
-                )
-
-            async def _daily_loss():
-                reader = V40HistoryGetOnly(
-                    public_http, api_key=env["MEXC_API_KEY"],
-                    api_secret=env["MEXC_API_SECRET"],
-                )
-                return await observe_daily_loss(
-                    reader, now=datetime.now(timezone.utc),
-                )
-
-            witness = V40OwnedCrossCandidateWitness(
-                ledger=ledger, snapshots=snapshots, venue=venue,
-                private=probe, public=public_http,
-                same_signer_risk=same_signer,
-                read_key_permissions=_permissions,
-                read_daily_loss=_daily_loss,
-                clock_ms=lambda: int(time.time() * 1000),
-            )
-            flat_guard = PostgresV40GuardianPostGate(ledger_pool)
-            now = datetime.now(timezone.utc)
-            batch = await source.latest_candidates(observed_at=now)
-            candidates = [
-                c for c in getattr(batch, "candidates", ())
-                if type(c) is V40SourceCandidate
-            ]
-            if not candidates:
-                return _redact(
-                    "V40_PORTFOLIO_WORKER_WAIT_GENUINE_STAGE2",
-                    release_config_verified=True,
-                )
-            signal = candidates[0]
-            if signal.pre24_vol_pct >= VOL_SKIP_THRESHOLD:
-                return _redact(
-                    "V40_PORTFOLIO_WORKER_GENUINE_VOL30_SKIP",
-                    release_config_verified=True,
-                    genuine_signal_observed=True,
-                    signal_id=signal.signal_id, symbol=signal.symbol,
-                )
-            gate = await flat_guard.verify()
-            if gate.status != (
-                "V40_GUARDIAN_POST_GATE_CURRENT_FLAT_UNLATCHED_NONAUTHORIZING"
-            ):
-                return _redact(
-                    "V40_PORTFOLIO_WORKER_GUARDIAN_NOT_READY",
-                    release_config_verified=True,
-                    genuine_signal_observed=True,
-                    signal_id=signal.signal_id, symbol=signal.symbol,
-                )
-            snapshot = await snapshots.inspect()
-            risk, terms = await witness.inspect(signal)
-            planned = prepare_candidate(
-                signal=signal, witness=snapshot, risk=risk, terms=terms,
-                cost_bps=100.0,
-            )
-            if planned is None:
-                return _redact(
-                    "V40_PORTFOLIO_WORKER_FROZEN_ADMISSION_REJECTED",
-                    release_config_verified=True,
-                    genuine_signal_observed=True,
-                    signal_id=signal.signal_id, symbol=signal.symbol,
-                )
-            caps = LiveCaps(
-                max_order_usdt=D("500"), max_portfolio_usdt=D("1000"),
-                max_daily_loss_usdt=D("100"), leverage=2,
-                risk_profile=PORTFOLIO_SCOPE,
-            )
-            quote, _depth = await witness.quote_exact_intent(
-                signal, planned.intent, max_slippage_bps=caps.max_slippage_bps,
-            )
-            context = build_portfolio_post_context(
-                signal=signal, snapshot=snapshot, quote=quote,
-                intent=planned.intent,
-            )
-            graph = assemble_concrete_v40_signal_graph(
-                source_pool=source_pool, ledger_pool=ledger_pool,
-                writer_pool=writer_pool, client=venue_client, probe=probe,
-                public_get=public_http,
-                account_scope_sha256=signer_scope,
-                signal=signal, context=context,
-                entry_risk_witness=witness, depth_witness=witness,
-                current_stop_preflight=None,
-                caps=caps, parity_report={}, holder_id="v40-four-slot-render",
-                now_ms=lambda: int(time.time() * 1000),
-            )
-            report = await run_v40_portfolio_supervisor(
-                graph.supervisor, permit=None, max_cycles=1,
-            )
-            if report.live_authorization or report.entries_allowed:
-                return _redact(
-                    "V40_PORTFOLIO_WORKER_UNEXPECTED_AUTHORIZATION_HALT",
-                    release_config_verified=True,
-                    order_post_may_have_occurred=report.exchange_posts > 0,
-                    signal_id=signal.signal_id, symbol=signal.symbol,
-                )
+        try:
+            parity_report = _parity_report()
+        except Exception:  # noqa: BLE001 - unverified parity fails closed, never raised
             return _redact(
-                f"V40_PORTFOLIO_WORKER_SUPERVISOR_{report.status}",
+                "V40_PORTFOLIO_WORKER_PARITY_REPORT_UNVERIFIED",
                 release_config_verified=True,
-                genuine_signal_observed=True,
-                signal_id=signal.signal_id, symbol=signal.symbol,
-                order_post_may_have_occurred=report.exchange_posts > 0,
             )
-    except Exception as error:  # noqa: BLE001 - redacted halt, never surfaced exception text
+        caps = _caps_from_env(env)
+        report = await _assemble_idle_and_run_one(
+            env,
+            source_pool=source_pool, ledger_pool=ledger_pool,
+            writer_pool=writer_pool, client=venue_client, probe=probe,
+            public_get=public_get, caps=caps, parity_report=parity_report,
+            account_scope_sha256=env[ACCOUNT_SCOPE_KEY],
+            holder_id="v40-four-slot-portfolio-render",
+        )
+        return _map_report(report)
+    except Exception as error:  # noqa: BLE001 - redacted halt
         return _redact(
             "V40_PORTFOLIO_WORKER_SIGNED_GET_OR_SQL_UNKNOWN_HALT",
             release_config_verified=True,
@@ -402,21 +373,54 @@ async def _run_real_portfolio_cycle(
             precheck_failure_code=_safe_code(error),
         )
     finally:
-        if venue_client is not None:
+        if public_get is not None and getattr(public_get, "aclose", None):
+            try:
+                await public_get.aclose()
+            except Exception:  # noqa: BLE001, S110 - best-effort teardown
+                pass
+        if venue_client is not None and deps is None:
             try:
                 await venue_client.close()
             except Exception:  # noqa: BLE001, S110 - best-effort teardown
                 pass
-        for pool in (source_pool, ledger_pool, writer_pool):
-            if pool is not None:
-                try:
-                    await pool.close()
-                except Exception:  # noqa: BLE001, S110 - best-effort teardown
-                    pass
+        if deps is None:
+            for pool in (source_pool, ledger_pool, writer_pool):
+                if pool is not None:
+                    try:
+                        await pool.close()
+                    except Exception:  # noqa: BLE001, S110 - best-effort teardown
+                        pass
+
+
+def _map_report(report: Any) -> V40PortfolioWorkerStatus:
+    if report is None or type(getattr(report, "status", None)) is not str:
+        return _redact(
+            "V40_PORTFOLIO_WORKER_RESULT_UNVERIFIED_NO_RETRY",
+            release_config_verified=True,
+            order_post_may_have_occurred=True,
+        )
+    return _redact(
+        "V40_PORTFOLIO_WORKER_SUPERVISOR_" + report.status,
+        release_config_verified=True,
+        genuine_signal_observed=(
+            getattr(report, "signal_id", None) is not None
+            or getattr(report, "observed_slots", 0) > 0
+        ),
+        order_post_may_have_occurred=(
+            bool(getattr(report, "origin_may_have_mutated", False))
+            or bool(getattr(report, "stop_post_may_have_occurred", False))
+        ),
+        entry_allowed=bool(getattr(report, "entries_allowed", False)),
+        live_authorization=bool(getattr(report, "live_authorization", False)),
+        observed_slots=int(getattr(report, "observed_slots", 0) or 0),
+        signal_id=getattr(report, "signal_id", None),
+        must_reconcile_before_next_cycle=bool(
+            getattr(report, "must_reconcile_before_next_cycle", False)
+        ),
+    )
 
 
 def _safe_code(error: Exception) -> str | None:
-    import re
     code = str(error)
     if re.fullmatch(r"V40_[A-Z0-9_]{5,120}", code):
         return code
@@ -424,17 +428,22 @@ def _safe_code(error: Exception) -> str | None:
 
 
 async def run_portfolio_monitor(
-    env: Mapping[str, str], *, max_cycles: int | None = None,
-    cycle: Any = run_portfolio_cycle,
+    env: Mapping[str, str], *,
+    max_cycles: int | None = None,
+    cycle: Callable[..., Any] = run_portfolio_cycle,
     pause: Any = asyncio.sleep,
 ) -> int:
+    """Continuous loop. Ordinary non-entry outcomes continue; genuine terminal
+    or ambiguous execution incidents halt with a non-zero exit and are never
+    auto-retried.
+    """
     if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 1):
         return 2
     count = 0
     while True:
         try:
             report = await cycle(env)
-        except Exception as error:  # noqa: BLE001 - redacted halt, never surfaced exception text
+        except Exception as error:  # noqa: BLE001 - redacted halt
             report = _redact(
                 "V40_PORTFOLIO_WORKER_UNEXPECTED_HALT",
                 order_post_may_have_occurred=True,
@@ -443,16 +452,15 @@ async def run_portfolio_monitor(
         if type(report) is not V40PortfolioWorkerStatus:
             report = _redact("V40_PORTFOLIO_WORKER_UNTRUSTED_CYCLE_RESULT_HALT")
         print(json.dumps(asdict(report), sort_keys=True), flush=True)
-        if (
-            not report.release_config_verified
-            or report.status
-            not in (
-                "V40_PORTFOLIO_WORKER_WAIT_GENUINE_STAGE2",
-                "V40_PORTFOLIO_WORKER_DUPLICATE_SYMBOL_SKIP",
-                "V40_PORTFOLIO_WORKER_ENTRY_PERMIT_UNAVAILABLE",
-            )
-        ):
-            # Terminal halt on any ambiguous/unverified outcome: never retried.
+        supervisor_status = report.status
+        supervisor_status = supervisor_status.removeprefix("V40_PORTFOLIO_WORKER_SUPERVISOR_")
+        ordinary = (
+            supervisor_status in _REPEAT_STATUSES
+            and report.must_reconcile_before_next_cycle is False
+            and report.order_post_may_have_occurred is False
+        )
+        if not ordinary:
+            # Genuine terminal / ambiguous incident: halt, never auto-retry.
             return 2
         count += 1
         if max_cycles is not None and count >= max_cycles:
