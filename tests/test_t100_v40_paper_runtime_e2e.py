@@ -191,6 +191,41 @@ def test_checkpoint_save_is_atomic_and_prior_state_survives(tmp_path, monkeypatc
     assert store.load() == {"k": "v1"}
 
 
+def test_checkpoint_survives_abrupt_sigkill(tmp_path):
+    import json
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    checkpoint = tmp_path / "ck.json"
+    root = Path(__file__).resolve().parents[1]
+    # A worker loop that keeps overwriting the checkpoint with complete states.
+    script = (
+        "import sys\n"
+        "from app.t100_v40_paper_runtime import JsonFileCheckpointStore\n"
+        "s = JsonFileCheckpointStore(sys.argv[1])\n"
+        "i = 0\n"
+        "while True:\n"
+        "    s.save({'iteration': i, 'payload': 'x' * 4096})\n"
+        "    i += 1\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, str(checkpoint)],
+        cwd=str(root),
+    )
+    # Let it write several atomic checkpoints, then terminate abruptly (SIGKILL).
+    time.sleep(0.6)
+    proc.kill()
+    proc.wait()
+
+    # The durable checkpoint must be a complete, valid state — never a partial
+    # or corrupted write, regardless of where SIGKILL landed.
+    data = json.loads(checkpoint.read_text(encoding="utf-8"))
+    assert isinstance(data["iteration"], int)
+    assert len(data["payload"]) == 4096
+
+
 @pytest.mark.asyncio
 async def test_runtime_monitor_integration_emits_connection_notices():
     delivered = []
