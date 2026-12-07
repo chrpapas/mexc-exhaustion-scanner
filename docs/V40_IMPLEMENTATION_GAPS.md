@@ -337,6 +337,7 @@ Tests: `test_t100_v40_scanner_migrate_040/046.py`, `test_t100_v40_claim_journal_
 | `t100_v40_render_connected_portfolio_worker.py` | `observe_connected_portfolio_once`, `V40NoPostMexcClient`, `run_connected_monitor` | 🧪 | "CONNECTIVITY mode is NOT live authorization"; "signer physically incapable of POST" |
 | `t100_v40_render_supervised_pilot_worker.py` | `supervise_real_v40_cycle`, `run_supervised_signal_monitor` | 🧪 | "**NOT** a live execution adapter"; "Candidate remains NONAUTHORIZING" |
 | `t100_v40_render_real_canary_worker.py` | `run_real_first_canary_cycle`, `run_live_worker` | 🔒 | "Opt-in only… RELEASE_REVIEW deliberately unapproved"; gates on `LIVE_ADAPTER_STATUS!="V40_CANARY_RESTRICTED"` |
+| `t100_v40_render_four_slot_portfolio_worker.py` | `run_portfolio_cycle`, `run_portfolio_monitor`, `UNRESOLVED_DEPENDENCIES`, `CURRENT_STOP_PREFLIGHT` | 🔒 | "NOT a complete integration"; "No `LiveMutationPermit` is issued here" |
 | `worker.py` | `ScannerWorker` | ✅ | original paper scanner worker (deployed) |
 | `t100_200_worker.py` | `T100Worker` | ✅ | T100-200 production worker (deployed) |
 | `t100_live_v40_entry_coordinator.py` | `V40OneShotCoordinator` | 🔒 | "NOT registered as a Render worker"; adapter "NOT_IMPLEMENTED" |
@@ -344,7 +345,22 @@ Tests: `test_t100_v40_scanner_migrate_040/046.py`, `test_t100_v40_claim_journal_
 | `t100_v40_render_signal_intake.py` | (probe) | 🧪 | "Real V40 Stage2 + subaccount integration probe, strictly NO ORDERS" |
 | `t100_v40_render_stage2_scanner.py` | (candidate) | 📐 | "engineering candidate, NOT deployed" |
 
+The four-slot portfolio worker makes the frozen candidate decision (VOL30 gate,
+`prepare_candidate` → `plan_four_slot_v40` → `admission`, lot, CROSS context, signal graph)
+with 0–3 occupied slots and stops at the supervisor's `ENTRY_PERMIT_UNAVAILABLE` gate. Its
+unresolved dependencies, each failing closed: venue-account identity evidence (the scope pin
+equals `sha256(MEXC_API_KEY)`, i.e. credential consistency only); a four-slot FLAT-account
+candidate witness (`V40OwnedCrossCandidateWitness` requires 1–3 slots, so a FLAT account halts
+after the VOL30 gate); an independently supplied current-stop preflight
+(`current_stop_preflight=None`, factory default substituted, stop tightening unreachable);
+the supervisor/coordinator pinned-first-unheld gate, which ignores the worker's frozen
+rejections (a later same-window candidate is reported, not entered); and the live mutation
+permit. Archived-decision parity
+(`test_t100_v40_render_four_slot_portfolio_worker_historical_parity.py`) runs only where the
+local-only pinned archive is present.
+
 Tests: `test_t100_v40_render_connected_portfolio_worker.py`,
+`test_t100_v40_render_four_slot_portfolio_worker.py`,
 `test_t100_v40_render_supervised_pilot_worker.py`, `test_t100_v40_render_real_canary_worker.py`,
 `test_t100_v40_live_signal_handoff.py`, `test_t100_v40_render_signal_intake.py`,
 `test_t100_v40_render_stage2_scanner.py`, `test_t100_live_v40_entry_coordinator.py`,
