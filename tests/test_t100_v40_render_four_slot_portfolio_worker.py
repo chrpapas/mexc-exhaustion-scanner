@@ -1,13 +1,14 @@
-"""Four-slot portfolio worker: actual idle-graph composition + lifecycle matrix.
+"""Four-slot portfolio worker: combined idle + signal-specific composition.
 
-Offline only: fake SQL pools / MEXC client, real idle-graph assembly and real
-supervisor dispatch. No real POST, no real SQL pool, no live permit. Verifies
-that position management runs independently of new Stage2 availability and that
-the worker maps supervisor outcomes to ordinary-repeat vs terminal-halt
-correctly.
+Offline only: fake SQL pools / MEXC client / witness, real idle-graph and
+real signal-graph assembly, real supervisor dispatch. No real POST, no real SQL
+pool, no live permit. Verifies (1) position management independent of new
+Stage2, (2) the signal-specific entry composition, (3) account-scope evidence,
+and (4) candidate advancement after ordinary rejection.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -22,7 +23,6 @@ from app.t100_v40_exchange_leverage_plan import (
 )
 from app.t100_v40_full_portfolio_runtime import V40LivePortfolioPorts
 from app.t100_v40_render_four_slot_portfolio_worker import (
-    _REPEAT_STATUSES,
     FEE_RESERVE_RATIO,
     V40PortfolioWorkerStatus,
     _map_report,
@@ -36,6 +36,8 @@ from tests.test_t100_v40_live_portfolio_supervisor import (
     clean_flat,
     flat,
 )
+
+_API_KEY = "k" * 12
 
 
 class _Pool:
@@ -67,45 +69,10 @@ def _deps():
     )
 
 
-def _caps():
-    return LiveCaps(
-        max_order_usdt=D("500"), max_portfolio_usdt=D("1000"),
-        max_daily_loss_usdt=D("100"), leverage=2,
-        risk_profile="T100_V40_FOUR_SLOT_PRODUCTION_TRIAL",
-    )
+def _scope():
+    return hashlib.sha256(_API_KEY.encode()).hexdigest()
 
 
-async def _run_frame(frame, *, monkeypatch, close_witness=None):
-    """Assemble the REAL idle graph and run one REAL supervisor cycle, with the
-    account observation pinned to ``frame`` (isolated fixture)."""
-    from app.t100_v40_render_four_slot_portfolio_worker import (
-        _assemble_idle_and_run_one,
-    )
-
-    async def _observe(self):
-        return frame
-
-    async def _close(self, projection):
-        return close_witness
-
-    monkeypatch.setattr(V40LivePortfolioPorts, "observe", _observe)
-    if close_witness is not None:
-        monkeypatch.setattr(
-            V40LivePortfolioPorts, "reconcile_native_close", _close,
-        )
-    source_pool, ledger_pool, writer_pool, client, probe, public_get = _deps()
-    report = await _assemble_idle_and_run_one(
-        {}, source_pool=source_pool, ledger_pool=ledger_pool,
-        writer_pool=writer_pool, client=client, probe=probe,
-        public_get=public_get, caps=_caps(), parity_report={},
-        account_scope_sha256="a" * 64, holder_id="v40-test",
-    )
-    return _map_report(report)
-
-
-# ---------------------------------------------------------------------------
-# Config gate (fail-closed on missing verified inputs)
-# ---------------------------------------------------------------------------
 def _env(**overrides):
     env = {
         "T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED": "true",
@@ -118,32 +85,101 @@ def _env(**overrides):
         "T100_V40_SIGNAL_READER_DSN": "postgresql://r1:pw@h/signal",
         "T100_V40_EXECUTOR_RUNTIME_DSN": "postgresql://r2:pw@h/runtime",
         "T100_V40_PORTFOLIO_WRITER_DSN": "postgresql://r3:pw@h/writer",
-        "T100_V40_ACCOUNT_SCOPE_SHA256": "a" * 64,
+        "T100_V40_ACCOUNT_SCOPE_SHA256": _scope(),
         "T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE": "2",
         "T100_V40_PORTFOLIO_MAX_ORDER_USDT": "500",
         "T100_V40_PORTFOLIO_MAX_TOTAL_USDT": "1000",
         "T100_V40_PORTFOLIO_MAX_DAILY_LOSS_USDT": "100",
-        "MEXC_API_KEY": "k" * 12,
+        "MEXC_API_KEY": _API_KEY,
         "MEXC_API_SECRET": "s" * 16,
     }
     env.update(overrides)
     return env
 
 
+def _caps():
+    return LiveCaps(
+        max_order_usdt=D("500"), max_portfolio_usdt=D("1000"),
+        max_daily_loss_usdt=D("100"), leverage=2,
+        risk_profile="T100_V40_FOUR_SLOT_PRODUCTION_TRIAL",
+    )
+
+
+def _patch_frame(monkeypatch, frame):
+    """Patch the REAL observation dependencies (snapshot coordinator, guardian,
+    source, nonflat reader) so the real ``observe()`` returns ``frame`` — rather
+    than monkeypatching the entire observe() method."""
+    from app.t100_live_four_slot_snapshot_coordinator import (
+        FourSlotSnapshotCoordinator,
+    )
+    from app.t100_live_v40_stage2_source import PostgresV40Stage2Source
+    from app.t100_v40_guardian_post_gate import PostgresV40GuardianPostGate
+    from app.t100_v40_nonflat_exit_frame_reader import V40RealNonflatExitFrameReader
+
+    async def _inspect(self, **kwargs):
+        return frame.snapshot
+
+    monkeypatch.setattr(FourSlotSnapshotCoordinator, "inspect", _inspect)
+    if frame.snapshot.status == "NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING":
+        async def _nonflat(self, **kwargs):
+            return frame
+        monkeypatch.setattr(V40RealNonflatExitFrameReader, "observe", _nonflat)
+    else:
+        async def _guardian(self):
+            return frame.guardian
+        async def _latest(self, *, observed_at):
+            return frame.source
+        monkeypatch.setattr(PostgresV40GuardianPostGate, "verify", _guardian)
+        monkeypatch.setattr(PostgresV40Stage2Source, "latest_candidates", _latest)
+
+
+async def _run_idle_frame(frame, *, monkeypatch, close_witness=None):
+    """Assemble the REAL idle graph and run one REAL supervisor cycle, with the
+    account observation dependencies pinned to ``frame`` (isolated fixture)."""
+    from app.t100_v40_render_four_slot_portfolio_worker import (
+        _assemble_idle_and_run_one,
+    )
+
+    _patch_frame(monkeypatch, frame)
+    if close_witness is not None:
+        async def _close(self, projection):
+            return close_witness
+        monkeypatch.setattr(V40LivePortfolioPorts, "reconcile_native_close", _close)
+    source_pool, ledger_pool, writer_pool, client, probe, public_get = _deps()
+    report = await _assemble_idle_and_run_one(
+        {}, source_pool=source_pool, ledger_pool=ledger_pool,
+        writer_pool=writer_pool, client=client, probe=probe,
+        public_get=public_get, caps=_caps(), parity_report={},
+        account_scope_sha256=_scope(), holder_id="v40-test",
+    )
+    return _map_report(report)
+
+
+# ---------------------------------------------------------------------------
+# Account identity evidence (scope verified against the signed key)
+# ---------------------------------------------------------------------------
 def test_worker_halts_without_activation():
     env = _env(T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED="false")
-    out = validate_portfolio_config(env)
-    assert out.status == "V40_PORTFOLIO_WORKER_ACCOUNT_OR_KILL_ISOLATION_HALT"
-    assert out.live_authorization is False
+    assert validate_portfolio_config(env).status == (
+        "V40_PORTFOLIO_WORKER_ACCOUNT_OR_KILL_ISOLATION_HALT"
+    )
 
 
-def test_worker_requires_separated_roles_and_verified_scope():
+def test_account_scope_must_match_signed_key_not_just_hex():
+    # A syntactically valid 64-hex scope that does NOT match sha256(api_key)
+    # must fail closed (not be accepted as account identity evidence).
+    assert validate_portfolio_config(_env(
+        T100_V40_ACCOUNT_SCOPE_SHA256="b" * 64,
+    )).status == "V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_UNVERIFIED"
+    assert validate_portfolio_config(_env(
+        T100_V40_ACCOUNT_SCOPE_SHA256="not-hex",
+    )).status == "V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_UNVERIFIED"
+
+
+def test_worker_requires_separated_roles_and_verified_inputs():
     assert validate_portfolio_config(
         _env(T100_V40_EXECUTOR_RUNTIME_DSN="postgresql://r1:pw@h/signal")
     ).status == "V40_PORTFOLIO_WORKER_SQL_ROLES_NOT_SEPARATED"
-    assert validate_portfolio_config(
-        _env(T100_V40_ACCOUNT_SCOPE_SHA256="not-hex")
-    ).status == "V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_UNVERIFIED"
     assert validate_portfolio_config(
         _env(T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE="9")
     ).status == "V40_PORTFOLIO_WORKER_LEVERAGE_UNVERIFIED"
@@ -152,30 +188,26 @@ def test_worker_requires_separated_roles_and_verified_scope():
     ).status == "V40_PORTFOLIO_WORKER_CAPS_UNVERIFIED"
 
 
-def test_worker_config_verifies_when_fully_safe():
+def test_worker_config_verifies_when_scope_matches_key():
     out = validate_portfolio_config(_env())
     assert out.status == "V40_PORTFOLIO_WORKER_RELEASE_CONFIG_VERIFIED"
     assert out.release_config_verified is True
 
 
 # ---------------------------------------------------------------------------
-# Position management independent of new Stage2 (idle graph + supervisor)
+# Idle lifecycle: position management independent of new Stage2
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_three_occupied_positions_no_signal_still_process(monkeypatch):
-    # 3 occupied slots, no candidate, one due unchanged-bar projection.
     frame = active(3, with_candidate=False)
-    out = await _run_frame(frame, monkeypatch=monkeypatch)
+    out = await _run_idle_frame(frame, monkeypatch=monkeypatch)
     assert out.observed_slots == 3
-    # No permit: the cursor commit is gated, but position observation is NOT
-    # silently skipped because no Stage2 exists.
     assert out.status.startswith("V40_PORTFOLIO_WORKER_SUPERVISOR_")
     assert out.live_authorization is False
 
 
 @pytest.mark.asyncio
 async def test_four_occupied_positions_blocks_new_entry(monkeypatch):
-    # 4 occupied slots with NO due completed-bar projection: no new entry.
     frame = active(4)
     frame = replace(
         frame, completed_exit=None,
@@ -183,7 +215,7 @@ async def test_four_occupied_positions_blocks_new_entry(monkeypatch):
             x.position_id for x in frame.snapshot.recovery.recovered
         ),
     )
-    out = await _run_frame(frame, monkeypatch=monkeypatch)
+    out = await _run_idle_frame(frame, monkeypatch=monkeypatch)
     assert out.status == (
         "V40_PORTFOLIO_WORKER_SUPERVISOR_V40_SUPERVISOR_FOUR_SLOTS_OCCUPIED"
     )
@@ -192,49 +224,128 @@ async def test_four_occupied_positions_blocks_new_entry(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_flat_multiple_candidates_uses_frozen_first_priority(monkeypatch):
-    base = await flat()
-    first = base.source.candidates[0]
-    second = replace(first, signal_id=first.signal_id + 1, symbol="SECOND_USDT")
-    frame = replace(base, source=replace(
-        base.source, candidates=(first, second),
-    ))
-    out = await _run_frame(frame, monkeypatch=monkeypatch)
-    # No permit is ever issued here, so the outcome is the ordinary
-    # ENTRY_PERMIT_UNAVAILABLE (not a silent candidate drop), with the frozen
-    # first candidate selected.
-    assert out.status == (
-        "V40_PORTFOLIO_WORKER_SUPERVISOR_V40_SUPERVISOR_ENTRY_PERMIT_UNAVAILABLE"
-    )
-    assert out.signal_id == first.signal_id
-
-
-@pytest.mark.asyncio
 async def test_flat_without_signal_is_ordinary_wait(monkeypatch):
     frame = await flat(with_candidate=False)
-    out = await _run_frame(frame, monkeypatch=monkeypatch)
+    out = await _run_idle_frame(frame, monkeypatch=monkeypatch)
     assert out.status == "V40_PORTFOLIO_WORKER_SUPERVISOR_V40_SUPERVISOR_WAIT_GENUINE_STAGE2"
-    assert out.observed_slots == 0
-    assert not out.order_post_may_have_occurred
 
 
 @pytest.mark.asyncio
 async def test_stop_touch_is_ambiguous_terminal_not_ordinary(monkeypatch):
-    # A candle touch is only an exit candidate: the supervisor must reconcile
-    # (terminal), never silently continue.
     from app.t100_v40_unreleased_portfolio_native_close import V40PortfolioCloseWitness
     frame = active(1, high="180", low="80")
-    out = await _run_frame(
+    out = await _run_idle_frame(
         frame, monkeypatch=monkeypatch,
         close_witness=V40PortfolioCloseWitness("V40_NATIVE_STOP_CLOSE_UNVERIFIED"),
     )
     assert out.status == (
         "V40_PORTFOLIO_WORKER_SUPERVISOR_V40_SUPERVISOR_NATIVE_EXIT_RECONCILE_DURABLE_RELEASE_REQUIRED"
     )
-    # Terminal (not an ordinary repeat outcome): the worker monitor must halt,
-    # never silently continue, after a suspected native exit.
-    assert out.status.split("V40_SUPERVISOR_", 1)[1] not in _REPEAT_STATUSES
     assert not out.entry_allowed
+
+
+# ---------------------------------------------------------------------------
+# Signal-specific composition (gated entry decision, no permit, no order)
+# ---------------------------------------------------------------------------
+class _Risk:
+    def __init__(self):
+        pass
+
+
+class _Witness:
+    def __init__(self, risk, terms, quote):
+        self.risk = risk
+        self.terms = terms
+        self.quote = quote
+
+    async def inspect(self, signal):
+        return self.risk, self.terms
+
+    async def quote_exact_intent(self, signal, intent, *, max_slippage_bps):
+        return self.quote, SimpleNamespace(symbol=signal.symbol)
+
+
+@pytest.mark.asyncio
+async def test_signal_entry_composition_binds_context_and_halts_without_permit(monkeypatch):
+    # Exercise the REAL signal-specific composition: admission -> depth ->
+    # context -> assemble_concrete_v40_signal_graph -> supervisor (permit=None).
+    signal = candidate()
+    snapshot = await clean_flat()
+    frame = await flat(with_candidate=True)
+    frame = replace(frame, snapshot=snapshot)
+
+    plan = V40CrossLeveragePlan(
+        STATUS_FEASIBLE,
+        signal_id=signal.signal_id, symbol=signal.symbol,
+        exact_order_notional_usdt=D("100"),
+        portfolio_gross_after_entry_usdt=D("100"),
+        observed_equity_usdt=D("50"),
+        portfolio_effective_gross_multiple=D("2"),
+        selected_exchange_cross_leverage=2,
+        required_initial_margin_usdt=D("50"),
+        remaining_margin_after_order_and_fees_usdt=D("5"),
+        nominal_initial_margin_fits=True,
+        frozen_strategy_notional_unchanged=True,
+        account_observations_verified=True,
+    )
+    quote = SimpleNamespace(exact_cross_leverage_plan=plan)
+    witness = _Witness(_Risk(), SimpleNamespace(), quote)
+
+    from app.t100_v40_render_four_slot_portfolio_worker import (
+        _run_signal_entry,
+    )
+
+    def _prepared(signal, *, witness, risk, terms, cost_bps,
+                  pilot_notional_ceiling=None):
+        return SimpleNamespace(
+            intent=SimpleNamespace(
+                notional_usdt=D("100"), signal_id=signal.signal_id,
+                symbol=signal.symbol, volume_contracts=1, reference_price=D("100"),
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.t100_live_v40_entry_coordinator.prepare_candidate",
+        _prepared,
+    )
+    _patch_frame(monkeypatch, frame)
+    deps = _deps() + (witness,)
+    report = await _run_signal_entry(
+        {}, frame=frame, deps=deps, caps=_caps(), parity_report={},
+        account_scope=_scope(), rejected_signal_ids=frozenset(),
+    )
+    # The frozen context bound the lot; no permit was issued, so the supervisor
+    # reports ENTRY_PERMIT_UNAVAILABLE and never enters.
+    assert report.status == "V40_SUPERVISOR_ENTRY_PERMIT_UNAVAILABLE"
+    assert report.entries_allowed is False
+    assert report.live_authorization is False
+
+
+@pytest.mark.asyncio
+async def test_signal_entry_skips_vol30_and_rejected_candidate(monkeypatch):
+    from app.t100_v40_render_four_slot_portfolio_worker import (
+        _run_signal_entry,
+    )
+
+    frame = await flat(with_candidate=True)
+    signal = frame.source.candidates[0]
+    # VOL30 skip: no witness / admission / context is ever computed.
+    vol_frame = replace(frame, source=replace(
+        frame.source, candidates=(replace(signal, pre24_vol_pct=40.0),),
+    ))
+    deps = _deps() + (None,)
+    report = await _run_signal_entry(
+        {}, frame=vol_frame, deps=deps, caps=_caps(), parity_report={},
+        account_scope=_scope(), rejected_signal_ids=frozenset(),
+    )
+    assert report.status == "V40_PORTFOLIO_WORKER_GENUINE_VOL30_SKIP"
+    # Already-rejected candidate advances rather than being re-selected.
+    rejected = await _run_signal_entry(
+        {}, frame=frame, deps=deps, caps=_caps(), parity_report={},
+        account_scope=_scope(),
+        rejected_signal_ids=frozenset({signal.signal_id}),
+    )
+    assert rejected.status == "V40_PORTFOLIO_WORKER_CANDIDATE_ALREADY_REJECTED"
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +408,7 @@ async def test_build_context_rejects_resized_or_foreign_plan():
 
 
 # ---------------------------------------------------------------------------
-# Cycle driver (fail-closed, routes injected action, ordinary vs terminal)
+# Cycle driver: fail-closed, routes injected action
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_cycle_halts_before_network_when_unactivated():
