@@ -21,7 +21,7 @@ _SIGNALS_SQL = """
 SELECT id, symbol, p2_at, feature_at, entry_price, stage1_atr7_pct
 FROM public.t100_p2_signals
 WHERE strategy_id = $1 AND eligible_stage2 = true
-  AND p2_at > $2 AND p2_at <= $3
+  AND id > $2 AND p2_at <= $3
 ORDER BY p2_at, id
 """
 
@@ -57,11 +57,13 @@ class PostgresPaperSignalSource:
         self.pool = pool
         self.contract_specs = contract_specs or {}
 
-    async def pending_signals(self, *, after_ts: int, up_to_ts: int) -> list[PaperSignal]:
+    async def pending_signals(
+        self, *, min_signal_id: int, up_to_ts: int,
+    ) -> list[PaperSignal]:
         from datetime import datetime, timezone
         rows = await self.pool.fetch(
             _SIGNALS_SQL, STRATEGY_ID,
-            datetime.fromtimestamp(after_ts, tz=timezone.utc),
+            min_signal_id,
             datetime.fromtimestamp(up_to_ts, tz=timezone.utc),
         )
         signals: list[PaperSignal] = []

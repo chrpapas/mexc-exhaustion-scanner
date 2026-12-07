@@ -33,6 +33,7 @@ from app.t100_v40_admission import (
 )
 from app.t100_v40_discord_events import (
     OpsNotice,
+    send_v40_notice,
     simulated_trade_notice,
 )
 from app.t100_v40_simulated_position import (
@@ -42,6 +43,13 @@ from app.t100_v40_simulated_position import (
 
 MAX_SLOTS = 4
 FEE_RATE = D("0.0008")
+
+# Id-based re-scan window for the signal ingestion cursor. Signals are read by
+# monotonically-increasing ``id`` rather than a bar window, so an out-of-order
+# transaction commit (a lower id committing after a higher id was already read)
+# can never be permanently skipped: the cursor re-scans the last
+# ``SIGNAL_LOOKBACK`` ids and the persisted processed-id set deduplicates.
+SIGNAL_LOOKBACK = 10000
 
 
 class PaperRuntimeHalted(ValueError):
@@ -56,6 +64,11 @@ def _d(value: Any) -> D:
     if not d.is_finite():
         raise PaperRuntimeHalted("PAPER_RUNTIME_NON_FINITE")
     return d
+
+
+def _is_awaitable(value: Any) -> bool:
+    import inspect
+    return inspect.isawaitable(value)
 
 
 @dataclass(frozen=True)
@@ -104,6 +117,7 @@ class PaperPortfolioSnapshot:
     funding_events: int
     last_bar_ts: int
     signal_cursor: int = 0
+    processed_signal_ids: list[int] = field(default_factory=list)
     processed_funding: list[str] = field(default_factory=list)
     positions: list[PaperPositionSnapshot] = field(default_factory=list)
     closed_trades: list[dict] = field(default_factory=list)
@@ -217,6 +231,8 @@ class V40PaperRuntime:
         self.store = store or InMemoryCheckpointStore()
         self.notice_sender = notice_sender
         self.env = env or {}
+        self.notice_cooldown_seconds: float = 60.0
+        self._notice_last_sent: dict[str, float] = {}
         self._positions: dict[str, SimulatedShortPosition] = {}
         self._signal_ids: dict[str, int] = {}
         self._realized_pnl = D(0)
@@ -227,6 +243,7 @@ class V40PaperRuntime:
         self._last_bar_ts: int | None = None
         self._rejection_log: list[dict] = []
         self._signal_cursor: int = 0
+        self._processed_signal_ids: set[int] = set()
         self._processed_funding: set[str] = set()
 
     # ------------------------------------------------------------------
@@ -262,6 +279,7 @@ class V40PaperRuntime:
             funding_events=self._funding_events,
             last_bar_ts=self._last_bar_ts if self._last_bar_ts is not None else 0,
             signal_cursor=self._signal_cursor,
+            processed_signal_ids=sorted(self._processed_signal_ids),
             processed_funding=sorted(self._processed_funding),
             positions=positions,
             closed_trades=list(self._closed_trades),
@@ -277,6 +295,7 @@ class V40PaperRuntime:
             "funding_events": snap.funding_events,
             "last_bar_ts": snap.last_bar_ts,
             "signal_cursor": snap.signal_cursor,
+            "processed_signal_ids": snap.processed_signal_ids,
             "processed_funding": snap.processed_funding,
             "positions": [
                 {
@@ -308,6 +327,7 @@ class V40PaperRuntime:
         self._funding_net = _d(data["funding_net"])
         self._funding_events = int(data["funding_events"])
         self._last_bar_ts = int(data["last_bar_ts"]) or None
+        self._processed_signal_ids = {int(i) for i in data.get("processed_signal_ids", [])}
         self._signal_cursor = int(data.get("signal_cursor", 0))
         self._processed_funding = set(data.get("processed_funding", []))
         self._closed_trades = list(data["closed_trades"])
@@ -369,13 +389,22 @@ class V40PaperRuntime:
     # Admission / open
     # ------------------------------------------------------------------
     def admit(self, signal: PaperSignal, quota: BarQuota | None = None) -> V40Admission:
-        # Exactly-once: skip a signal already processed in a prior run/bar.
-        if signal.signal_id <= self._signal_cursor:
+        # Exactly-once by durable processed-id set (NOT a high-water mark): a
+        # signal whose id committed out of order still gets admitted later, while
+        # a re-delivered id is rejected. The max cursor is retained only for the
+        # lookback re-scan lower bound.
+        if signal.signal_id in self._processed_signal_ids:
             decision = V40Admission("REJECT", "duplicate_signal_id")
             self._rejection_log.append({"signal_id": signal.signal_id,
                                         "symbol": signal.symbol, "reason": decision.reason})
             return decision
-        self._signal_cursor = signal.signal_id
+        self._processed_signal_ids.add(signal.signal_id)
+        self._signal_cursor = max(self._signal_cursor, signal.signal_id)
+        # Bound the set: ids at or below the lookback window are permanently
+        # below the re-scan lower bound, so they can never be re-delivered.
+        cutoff = self._signal_cursor - SIGNAL_LOOKBACK
+        if cutoff > 0 and self._processed_signal_ids:
+            self._processed_signal_ids = {i for i in self._processed_signal_ids if i > cutoff}
         if signal.symbol in self._positions and not self._positions[signal.symbol].closed:
             decision = V40Admission("REJECT", "duplicate_symbol")
             self._rejection_log.append({"signal_id": signal.signal_id,
@@ -504,8 +533,11 @@ class V40PaperRuntime:
             for fill in pos.settle_pending(ts=ts, open_=c[0], quota=quota):
                 _record(symbol, fill)
 
-        # 4. Admissions.
+        # 4. Admissions. The id-cursor source re-delivers already-ingested ids on
+        #    its lookback re-scan; those are skipped silently (not a rejection).
         for signal in signals:
+            if signal.signal_id in self._processed_signal_ids:
+                continue
             self.admit(signal, quota)
 
         # 5. Adverse-first exit decisions.
@@ -598,8 +630,41 @@ class V40PaperRuntime:
         else:
             report.exit_reason = reason
         notice = simulated_trade_notice(report)
-        if notice is not None:
-            self.notice_sender(self.env, notice)
+        if notice is None:
+            return
+        # Notification deduplication: a repeated notice key within the cooldown
+        # window is suppressed (best-effort, never a trading decision).
+        now = self._clock_now()
+        last = self._notice_last_sent.get(notice.key)
+        if last is not None and now - last < self.notice_cooldown_seconds:
+            return
+        self._notice_last_sent[notice.key] = now
+        result = self.notice_sender(self.env, notice)
+        if _is_awaitable(result):
+            # Asynchronous transport (e.g. send_v40_notice): fire-and-forget on
+            # the running loop with best-effort error handling.
+            self._schedule_notice(result)
+
+    @staticmethod
+    def _clock_now() -> float:
+        import time
+        return time.monotonic()
+
+    def _schedule_notice(self, coro: Any) -> None:
+        import asyncio
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No running loop (synchronous scenario replay): the async transport
+            # cannot deliver here; the notice is dropped, never an error.
+            return
+        loop.create_task(self._await_notice(coro))
+
+    async def _await_notice(self, coro: Any) -> None:
+        try:
+            await coro
+        except Exception:  # noqa: BLE001, S110 - notification delivery is best-effort
+            pass
 
     # ------------------------------------------------------------------
     # Report
@@ -790,7 +855,7 @@ class V40PaperRuntime:
 
         Each completed Min30 bar between the persisted cursor (or ``start_ts``)
         and the clock's ``latest_safe_open_ts()`` is processed exactly once:
-        signals are read via ``signal_source.pending_signals(after_ts, up_to_ts)``,
+        signals are read via ``signal_source.pending_signals(min_signal_id, up_to_ts)``,
         candles via ``candle_source.completed_candles(symbols, open_ts)``, and
         funding via ``funding_source.funding(open_ts)``. The portfolio checkpoint
         and the bar/signal/funding cursors are persisted after every bar, so a
@@ -822,7 +887,8 @@ class V40PaperRuntime:
                 )
                 while next_bar <= safe_open:
                     signals = await signal_source.pending_signals(
-                        after_ts=next_bar - 1800, up_to_ts=next_bar,
+                        min_signal_id=self._signal_cursor - SIGNAL_LOOKBACK,
+                        up_to_ts=next_bar,
                     )
                     symbols = {s for s, p in self._positions.items() if not p.closed}
                     symbols.update(s.symbol for s in signals)
@@ -919,6 +985,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         initial_equity=args.initial_equity,
         store=store,
         env=dict(os.environ),
+        notice_sender=send_v40_notice,
     )
     restored = runtime.restore()
     if args.continuous:

@@ -8,6 +8,7 @@ no credentials, no order submission).
 """
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal as D
 
 import pytest
@@ -220,3 +221,41 @@ async def test_runtime_monitor_integration_emits_connection_notices():
     # Failure/recovery notices flowed through the same runtime notice transport.
     assert "v40-conn-failure-WS_DEPTH_MONITOR" in delivered
     assert "v40-conn-recovery-WS_DEPTH_MONITOR" in delivered
+
+
+@pytest.mark.asyncio
+async def test_async_notice_transport_delivers_and_deduplicates():
+    delivered = []
+
+    async def async_sender(env, notice):
+        delivered.append(notice.key)
+        return True
+
+    runtime = V40PaperRuntime(initial_equity=D(2000), notice_sender=async_sender)
+    runtime.notice_cooldown_seconds = 3600  # long window for deterministic dedup
+
+    t = 49 * BAR
+    runtime.admit(make_signal("AAA_USDT", 1, t))  # emits an async entry notice
+    await asyncio.sleep(0)  # drain the scheduled delivery task
+    assert delivered == ["v40-paper-entry-AAA_USDT-1"]
+
+    # A repeated emit of the same notice key within the cooldown is suppressed.
+    runtime._emit("entry", "AAA_USDT", 1, notional=100.0)
+    await asyncio.sleep(0)
+    assert delivered == ["v40-paper-entry-AAA_USDT-1"]  # still exactly one
+
+
+@pytest.mark.asyncio
+async def test_async_notice_delivery_is_best_effort_on_failure():
+    delivered = []
+
+    async def failing_sender(env, notice):
+        delivered.append(notice.key)
+        raise RuntimeError("webhook down")
+
+    runtime = V40PaperRuntime(initial_equity=D(2000), notice_sender=failing_sender)
+    t = 49 * BAR
+    runtime.admit(make_signal("AAA_USDT", 1, t))
+    await asyncio.sleep(0)  # the scheduled task raises, but is swallowed
+    # The notice was attempted exactly once and the error did not propagate.
+    assert delivered == ["v40-paper-entry-AAA_USDT-1"]

@@ -28,11 +28,11 @@ class FakeSignalSource:
         self.deliver_twice = deliver_twice
         self.calls = 0
 
-    async def pending_signals(self, *, after_ts, up_to_ts):
+    async def pending_signals(self, *, min_signal_id, up_to_ts):
         self.calls += 1
         signals = [
             s for s in self.signals_by_bar.get(up_to_ts, [])
-            if after_ts < s.entry_ts <= up_to_ts
+            if s.signal_id > min_signal_id and s.entry_ts <= up_to_ts
         ]
         return signals + signals if self.deliver_twice else signals
 
@@ -107,9 +107,10 @@ async def test_duplicate_signal_delivery_is_processed_once():
         signal_source=signals, candle_source=candles, funding_source=funding,
         clock=FakeClock(t), start_ts=t, wait=NullWait(), max_bars=1,
     )
-    # The second delivery of signal_id=1 is rejected as duplicate_signal_id.
+    # The duplicate delivery is deduplicated by the persisted processed-id set:
+    # the signal is admitted exactly once, never a second fill.
     assert report["open_positions"] == 1
-    assert any(r["reason"] == "duplicate_signal_id" for r in report["rejections"])
+    assert runtime._processed_signal_ids == {1}
 
 
 @pytest.mark.asyncio

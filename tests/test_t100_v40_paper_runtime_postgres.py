@@ -184,7 +184,7 @@ async def test_adapters_against_real_tables(db_pool):
     funding_source = PostgresPaperFundingSource(db_pool)
 
     # 1. Signal source: one eligible Stage2 signal with 49 causal prior bars.
-    signals = await signal_source.pending_signals(after_ts=T - BAR, up_to_ts=T)
+    signals = await signal_source.pending_signals(min_signal_id=0, up_to_ts=T)
     assert len(signals) == 1
     sig = signals[0]
     assert sig.symbol == "PIPPIN_USDT"
@@ -246,7 +246,7 @@ async def test_durable_signal_identity_and_late_arrival(tmp_path, db_pool):
     assert rt2._positions["AAA_USDT"].pending_exit is True
 
     # Re-delivering the SAME signal id is a visible rejection, never a second fill.
-    dup = await signal_source.pending_signals(after_ts=T - BAR, up_to_ts=T)
+    dup = await signal_source.pending_signals(min_signal_id=0, up_to_ts=T)
     assert [s.signal_id for s in dup] == [1]
     decision = rt2.admit(dup[0])
     assert decision.action == "REJECT"
@@ -254,15 +254,89 @@ async def test_durable_signal_identity_and_late_arrival(tmp_path, db_pool):
     assert rt2.open_slots() == 1
 
     # A genuinely new late-arriving signal (higher id) is delivered by the real
-    # source and admitted, never silently discarded.
+    # source and admitted, never silently discarded. The id-cursor query also
+    # returns the already-processed id 1; the processed-id set deduplicates it.
     async with db_pool.acquire() as db:
         await _seed_contract(db, "BBB_USDT")
         await _seed_prior_candles(db, "BBB_USDT", through=T + 2 * BAR)
         await _seed_signal(db, "BBB_USDT", 2, T + 2 * BAR, entry_price=100.0, atr7=6.0)
-    late = await signal_source.pending_signals(after_ts=T + BAR, up_to_ts=T + 2 * BAR)
-    assert [s.signal_id for s in late] == [2]
-    assert rt2.admit(late[0]).action == "ADMIT"
+    late = await signal_source.pending_signals(min_signal_id=0, up_to_ts=T + 2 * BAR)
+    late_ids = [s.signal_id for s in late]
+    assert 1 in late_ids and 2 in late_ids  # both delivered; id 1 is already processed
+    new_signal = next(s for s in late if s.signal_id == 2)
+    assert rt2.admit(new_signal).action == "ADMIT"
     assert rt2.open_slots() == 2
+
+
+@pytest.mark.asyncio
+async def test_out_of_order_commit_does_not_lose_signal(tmp_path, db_pool):
+    """A lower id committing after a higher id must still be ingested.
+
+    Signal 1 (AAA_USDT) is inserted first but held in an uncommitted transaction;
+    signal 2 (BBB_USDT) is inserted second and commits immediately. The runtime
+    ingests id 2 first (id 1 is still invisible), advances its cursor, then id 1
+    commits. The persisted processed-id set (not a high-water mark) must admit
+    id 1 instead of permanently skipping it.
+    """
+    symbol_a, symbol_b = "AAA_USDT", "BBB_USDT"
+    async with db_pool.acquire() as db:
+        for sym in (symbol_a, symbol_b):
+            await _seed_contract(db, sym)
+            await _seed_prior_candles(db, sym, through=T)
+            await _seed_candle(db, sym, T, o=100, h=100, l=100, c=100, amount=20_000)
+            await _seed_candle(db, sym, T + BAR, o=100, h=100, l=100, c=100, amount=20_000)
+
+    # Signal 1 (AAA) inserted first (lowest id) but held uncommitted.
+    conn_a = await db_pool.acquire()
+    await conn_a.execute("BEGIN")
+    await conn_a.execute(
+        """
+        INSERT INTO public.t100_p2_signals
+            (strategy_id, symbol, p2_at, feature_at, entry_price,
+             scanner_risk_tier, physical_episode_seq, stage_no,
+             stage1_atr7_pct, eligible_stage2)
+        VALUES ($1, $2, $3, $4, 100.0, 'standard', 1, 2, 6.0, true)
+        """,
+        STRATEGY_ID, symbol_a, _dt(T), _dt(T - BAR),
+    )
+
+    # Signal 2 (BBB) inserted second (higher id) and committed immediately.
+    async with db_pool.acquire() as db:
+        await _seed_signal(db, symbol_b, 2, T, entry_price=100.0, atr7=6.0)
+
+    signal_source = PostgresPaperSignalSource(db_pool, contract_specs={
+        symbol_a: {"contractSize": 1, "volUnit": 1, "minVol": 1, "maxVol": 10000},
+        symbol_b: {"contractSize": 1, "volUnit": 1, "minVol": 1, "maxVol": 10000},
+    })
+    candle_source = PostgresPaperCandleSource(db_pool)
+    funding_source = PostgresPaperFundingSource(db_pool)
+
+    store = JsonFileCheckpointStore(str(tmp_path / "ck.json"))
+    rt = V40PaperRuntime(initial_equity=D(2000), store=store)
+
+    # First run: only id 2 is visible; id 1 is still uncommitted.
+    await rt.run_continuous(
+        signal_source=signal_source, candle_source=candle_source,
+        funding_source=funding_source, clock=_FakeClock(T),
+        start_ts=T, wait=_NullWait(), max_bars=1,
+    )
+    assert 2 in rt._processed_signal_ids
+    assert 1 not in rt._processed_signal_ids
+
+    # Commit id 1 after the cursor has already advanced past 2.
+    await conn_a.execute("COMMIT")
+    await db_pool.release(conn_a)
+
+    # Second run: the late-committed id 1 is re-scanned by the lookback and
+    # admitted via the persisted processed-id set — never lost.
+    await rt.run_continuous(
+        signal_source=signal_source, candle_source=candle_source,
+        funding_source=funding_source, clock=_FakeClock(T + BAR),
+        start_ts=T, wait=_NullWait(), max_bars=1,
+    )
+    assert 1 in rt._processed_signal_ids  # out-of-order commit did not lose id 1
+    assert 2 in rt._processed_signal_ids
+    assert set(rt._positions) == {symbol_a, symbol_b}
 
 
 # ---------------------------------------------------------------------------

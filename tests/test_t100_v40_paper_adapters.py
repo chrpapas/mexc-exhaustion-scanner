@@ -66,7 +66,7 @@ async def test_signal_source_adapter_builds_paper_signals():
     source = PostgresPaperSignalSource(pool, contract_specs={
         "PIPPIN_USDT": {"contractSize": 0.01, "volUnit": 1, "minVol": 1, "maxVol": 10000},
     })
-    signals = await source.pending_signals(after_ts=T - BAR, up_to_ts=T)
+    signals = await source.pending_signals(min_signal_id=0, up_to_ts=T)
     assert len(signals) == 1
     sig = signals[0]
     assert sig.symbol == "PIPPIN_USDT"
@@ -77,9 +77,9 @@ async def test_signal_source_adapter_builds_paper_signals():
     assert len(sig.prior_bars) == 49
     assert sig.contract_size == "0.01"
     assert sig.max_volume == "10000"
-    # The signal query filters by strategy id and the p2_at window (as datetimes).
+    # The signal query filters by strategy id, the id cursor, and p2_at <= up_to_ts.
     assert pool.queries[0][0] == "fetch"
-    assert pool.queries[0][2] == (STRATEGY_ID, _dt(T - BAR), _dt(T))
+    assert pool.queries[0][2] == (STRATEGY_ID, 0, _dt(T))
 
 
 @pytest.mark.asyncio
