@@ -143,6 +143,8 @@ def _env(**overrides):
         "T100_V40_EXECUTOR_RUNTIME_DSN": "postgresql://r2:pw@h/runtime",
         "T100_V40_PORTFOLIO_WRITER_DSN": "postgresql://r3:pw@h/writer",
         "T100_V40_ACCOUNT_SCOPE_SHA256": _scope(),
+        # Operator pin of the dedicated sub-account UID (fixture UID).
+        "T100_V40_ACCOUNT_UID_SHA256": hashlib.sha256(b"73000001").hexdigest(),
         "T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE": str(_LEVERAGE),
         "T100_V40_PORTFOLIO_MAX_ORDER_USDT": "10000",
         "T100_V40_PORTFOLIO_MAX_TOTAL_USDT": "40000",
@@ -400,9 +402,9 @@ def test_d5_scope_pin_match_is_credential_consistency_not_account_identity():
     assert out.status == "V40_PORTFOLIO_WORKER_RELEASE_CONFIG_VERIFIED"
     assert out.release_config_verified is True
     assert out.credential_scope_consistent is True
-    # No independent venue-account (UID / sub-account) evidence exists.
+    # Configuration alone never claims the venue account; only a cycle whose
+    # witness verified the signed UID binding does (test_t100_v40_account_binding).
     assert out.account_identity_verified is False
-    assert "VENUE_ACCOUNT_IDENTITY_EVIDENCE" in worker.UNRESOLVED_DEPENDENCIES
 
 
 @pytest.mark.parametrize("scope,status", [

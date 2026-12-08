@@ -13,7 +13,9 @@ separated roles with the real operator modules, in the order production needs:
 3. apply ``t100_v40_signal_reader_role_provision.grant_sql()``;
 4. ``Database.migrate()`` again applies 045..end;
 5. apply the hash-pinned runtime grants template
-   (``t100_live_role_setup.pinned_grants()``).
+   (``t100_live_role_setup.pinned_grants()``);
+6. apply the 031/032 four-slot journal runtime grants exactly as the
+   operator module ``t100_v40_journal_runtime_grants`` defines them.
 
 The schema is reset to empty afterwards so other real-PG suites, which apply
 their own migration subsets, are unaffected.
@@ -66,6 +68,7 @@ async def provision_full_schema(*, extra_grants: tuple[str, ...] = ()) -> dict[s
     """Fresh schema + every repository migration + operator role grants."""
     from app.db import Database
     from app.t100_live_role_setup import pinned_grants
+    from app.t100_v40_journal_runtime_grants import GRANTS as JOURNAL_GRANTS
     from app.t100_v40_signal_reader_role_provision import grant_sql
 
     await reset_public_schema()
@@ -110,6 +113,8 @@ async def provision_full_schema(*, extra_grants: tuple[str, ...] = ()) -> dict[s
     conn = await _owner()
     try:
         await conn.execute(pinned_grants())
+        for statement in JOURNAL_GRANTS:
+            await conn.execute(statement)
         for statement in extra_grants:
             await conn.execute(statement)
     finally:

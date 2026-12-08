@@ -357,8 +357,11 @@ entering a later candidate. The exact-lot CROSS plan is evaluated at the configu
 portfolio, leverage-capacity or modeled-SL75 daily-loss limits halts precisely
 (`V40_PORTFOLIO_WORKER_FROZEN_LOT_EXCEEDS_RISK_LIMIT_HALT`); it is never resized. An injected
 stop preflight must be bound to the graph's own ledger pool, signer and public client.
-Unresolved dependencies, each failing closed: venue-account identity evidence (scope pin and
-signed key-info `accessKey` prove credential consistency only, not the MEXC UID/sub-account);
+Account binding: besides the scope pin and the signed key-info `accessKey`, the witness reads
+the signed Spot V3 `GET /api/v3/uid` at the start and end of every capture and requires it to
+match the operator pin `T100_V40_ACCOUNT_UID_SHA256`; `account_identity_verified` is True only for
+cycles where that held (`app/t100_v40_account_uid_binding.py`). Enrolling the correct dedicated
+sub-account UID is an operator step. Unresolved dependencies, each failing closed:
 native-stop amendment certification (`LIVE_NATIVE_STOP_AMENDMENT_STATUS` stays uncertified, so
 stop tightening is unreachable); child-order splitting (the live path places one order, so a
 frozen lot above the contract's current maxVol halts with

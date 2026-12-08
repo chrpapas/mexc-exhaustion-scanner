@@ -65,6 +65,7 @@ class V40OwnedCrossCandidateWitness:
         max_book_age_ms:int=1500,
         operator_max_cross_leverage:int=5,
         required_cross_leverage:int|None=None,
+        read_account_binding:Callable[[],Awaitable[Any]]|None=None,
     )->None:
         if (
             type(ledger) is not PostgresFourSlotLedgerReader
@@ -81,6 +82,8 @@ class V40OwnedCrossCandidateWitness:
             or not callable(getattr(public,"get",None))
             or not callable(read_key_permissions)
             or not callable(read_daily_loss)
+            or (read_account_binding is not None
+                and not callable(read_account_binding))
             or not callable(clock_ms)
             or type(max_book_age_ms) is not int
             or not 0<max_book_age_ms<=2000
@@ -112,6 +115,30 @@ class V40OwnedCrossCandidateWitness:
         # account's short-CROSS setting must equal it and the exact-lot plan
         # is evaluated at it (never a cheaper, unconfigured leverage).
         self.required_cross_leverage=required_cross_leverage
+        # Signed GET /api/v3/uid against the operator UID pin, read at the
+        # start and the end of every capture. True only for the last capture.
+        self.read_account_binding=read_account_binding
+        self.account_binding_verified=False
+
+    async def _require_account_binding(self)->None:
+        from app.t100_v40_account_uid_binding import (
+            STATUS_BOUND,V40AccountUidBinding,
+        )
+        try:
+            bound=await self.read_account_binding()
+        except Exception:
+            bound=None
+        if (
+            type(bound) is not V40AccountUidBinding
+            or bound.status!=STATUS_BOUND
+            or bound.account_uid_bound is not True
+            or bound.entry_allowed is not False
+            or bound.live_authorization is not False
+            or bound.mexc_posts!=0
+        ):
+            raise V40OwnedCrossCandidateHalted(
+                "V40_OWNED_CROSS_ACCOUNT_UID_BINDING_NOT_VERIFIED"
+            )
 
     async def _public(self,path:str,params:dict[str,str]|None)->dict[str,Any]:
         try:
@@ -175,6 +202,9 @@ class V40OwnedCrossCandidateWitness:
             raise V40OwnedCrossCandidateHalted(
                 "V40_OWNED_CROSS_GENUINE_SIGNAL_REQUIRED"
             )
+        self.account_binding_verified=False
+        if self.read_account_binding is not None:
+            await self._require_account_binding()
         key=await self.read_key_permissions()
         daily=await self.read_daily_loss()
         if (
@@ -358,6 +388,10 @@ class V40OwnedCrossCandidateWitness:
             raise V40OwnedCrossCandidateHalted(
                 "V40_OWNED_CROSS_CANDIDATE_CONFIG_OR_ACCOUNT_DRIFT"
             ) from None
+        if self.read_account_binding is not None:
+            # Closing bookend: the same pinned account after every GET above.
+            await self._require_account_binding()
+            self.account_binding_verified=True
         if (
             self.required_cross_leverage is not None
             and configured_leverage!=self.required_cross_leverage

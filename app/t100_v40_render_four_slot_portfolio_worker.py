@@ -27,15 +27,18 @@ reported precisely, never as a possible order POST.
 
 Configuration inputs are operator-supplied and only validated for format and
 range (caps, leverage) or consistency (scope pin, frozen lot versus caps);
-they are not independently verified venue facts. Unresolved dependencies
+they are not independently verified venue facts.
+
+Account binding: ``T100_V40_ACCOUNT_SCOPE_SHA256`` must equal
+sha256(``MEXC_API_KEY``), the signed key-info ``accessKey`` must equal that key
+with futures order-write scope, and the signed ``GET /api/v3/uid`` must match
+``T100_V40_ACCOUNT_UID_SHA256`` at the start and end of every witness capture.
+``account_identity_verified`` is True only for a cycle whose witness verified
+that binding. Choosing the right UID (the dedicated V40 sub-account, never
+BOXWAVE) remains an operator enrolment step. Unresolved dependencies
 (``UNRESOLVED_DEPENDENCIES``), each of which fails closed and none of which
 is claimed resolved:
 
-* VENUE_ACCOUNT_IDENTITY_EVIDENCE: ``T100_V40_ACCOUNT_SCOPE_SHA256`` must equal
-  sha256(``MEXC_API_KEY``) and the candidate witness requires the signed
-  key-info ``accessKey`` to equal that key with futures order-write scope.
-  That proves credential consistency only; no endpoint used here returns a
-  verifiable MEXC account (UID / sub-account) identity.
 * NATIVE_STOP_AMENDMENT_CERTIFICATION: see ``CURRENT_STOP_PREFLIGHT``.
 * CHILD_ORDER_SPLITTING: the live path submits ONE order per entry. A frozen
   lot above the contract's current maxVol (the historical replay split such
@@ -63,6 +66,7 @@ SOURCE_DSN = "T100_V40_SIGNAL_READER_DSN"
 LEDGER_DSN = "T100_V40_EXECUTOR_RUNTIME_DSN"
 WRITER_DSN = "T100_V40_PORTFOLIO_WRITER_DSN"
 ACCOUNT_SCOPE_KEY = "T100_V40_ACCOUNT_SCOPE_SHA256"
+ACCOUNT_UID_KEY = "T100_V40_ACCOUNT_UID_SHA256"
 LEVERAGE_KEY = "T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE"
 MAX_ORDER_KEY = "T100_V40_PORTFOLIO_MAX_ORDER_USDT"
 MAX_TOTAL_KEY = "T100_V40_PORTFOLIO_MAX_TOTAL_USDT"
@@ -72,7 +76,6 @@ INTERVAL_SECONDS = 15
 FEE_RESERVE_RATIO = D("0.02")
 
 UNRESOLVED_DEPENDENCIES: tuple[str, ...] = (
-    "VENUE_ACCOUNT_IDENTITY_EVIDENCE",
     "NATIVE_STOP_AMENDMENT_CERTIFICATION",
     "CHILD_ORDER_SPLITTING",
     "LIVE_MUTATION_PERMIT",
@@ -235,6 +238,9 @@ def validate_portfolio_config(env: Mapping[str, str]) -> V40PortfolioWorkerStatu
         return _redact(
             "V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_PIN_KEY_FINGERPRINT_MISMATCH"
         )
+    from app.t100_v40_account_uid_binding import valid_uid_pin
+    if not valid_uid_pin(env.get(ACCOUNT_UID_KEY)):
+        return _redact("V40_PORTFOLIO_WORKER_ACCOUNT_UID_PIN_FORMAT_INVALID")
     leverage_raw = env.get(LEVERAGE_KEY, "")
     if (
         type(leverage_raw) is not str or not leverage_raw.isdecimal()
@@ -444,7 +450,10 @@ async def run_portfolio_cycle(
                 release_config_verified=True,
                 order_post_may_have_occurred=True,
             ), configured)
-        return _with_gate_evidence(outcome, configured)
+        # A synthetic action never carries account identity evidence.
+        return _with_gate_evidence(
+            replace(outcome, account_identity_verified=False), configured,
+        )
     return _with_gate_evidence(await _run_real_portfolio_cycle(
         env, deps=deps, frozen_rejections=frozen_rejections,
     ), configured)
@@ -453,11 +462,12 @@ async def run_portfolio_cycle(
 def _with_gate_evidence(
     status: V40PortfolioWorkerStatus, configured: V40PortfolioWorkerStatus,
 ) -> V40PortfolioWorkerStatus:
-    """Carry the gate's evidence level; account identity is never claimed."""
+    """Carry the gate's evidence level. Account identity is claimed only when
+    this cycle's candidate witness verified the signed UID binding."""
     return replace(
         status,
         credential_scope_consistent=configured.credential_scope_consistent,
-        account_identity_verified=False,
+        account_identity_verified=status.account_identity_verified is True,
     )
 
 
@@ -666,6 +676,43 @@ async def _run_signal_entry(
     account_scope: str,
     frozen_rejections: frozenset[V40FrozenRejection],
 ) -> V40PortfolioWorkerStatus:
+    """Signal-specific decision; identity is claimed only when THIS cycle's
+    witness verified the signed UID binding (its flag resets per capture)."""
+    if type(deps) is not _WorkerDependencies:
+        raise ValueError("V40_PORTFOLIO_WORKER_DEPENDENCIES_UNRESOLVED")
+    if witness is None:
+        # One witness for 0..3 slots: a coordinator-verified FLAT account or
+        # 1..3 recovered protected slots, planned at the configured leverage
+        # and bound to the pinned account UID. Construction performs no I/O.
+        witness = await _build_witness(
+            env, source_pool=deps.source_pool, ledger_pool=deps.ledger_pool,
+            client=deps.client, probe=deps.probe, public_get=deps.public_get,
+            caps=caps,
+        )
+    status = await _signal_entry_decision(
+        env, frame=frame, deps=deps, witness=witness, caps=caps,
+        parity_report=parity_report, account_scope=account_scope,
+        frozen_rejections=frozen_rejections,
+    )
+    return replace(
+        status,
+        account_identity_verified=(
+            getattr(witness, "account_binding_verified", False) is True
+        ),
+    )
+
+
+async def _signal_entry_decision(
+    env: Mapping[str, str],
+    *,
+    frame: Any,
+    deps: _WorkerDependencies,
+    witness: Any,
+    caps: Any,
+    parity_report: dict[str, Any],
+    account_scope: str,
+    frozen_rejections: frozenset[V40FrozenRejection],
+) -> V40PortfolioWorkerStatus:
     """Frozen strategy decision for one candidate with 0..3 occupied slots.
 
     Every outcome is a worker-native status carrying the decision output;
@@ -720,14 +767,6 @@ async def _run_signal_entry(
                 signal, action="SKIP", reason="vol_ge_30",
             ),
             **observed,
-        )
-    if witness is None:
-        # One witness for 0..3 slots: a coordinator-verified FLAT account or
-        # 1..3 recovered protected slots, planned at the configured leverage.
-        witness = await _build_witness(
-            env, source_pool=deps.source_pool, ledger_pool=deps.ledger_pool,
-            client=deps.client, probe=deps.probe, public_get=deps.public_get,
-            caps=caps,
         )
     try:
         risk, terms = await witness.inspect(signal)
@@ -876,6 +915,13 @@ async def _build_witness(
             client=public_get,
         )
 
+    async def _account_binding():
+        from app.t100_v40_account_uid_binding import read_v40_account_uid_binding
+        return await read_v40_account_uid_binding(
+            key=env["MEXC_API_KEY"], secret=env["MEXC_API_SECRET"],
+            pinned_uid_sha256=env.get(ACCOUNT_UID_KEY, ""), client=public_get,
+        )
+
     async def _daily_loss():
         reader = V40HistoryGetOnly(
             public_get, api_key=env["MEXC_API_KEY"],
@@ -892,6 +938,7 @@ async def _build_witness(
         clock_ms=lambda: int(_now_ms()),
         operator_max_cross_leverage=caps.leverage,
         required_cross_leverage=caps.leverage,
+        read_account_binding=_account_binding,
     )
 
 

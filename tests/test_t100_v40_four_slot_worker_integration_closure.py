@@ -127,10 +127,13 @@ class _Venue:
     def __init__(self, *, equity="10000", available="8000", leverage=3,
                  key_access=_API_KEY,
                  permissions="CONTRACT_ACCOUNT_READ,CONTRACT_DEAL_READ,"
-                             "CONTRACT_DEAL_WRITE"):
+                             "CONTRACT_DEAL_WRITE",
+                 uid="73000001", uid_sequence=None):
         self.equity, self.available = equity, available
         self.leverage = leverage
         self.key_access, self.permissions = key_access, permissions
+        self.uids = list(uid_sequence) if uid_sequence else None
+        self.uid = uid
         self.requests = []
         self.posts = []
 
@@ -172,6 +175,10 @@ class _Venue:
                 "accessKey": self.key_access, "status": "VALID",
                 "remainingValidity": -999, "permissions": self.permissions,
             })
+        if path.startswith("/api/v3/uid?"):
+            assert headers == {"X-MEXC-APIKEY": _API_KEY}
+            uid = self.uids.pop(0) if self.uids else self.uid
+            return _Resp({"uid": uid})
         if path == "/api/v1/private/position/list/history_positions":
             page = dict(params)["page_num"]
             return _Resp(_envelope({
@@ -371,7 +378,8 @@ async def test_i1_first_entry_from_verified_flat_account_then_one_to_three_slots
         assert venue.posts == []
         assert out.order_post_may_have_occurred is False
         assert out.entry_allowed is False and out.live_authorization is False
-        assert out.account_identity_verified is False
+        # Signed GET /api/v3/uid matched the operator UID pin this cycle.
+        assert out.account_identity_verified is True
 
 
 @pytest.mark.asyncio
@@ -1034,7 +1042,7 @@ async def test_i4_api_key_identity_evidence_failure_halts_precisely(
 
 
 @pytest.mark.asyncio
-async def test_i4_all_available_identity_evidence_still_not_account_identity(
+async def test_i4_account_identity_comes_only_from_the_signed_uid_binding(
     monkeypatch,
 ):
     venue = _Venue()
@@ -1042,10 +1050,12 @@ async def test_i4_all_available_identity_evidence_still_not_account_identity(
     _owned_account_risk(monkeypatch, slots=0)
     _FramePin(monkeypatch, await _frame(0, (candidate(),)))
     out = await run_portfolio_cycle(_consistent_env())
-    # Scope pin == sha256(key), key-info accessKey == key with write scope and
-    # a bookended flat inventory all passed; none identifies the MEXC account.
+    # Scope pin == sha256(key) and key-info accessKey == key prove credential
+    # consistency; the signed /api/v3/uid matching the operator pin binds the
+    # key to the pinned account. Enrolling the right UID is an operator step.
     assert "/api/v3/apiKeyInfo" in venue.requests
+    assert "/api/v3/uid" in venue.requests
     assert out.credential_scope_consistent is True
-    assert out.account_identity_verified is False
-    assert "VENUE_ACCOUNT_IDENTITY_EVIDENCE" in worker.UNRESOLVED_DEPENDENCIES
+    assert out.account_identity_verified is True
+    assert "VENUE_ACCOUNT_IDENTITY_EVIDENCE" not in worker.UNRESOLVED_DEPENDENCIES
     assert "NATIVE_STOP_AMENDMENT_CERTIFICATION" in worker.UNRESOLVED_DEPENDENCIES

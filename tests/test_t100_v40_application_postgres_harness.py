@@ -64,11 +64,21 @@ async def test_full_migration_chain_and_role_isolation_on_fresh_schema():
                     (lease_name,holder_id,fencing_token,lease_expires_at)
                     VALUES ('t100-live-executor','harness',1,
                             clock_timestamp()+interval '1 minute')""")
-            # Phase-1 finding: no repository grant lets the runtime role use
-            # the 031/032 four-slot journal (the claim-journal migration says
-            # V40_JOURNAL_031_032_CREATED_WITHOUT_RUNTIME_GRANTS).
+            # The operator journal grants: SELECT/INSERT on the 031/032
+            # journal, UPDATE(state, updated_at) only, never DELETE.
+            async with runtime.acquire() as conn:
+                assert await conn.fetchval(
+                    "SELECT count(*) FROM public.t100_live_v40_slot_reservations",
+                ) == 0
+                assert await conn.fetchval(
+                    "SELECT count(*) FROM public.t100_live_v40_dispatch_claims",
+                ) == 0
             assert await _denied(
-                runtime, "SELECT count(*) FROM public.t100_live_v40_slot_reservations",
+                runtime, "DELETE FROM public.t100_live_v40_slot_reservations",
+            )
+            assert await _denied(
+                runtime,
+                "UPDATE public.t100_live_v40_slot_reservations SET symbol='X_USDT'",
             )
         finally:
             await reader.close()
