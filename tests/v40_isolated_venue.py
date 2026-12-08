@@ -144,6 +144,9 @@ class IsolatedMexcVenue:
         self.taker_fee_rate = D(taker_fee_rate)
         self.price_protection = D(price_protection)
         self.position_mode = 1
+        # Unverified real-venue semantics, selectable per test.
+        self.stop_aggregation = "per_order"      # per_order | merge | replace
+        self.stop_trigger_scope = "own_vol"      # own_vol | position
         self.contracts: dict[str, Contract] = {}
         self.books: dict[str, Book] = {}
         self.last: dict[str, D] = {}
@@ -406,8 +409,32 @@ class IsolatedMexcVenue:
             filled=filled, value=value, leverage=leverage, stop_loss=stop_loss,
         )
         if stop_loss is not None and filled > 0:
-            self._place_stop(position, filled, stop_loss, int(order["orderId"]))
+            self._attach_stop(position, filled, stop_loss, int(order["orderId"]))
         return order
+
+    def _attach_stop(self, position: Position, filled: D, price: D, order_id: int) -> None:
+        """Attached TP/SL on a later order into an already protected position.
+
+        Real MEXC behaviour here is NOT verified. ``stop_aggregation`` models
+        the candidate behaviours the application must survive:
+        per_order (one stop per child), merge (the venue folds the new volume
+        into the existing stop and re-prices it), replace (the new stop
+        cancels the previous one: an under-coverage hazard).
+        """
+        existing = [
+            s for s in self.stops.values()
+            if s["positionId"] == position.position_id and s["state"] == STOP_UNTRIGGERED
+        ]
+        if existing and self.stop_aggregation == "merge":
+            stop = existing[0]
+            stop.update(vol=_num(D(str(stop["vol"])) + filled),
+                        stopLossPrice=_num(price), version=stop["version"] + 1,
+                        updateTime=self.now_ms())
+            return
+        if existing and self.stop_aggregation == "replace":
+            for stop in existing:
+                stop.update(state=STOP_CANCELLED, isFinished=1, updateTime=self.now_ms())
+        self._place_stop(position, filled, price, order_id)
 
     def _close_short(self, body: dict[str, Any], *, reference: D | None = None) -> dict[str, Any]:
         symbol = body["symbol"]
@@ -479,6 +506,8 @@ class IsolatedMexcVenue:
             stop["state"] = STOP_INVALIDATED
             return stop["id"]
         vol = min(D(str(stop["vol"])), position.hold_vol)
+        if self.stop_trigger_scope == "position":
+            vol = position.hold_vol                 # one trigger closes all
         order = self._close_short(
             {"symbol": stop["symbol"], "vol": str(vol), "price": str(price)},
             reference=price,

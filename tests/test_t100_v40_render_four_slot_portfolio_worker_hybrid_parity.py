@@ -407,6 +407,29 @@ async def test_hybrid_lots_match_pinned_fills_and_child_orders(
     assert checked == Counter(single_order=86, child_orders=12, passthrough=10)
 
 
+def test_hybrid_child_order_counts_match_logical_position_split(
+    frozen_archive, capital_2000, specs,
+):
+    """Every pinned HYBRID entry child count equals the live child split."""
+    from app.t100_v40_logical_position import plan_child_volumes
+
+    children = {
+        _key(c): c for c in capital_2000["current_lot_child_orders.csv"]
+        if c["kind"] == "entry"
+    }
+    checked = Counter()
+    for key, row in children.items():
+        spec = specs[key[0]]
+        split = plan_child_volumes(
+            D(row["qty_contracts"]), min_vol=D(str(spec["minVol"])),
+            max_vol=D(str(spec["maxVol"])), vol_unit=D(str(spec["volUnit"])),
+        )
+        assert sum(split) == D(row["qty_contracts"])
+        assert len(split) == int(row["children"])
+        checked["multi" if len(split) > 1 else "single"] += 1
+    assert checked == Counter(single=86, multi=12)
+
+
 # ---------------------------------------------------------------------------
 # Occupied-slot admission and marked exposure (capital 2000, pinned exits)
 # ---------------------------------------------------------------------------
