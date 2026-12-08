@@ -115,6 +115,7 @@ class Position:
             ),
             "liquidatePrice": 0, "oim": _num(margin), "im": _num(margin),
             "holdFee": _num(self.funding), "realised": _num(self.realised),
+            "totalFee": _num(self.fees),
             "leverage": self.leverage, "createTime": self.created_ms,
             "updateTime": self.updated_ms or self.created_ms,
             "autoAddIm": False,

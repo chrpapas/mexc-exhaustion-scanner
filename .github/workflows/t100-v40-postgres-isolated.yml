@@ -76,3 +76,11 @@ jobs:
         run: python -m unittest -v tests.test_t100_live_v40_postgres_integration tests.test_t100_live_shared_postgres_integration
       - name: Verify concrete paper-runtime adapters and continuous CLI against real PostgreSQL
         run: python -m pytest -q tests/test_t100_v40_paper_runtime_postgres.py
+      - name: Install the application package for the integrated V40 application tests
+        run: python -m pip install .
+      - name: Verify the integrated V40 application, logical positions and full schema
+        run: >-
+          python -m pytest -q
+          tests/test_t100_v40_application_postgres_harness.py
+          tests/test_t100_v40_logical_position_execution.py
+          tests/test_t100_v40_portfolio_application.py

@@ -374,7 +374,19 @@ rejections — the 2 archived duplicates occurred with four slots full and are l
 `FOUR_SLOTS_OCCUPIED`, because the supervisor checks capacity first; marked exposure bounded
 only; exits/funding/trims evidence counts only).
 
+**Integrated application (`app/t100_v40_portfolio_application.py`).** One fenced cycle composes
+the account guard (signed UID binding), management of logical positions (migration 048;
+`app/t100_v40_logical_position*.py`: one logical position and one trailing state per symbol over
+child orders with per-child attached stops, aggregate-coverage checks, delayed forced exits,
+restart recovery), funding/equity accounting, the frozen risk-trim decision and the frozen entry
+decision, executing only with a typed portfolio permit (none exists while the release statuses are
+uncertified). Tested through successive cycles on real PostgreSQL with the isolated HTTP venue.
+Runbook, setup order, release workflow and remaining blockers:
+`deploy/README.v40-portfolio-application.md`.
+
 Tests: `test_t100_v40_render_connected_portfolio_worker.py`,
+`test_t100_v40_portfolio_application.py`, `test_t100_v40_logical_position_execution.py`,
+`test_t100_v40_logical_position.py`, `test_t100_v40_isolated_venue.py`,
 `test_t100_v40_render_four_slot_portfolio_worker.py`,
 `test_t100_v40_four_slot_worker_integration_closure.py`,
 `test_t100_v40_render_four_slot_portfolio_worker_hybrid_parity.py`,

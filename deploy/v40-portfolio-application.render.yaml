@@ -1,0 +1,74 @@
+# Isolated V40 four-slot portfolio application (ONE new background worker).
+#
+# Deploy as a SEPARATE Blueprint (path: deploy/v40-portfolio-application.render.yaml).
+# Never sync the repository-root render.yaml for this. It does not adopt or
+# alter the scanner, the T100 paper trader, the V40 paper runtime, the
+# guardians, BOXWAVE, or any existing database definition.
+#
+# Default state is fail-closed and cannot submit orders:
+#   - T100_V40_PORTFOLIO_APPLICATION_ENABLED=false  (worker exits at start)
+#   - paper mode, kill switch on, order API disabled
+#   - the code's release statuses (portfolio release, exchange adapter,
+#     native-stop amendment) are uncertified, so no portfolio permit exists.
+# Read deploy/README.v40-portfolio-application.md BEFORE the first deploy.
+services:
+  - type: worker
+    name: mexc-v40-portfolio-application
+    runtime: python
+    plan: starter
+    region: frankfurt
+    repo: https://github.com/chrpapas/mexc-exhaustion-scanner.git
+    branch: integration/t100-v40-live-signal-intake-20261108
+    autoDeployTrigger: off
+    buildCommand: pip install .
+    startCommand: python -m app.t100_v40_portfolio_application --run
+    maxShutdownDelaySeconds: 60
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.11"
+      - key: T100_V40_PORTFOLIO_APPLICATION_ENABLED
+        value: "false"
+      - key: T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED
+        value: "false"
+      - key: T100_V40_ACCOUNT_PROFILE
+        value: DEDICATED_WEB_PILOT
+      # Hard non-authorizing execution boundary (see runbook, release workflow).
+      - key: T100_EXECUTION_MODE
+        value: paper
+      - key: TRADING_MODE
+        value: paper
+      - key: T100_LIVE_KILL_SWITCH
+        value: "true"
+      - key: T100_LIVE_ORDER_API_ENABLED
+        value: "false"
+      - key: EXECUTION_ENABLED
+        value: "false"
+      # Operator limits (validated for format/range; must carry the frozen lot).
+      - key: T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE
+        value: "3"
+      - key: T100_V40_PORTFOLIO_MAX_ORDER_USDT
+        sync: false
+      - key: T100_V40_PORTFOLIO_MAX_TOTAL_USDT
+        sync: false
+      - key: T100_V40_PORTFOLIO_MAX_DAILY_LOSS_USDT
+        sync: false
+      # Separated SQL roles; all three DSNs must differ (sslmode=require).
+      - key: T100_V40_SIGNAL_READER_DSN        # t100_v40_signal_reader, read-only
+        sync: false
+      - key: T100_V40_EXECUTOR_RUNTIME_DSN     # t100_live_executor_runtime, read-only session
+        sync: false
+      - key: T100_V40_PORTFOLIO_WRITER_DSN     # t100_live_executor_runtime, read-write
+        sync: false
+      # Dedicated V40 sub-account key (never BOXWAVE) and its pins.
+      - key: MEXC_API_KEY
+        sync: false
+      - key: MEXC_API_SECRET
+        sync: false
+      - key: T100_V40_ACCOUNT_SCOPE_SHA256     # sha256(MEXC_API_KEY)
+        sync: false
+      - key: T100_V40_ACCOUNT_UID_SHA256       # sha256(sub-account UID)
+        sync: false
+      - key: T100_V40_DISCORD_WEBHOOK_URL
+        sync: false
+      - key: LOG_LEVEL
+        value: INFO

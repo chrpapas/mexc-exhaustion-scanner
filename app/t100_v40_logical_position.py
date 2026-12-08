@@ -77,6 +77,23 @@ def plan_child_volumes(
     return children
 
 
+def frozen_risk_trim_notional(*, equity: D, gross: D, cost_bps: D) -> D:
+    """Frozen prior-close shock-buffer trim (replay_v12.risk_open), marked USDT.
+
+    Same arithmetic as ``V40PaperRuntime._apply_risk_trim``: with
+    b = 0.20 + 1.20 / (5 x 0.95) and the fee+cost rate, the portfolio must
+    shed min(gross, max(0, (b*gross - 0.998*equity) / (b - cost_rate))).
+    """
+    equity, gross, cost_bps = map(_dec, (equity, gross, cost_bps))
+    if gross <= 0:
+        return D(0)
+    if equity <= 0:
+        return gross
+    b = D("0.20") + D("1.20") / (D(5) * D("0.95"))
+    cost_rate = D("0.0008") + cost_bps / D(10000)
+    return min(gross, max(D(0), (b * gross - equity * D("0.998")) / (b - cost_rate)))
+
+
 @dataclass(frozen=True)
 class ProtectionAssessment:
     status: str
