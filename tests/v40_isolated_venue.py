@@ -145,6 +145,9 @@ class IsolatedMexcVenue:
         self.taker_fee_rate = D(taker_fee_rate)
         self.price_protection = D(price_protection)
         self.position_mode = 1
+        self.uid_sequence: list[str] = []          # successive /api/v3/uid answers
+        self.risk_max_leverage: int | None = None  # account tier cap (None: contract)
+        self.funding_count_lie = 0                 # inflate funding totalCount
         # Unverified real-venue semantics, selectable per test.
         self.stop_aggregation = "per_order"      # per_order | merge | replace
         self.stop_trigger_scope = "own_vol"      # own_vol | position
@@ -615,7 +618,8 @@ class IsolatedMexcVenue:
         if not self._verify_spot(request):
             return httpx.Response(401, json={"code": 700002, "msg": "Signature invalid"})
         if path == "/api/v3/uid":
-            return httpx.Response(200, json={"uid": self.uid})
+            uid = self.uid_sequence.pop(0) if self.uid_sequence else self.uid
+            return httpx.Response(200, json={"uid": uid})
         if path == "/api/v3/apiKeyInfo":
             return httpx.Response(200, json={
                 "accessKey": self.api_key, "status": "VALID",
@@ -681,7 +685,8 @@ class IsolatedMexcVenue:
         if path == "/api/v1/private/position/leverage":
             return self._ok([
                 {"positionType": side, "openType": 2, "leverage": self.leverage,
-                 "maxLeverageView": self.contracts[symbol].max_leverage,
+                 "maxLeverageView": self.risk_max_leverage
+                 or self.contracts[symbol].max_leverage,
                  "limitVol": _num(self.contracts[symbol].max_vol), "level": 1,
                  "symbol": symbol}
                 for side in (1, 2)
@@ -692,7 +697,8 @@ class IsolatedMexcVenue:
                 s: [{"symbol": s, "positionType": side, "level": 1,
                      "maxVol": _num(self.contracts[s].max_vol), "openType": 2,
                      "leverage": self.leverage,
-                     "maxLeverage": self.contracts[s].max_leverage,
+                     "maxLeverage": self.risk_max_leverage
+                     or self.contracts[s].max_leverage,
                      "mmr": 0.01, "imr": 0.05}
                     for side in (1, 2)]
                 for s in symbols
@@ -731,9 +737,10 @@ class IsolatedMexcVenue:
             ]
             page, size = int(params.get("page_num", 1)), int(params.get("page_size", 20))
             chunk = rows[(page - 1) * size: page * size]
+            count = len(rows) + self.funding_count_lie
             return self._ok({
-                "pageSize": size, "totalCount": len(rows),
-                "totalPage": (len(rows) + size - 1) // size,
+                "pageSize": size, "totalCount": count,
+                "totalPage": (count + size - 1) // size,
                 "currentPage": page, "resultList": chunk,
             })
         if path == "/api/v1/private/position/list/history_positions":

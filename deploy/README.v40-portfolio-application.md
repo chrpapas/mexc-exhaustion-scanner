@@ -10,19 +10,19 @@ release statuses (`V40_PORTFOLIO_RELEASE_STATUS`, `LIVE_ADAPTER_STATUS`,
 `LIVE_NATIVE_STOP_AMENDMENT_STATUS`) are uncertified, and the production permit
 provider never creates a permit.
 
-## 1. What one cycle does
+## 1. What one cycle does (frozen chronological order)
 
-| Step | Component (existing unless noted) |
+| Step | Behaviour |
 |---|---|
-| Account guard | signed `GET /api/v3/uid` == `T100_V40_ACCOUNT_UID_SHA256`; hedge mode; every venue position/stop owned by an open logical position; no logical position in REVIEW |
-| Management | per logical position: reconcile ENTERING/CLOSING; for OPEN, every newly completed Min30 candle → frozen `propose_next_completed_bar` (one trailing state; SL75, trail at 14 %, gap 0.5 pp) → all child stops amended to one level and re-verified; stop touched → reconcile; residual after a partial stop cover → exit children (delayed forced exit); flat → slot released |
-| Accounting | venue funding records per logical position; signed equity |
-| Risk trim | frozen prior-close shock-buffer trim; a required trim halts for the operator (see §6) |
-| Entry | genuine Stage2 via the restricted reader role, frozen order and shared frozen-rejection queue, VOL30 skip, frozen `admission` (4 slots, sizing, liquidity cap), integer lots (`EntryIntent`), child split (frozen V39.1 child count; reproduces all 98 pinned HYBRID child counts), existing risk limits, exact-lot CROSS plan at the configured leverage, displayed-depth slippage, typed permit → `V40LogicalPositionExecutor` |
-| Notices | Discord (`T100_V40_DISCORD_WEBHOOK_URL`) for entries, closes/slot releases, residual exits, trailing amendments, REVIEW, halts, required trims |
-
-Ordinary outcomes repeat every 15 s; anything else exits with code 2 and is
-never auto-retried. Children never take another slot and never trail on their own.
+| Fencing | the existing executor leader lease (`t100_live_executor_leases`, same lease as the legacy coordinator): a second instance reports `V40_APP_LEADER_LEASE_HELD` and never mutates; the fencing token is re-checked before any durable entry/trim write and before EVERY exchange POST |
+| Account guard | signed `GET /api/v3/uid` == `T100_V40_ACCOUNT_UID_SHA256`, bookended at cycle start, immediately before planning/POST and at cycle end; hedge mode; every venue position/stop owned by an open logical position; no logical position in REVIEW |
+| 1. Exits | every logical position is reconciled EVERY cycle (stop-outs between candles); then every completed Min30 candle, checked for interior gaps and missing trailing candles (pending within 120 s of the close, halt after), through the frozen `propose_next_completed_bar` (one trailing state; SL75, trail at 14 %, gap 0.5 pp); all child stops amended to one level and re-verified |
+| 2. Accounting | funding settlements persisted exactly once by venue identity after two complete, strictly paginated passes; final accounting row once per closed logical position (close price, realised, fees, funding == venue holdFee) |
+| 3. Risk trim | frozen prior-close shock-buffer trim; quantity from the frozen model's own `trim` (integer lots, dust rule) under the shared 5 % turnover quota; child stops summing exactly to the reduction are cancelled so coverage stays exact, otherwise escalated before any POST |
+| 4. Delayed exits | residuals after a partial stop cover are covered at the frozen integer-lot quantity within the bar's remaining shared quota (pending when the quota is spent); usage is reconstructed from the durable child journal (`bar_open_ts`) |
+| 5. Entry | genuine Stage2 via the restricted reader role, frozen order and shared rejection queue, consumed signals never re-admitted, VOL30 skip, frozen `admission` with same-bar quota usage, integer lots (an unquantizable lot is a frozen rejection), child split, risk limits, observed leverage evidence (account short-CROSS setting, account risk tier, contract and country limits, bookended margin and identity), exact-lot CROSS plan, displayed depth, typed permit → executor (aggregate protection verified after EVERY child) |
+| Events | private WebSocket (existing `observe_private_ws`): verified position/stop/fill events, de-duplicated, stale ones dropped, wake an immediate REST cycle; disconnects degrade to REST-only with a full resync after reconnect; WebSocket data never changes state |
+| Notices | Discord (`T100_V40_DISCORD_WEBHOOK_URL`) for entries, closes, residual exits, trims, amendments, REVIEW, halts |
 
 ## 2. Database prerequisites (owner, in this order)
 
@@ -35,8 +35,10 @@ never auto-retried. Children never take another slot and never trail on their ow
    `V40_EXIT_READER_BASELINE_GRANTS_UNVERIFIED` until step 3 is done.
 3. Apply the signal-reader baseline grants:
    `python -m app.t100_v40_signal_reader_role_provision --apply` (or its `grant_sql()`).
-4. Run the migrations again (045 … 048). Migration `048_v40_logical_positions_child_orders.sql`
-   creates `t100_v40_logical_positions` / `t100_v40_child_orders` and grants the runtime role.
+4. Run the migrations again (045 … 049). `048_v40_logical_positions_child_orders.sql`
+   creates `t100_v40_logical_positions` / `t100_v40_child_orders`; `049_v40_logical_funding_and_accounting.sql`
+   creates `t100_v40_funding_settlements` / `t100_v40_logical_accounting` and adds the
+   child-order `bar_open_ts` quota key; both grant only the runtime role.
 5. Runtime grants: `python -m app.t100_live_role_setup` (hash-pinned template) and
    `python -m app.t100_v40_journal_runtime_grants --apply` (031/032 journal).
 6. Verify isolation: the signal reader cannot write; the runtime role cannot read `candles`.
@@ -86,25 +88,32 @@ Real orders require ALL of the following; none can be produced by configuration:
   children of a past bar are never sent; open positions continue trailing.
 - Exit code 2 means a non-ordinary outcome; inspect the last JSON line.
 
-## 6. Remaining blockers
+## 6. Completed engineering versus production-only evidence
 
-**Production venue verification (cannot be obtained offline):**
-- Whether MEXC accepts several attached SL orders on one hedge position, keeps,
-  merges or replaces them, and whether one trigger closes more than its own volume.
-  The application accepts per-order or merged layouts only when aggregate coverage
-  is exact, and halts on replacement/under-coverage, but real behaviour is unknown.
-- `stoporder/change_plan_price` semantics for each child stop (uncertified).
-- Market-order partial-fill and price-protection behaviour, funding-record and
-  history shapes against the real account.
+**Completed and tested offline** (isolated HTTP venue + real PostgreSQL 16.2):
+logical positions with child orders and per-child stops (exact aggregate coverage
+checked after every child), one trailing state, stop amendment of every child,
+delayed exits and trims sized by the frozen model under the shared turnover quota,
+durable exactly-once funding and final accounting, restart recovery, leader-lease
+fencing and concurrency, UID-bookended account binding, observed leverage evidence,
+WebSocket event integration with REST reconciliation, the full cycle and monitor.
 
-**Implementation still open:**
-- Risk trims are decided but not executed: resizing per-child native stops after a
-  partial reduction depends on unverified stop-volume semantics, so a required trim
-  halts (`V40_APP_RISK_TRIM_REQUIRED_STOP_RESIZE_UNVERIFIED`). Historically S100 had 0 trims.
-- WebSocket position observation is not wired; reconciliation is REST-only each cycle
-  (15 s cadence).
-- Funding is read and reported per logical position, not persisted to a ledger.
-- Live fills come from the venue, not the frozen 5 % turnover model; residual exits
-  can be capped per bar (`max_close_contracts`) but the cycle does not yet derive
-  that cap from prior turnover.
-- No release-evidence producer / production permit provider (by design, step 3).
+**Requires authorized production verification (cannot be produced offline):**
+- MEXC behaviour for several attached SL orders on one hedge position: kept, merged
+  or replaced; whether one trigger closes more than its own volume; whether stop
+  volumes follow a partial reduction. The application accepts only exact aggregate
+  coverage and escalates otherwise; the venue fixture's modes are not evidence.
+- `stoporder/change_plan_price` per child stop and `stoporder/cancel` semantics.
+- Real market-order partial-fill/price-protection behaviour, funding-record and
+  history-position pagination and fields, private WebSocket message shapes.
+- The independent release review and the three certification statuses (§4).
+
+**Not demonstrated here:**
+- A full application-level replay of the frozen 146-candidate history (driving the
+  application cycle with historical candles and fills). Parity is demonstrated per
+  decision: frozen admission/lot/child counts against pinned HYBRID entries, and the
+  application reuses the frozen exit policy, fill quantities and trim arithmetic.
+- Inspection of the production database, roles, Render services and deployed
+  versions: no Render or GitHub management tools were available to the engineering
+  session. CI results were read through GitHub's public API. The operator must run
+  the read-only checks in §2/§3 against production before deployment.

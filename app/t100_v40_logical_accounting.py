@@ -1,0 +1,169 @@
+"""Durable funding settlements and final accounting for logical positions.
+
+Funding (migration 049, t100_v40_funding_settlements):
+* settlement identity = (venue positionId, venue funding record id);
+* completeness: every page of /position/funding_records is read with strict
+  metadata (pageSize, currentPage, totalPage, totalCount), rows must be unique
+  and belong to the position/symbol, and two complete passes must be equal;
+* exactly once: INSERT ... ON CONFLICT DO NOTHING, then every venue row must
+  match its persisted row exactly (a conflicting identity halts);
+* restart: a re-run inserts nothing new and verifies the same identities.
+
+Final accounting (t100_v40_logical_accounting), once per CLOSED logical
+position: the venue's closed-position record (state 3, closeVol equal to the
+logical entry quantity) supplies close price, realised P&L and fees; funding
+is the persisted settlement sum and must equal the venue's position funding
+(holdFee). GET-only; no exchange mutation.
+"""
+from __future__ import annotations
+
+import json
+from decimal import Decimal as D
+from typing import Any
+
+PAGE = 100
+
+
+class V40LogicalAccountingHalted(RuntimeError):
+    """Fixed nonsecret status codes only."""
+
+
+def _money(value: Any) -> D:
+    try:
+        out = D(str(value))
+    except Exception:
+        raise V40LogicalAccountingHalted("V40_ACCOUNTING_NON_DECIMAL") from None
+    if not out.is_finite():
+        raise V40LogicalAccountingHalted("V40_ACCOUNTING_NON_DECIMAL")
+    return out
+
+
+class V40LogicalAccounting:
+    def __init__(self, *, executor: Any) -> None:
+        self.executor = executor
+        self.probe = executor.probe
+
+    async def _funding_pass(self, position_id: str, symbol: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        page, total_pages, total_count = 1, None, None
+        while True:
+            raw = await self.probe.raw_funding_page(position_id, page=page, size=PAGE)
+            meta = tuple(raw.get(k) for k in ("pageSize", "currentPage", "totalPage", "totalCount"))
+            if (
+                any(type(v) is not int for v in meta)
+                or raw["pageSize"] != PAGE or raw["currentPage"] != page
+                or (total_pages is not None and
+                    (raw["totalPage"], raw["totalCount"]) != (total_pages, total_count))
+                or len(raw["resultList"]) > PAGE
+            ):
+                raise V40LogicalAccountingHalted("V40_FUNDING_PAGINATION_UNVERIFIED")
+            total_pages, total_count = raw["totalPage"], raw["totalCount"]
+            rows.extend(raw["resultList"])
+            if page >= total_pages:
+                break
+            page += 1
+        ids = [str(r.get("id")) for r in rows]
+        if (
+            len(rows) != total_count or len(set(ids)) != len(ids)
+            or any(not i.isdigit() or int(i) <= 0 for i in ids)
+            or any(str(r.get("positionId")) != position_id or r.get("symbol") != symbol
+                   or type(r.get("settleTime")) is not int or r["settleTime"] <= 0
+                   for r in rows)
+        ):
+            raise V40LogicalAccountingHalted("V40_FUNDING_HISTORY_INCOMPLETE_OR_FOREIGN")
+        return rows
+
+    async def collect_funding(self, position_id: str, symbol: str) -> list[dict[str, Any]]:
+        first = await self._funding_pass(position_id, symbol)
+        second = await self._funding_pass(position_id, symbol)
+        encode = lambda rows: sorted(json.dumps(r, sort_keys=True, default=str) for r in rows)
+        if encode(first) != encode(second):
+            raise V40LogicalAccountingHalted("V40_FUNDING_HISTORY_DRIFT_BETWEEN_PASSES")
+        return first
+
+    async def sync_funding(self, logical: dict[str, Any]) -> tuple[int, D]:
+        """Persist every complete settlement exactly once; returns (new, total)."""
+        position_id, symbol = logical["position_id"], logical["symbol"]
+        rows = await self.collect_funding(position_id, symbol)
+        inserted = 0
+        for row in rows:
+            status = await self.executor._execute(
+                "INSERT INTO public.t100_v40_funding_settlements (position_id, record_id, "
+                "logical_id, symbol, settle_time_ms, rate, position_value_usdt, "
+                "amount_usdt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) "
+                "ON CONFLICT (position_id, record_id) DO NOTHING",
+                position_id, str(row["id"]), logical["logical_id"], symbol,
+                int(row["settleTime"]), _money(row["rate"]),
+                _money(row["positionValue"]), _money(row["funding"]),
+            )
+            inserted += status.endswith(" 1")
+        async with self.executor.pool.acquire() as conn:
+            stored = {
+                r["record_id"]: r for r in await conn.fetch(
+                    "SELECT record_id, logical_id, amount_usdt, settle_time_ms "
+                    "FROM public.t100_v40_funding_settlements WHERE position_id=$1",
+                    position_id,
+                )
+            }
+        for row in rows:
+            mine = stored.get(str(row["id"]))
+            if (
+                mine is None or mine["logical_id"] != logical["logical_id"]
+                or mine["amount_usdt"] != _money(row["funding"])
+                or mine["settle_time_ms"] != int(row["settleTime"])
+            ):
+                raise V40LogicalAccountingHalted("V40_FUNDING_SETTLEMENT_IDENTITY_CONFLICT")
+        if len(stored) != len(rows):
+            raise V40LogicalAccountingHalted("V40_FUNDING_PERSISTED_NOT_ON_VENUE")
+        return inserted, sum((r["amount_usdt"] for r in stored.values()), D(0))
+
+    async def _closed_record(self, logical: dict[str, Any]) -> dict[str, Any]:
+        page = 1
+        while True:
+            raw = await self.probe.raw_history_positions_page(
+                logical["symbol"], page=page, size=PAGE,
+            )
+            if type(raw) is not dict:
+                raise V40LogicalAccountingHalted("V40_HISTORY_PAGINATION_UNVERIFIED")
+            for row in raw["resultList"]:
+                if str(row.get("positionId")) == logical["position_id"]:
+                    return row
+            if page >= raw["totalPage"]:
+                raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_RECORD_NOT_FOUND")
+            page += 1
+
+    async def finalize(self, logical: dict[str, Any]) -> str:
+        """Write the final accounting row once for a CLOSED logical position."""
+        async with self.executor.pool.acquire() as conn:
+            if await conn.fetchval(
+                "SELECT 1 FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+                logical["logical_id"],
+            ):
+                return "V40_ACCOUNTING_ALREADY_FINAL"
+        if logical["state"] != "CLOSED" or not logical["position_id"]:
+            raise V40LogicalAccountingHalted("V40_ACCOUNTING_POSITION_NOT_CLOSED")
+        record = await self._closed_record(logical)
+        entry = D(logical["filled_contracts"])
+        if record.get("state") != 3 or _money(record.get("closeVol")) != entry:
+            raise V40LogicalAccountingHalted("V40_CLOSED_RECORD_QUANTITY_MISMATCH")
+        records, funding = await self.sync_funding(logical)
+        if abs(funding - _money(record.get("holdFee"))) > D("0.00000001"):
+            raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
+        async with self.executor.pool.acquire() as conn:
+            count = await conn.fetchval(
+                "SELECT count(*) FROM public.t100_v40_funding_settlements "
+                "WHERE position_id=$1", logical["position_id"],
+            )
+        await self.executor._execute(
+            "INSERT INTO public.t100_v40_logical_accounting (logical_id, position_id, "
+            "symbol, entry_contracts, entry_price, closed_contracts, close_avg_price, "
+            "realised_usdt, fees_usdt, funding_usdt, funding_records, closed_at_ms) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) "
+            "ON CONFLICT (logical_id) DO NOTHING",
+            logical["logical_id"], logical["position_id"], logical["symbol"], entry,
+            D(logical["entry_price"]), _money(record["closeVol"]),
+            _money(record["closeAvgPrice"]), _money(record["realised"]),
+            _money(record["totalFee"]), funding, int(count),
+            int(record["updateTime"]),
+        )
+        return "V40_ACCOUNTING_FINAL_RECORDED"

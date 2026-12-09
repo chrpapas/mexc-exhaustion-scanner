@@ -84,3 +84,6 @@ jobs:
           tests/test_t100_v40_application_postgres_harness.py
           tests/test_t100_v40_logical_position_execution.py
           tests/test_t100_v40_portfolio_application.py
+          tests/test_t100_v40_application_defects.py
+          tests/test_t100_v40_application_accounting_quota.py
+          tests/test_t100_v40_position_events.py

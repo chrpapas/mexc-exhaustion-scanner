@@ -145,11 +145,13 @@ async def world(monkeypatch):
     async def daily_loss():
         return D("0")
 
-    def build(permit_provider=None):
+    def build(permit_provider=None, holder=None):
+        extra = {} if holder is None else {"holder_id": holder}
         return V40PortfolioApplication(
             env=env(), source_pool=source, runtime_pool=runtime, client=client,
             public_get=venue.client(), caps=caps(), permit_provider=permit_provider,
             notifier=notifier, daily_loss=daily_loss, clock_s=lambda: clock["now"],
+            **extra,
         )
 
     conn = await owner()
