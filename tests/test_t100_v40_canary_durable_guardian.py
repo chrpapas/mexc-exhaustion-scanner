@@ -179,6 +179,22 @@ def test_durable_guardian_accepts_only_independently_recovered_owned_cross():
     assert result.live_authorization is False and result.mexc_posts==0
 
 
+def test_durable_guardian_maps_logical_lifecycle_to_noncritical_outbox():
+    logical=V40CanaryGuardianHeartbeat(
+        "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING",
+        monitored_account_flat=False,inventory_two_signed_get_bookends=True,
+        hedge_mode_verified=True,ledger_provenance_verified=True,
+        incident_alert=False,owned_cross_positions_count=2,
+        all_owned_cross_native_market_sl_verified=True,
+    )
+    result,db,notifier,logs=asyncio.run(run_one([logical]))
+    assert result.status=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
+    assert result.logical_lifecycle_observed is True
+    assert result.owned_cross_positions_count==2
+    assert result.critical_latched is False
+    assert result.live_authorization is False and result.mexc_posts==0
+
+
 def test_fake_protected_claim_without_ledger_or_native_stop_becomes_critical():
     for override in (
         dict(ledger_provenance_verified=False),

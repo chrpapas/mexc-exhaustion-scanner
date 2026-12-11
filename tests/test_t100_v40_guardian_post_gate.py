@@ -90,6 +90,15 @@ def test_verified_fresh_independent_guardian_is_not_itself_live_permission():
     assert len(conn.queries)==6
 
 
+def test_fresh_logical_position_guardian_is_accepted_without_claiming_flatness():
+    conn=FakeConnection()
+    conn.state["last_status"]="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
+    out=observe(conn)
+    assert out.status=="V40_GUARDIAN_POST_GATE_LOGICAL_LIFECYCLE_UNLATCHED_NONAUTHORIZING"
+    assert out.guardian_fresh and out.critical_latch_absent
+    assert out.entry_allowed is False and out.live_authorization is False
+
+
 @pytest.mark.parametrize("field,value",[
     ("last_status","OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"),
     ("last_alert",True),

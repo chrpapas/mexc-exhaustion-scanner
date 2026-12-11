@@ -1548,6 +1548,16 @@
    },
    "source_sha256": "ef54634a122fba7e3ea2a879a32a46e89d3cf768d94c65d0ed3bdef8aa995d6a"
   },
+  "051_v40_guardian_logical_position_grants.sql": {
+   "items": {
+    "grant:t100_v40_child_orders|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_v40_funding_settlements|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_v40_logical_accounting|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_v40_logical_positions|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_v40_native_stop_fills|t100_v40_guardian_reader|SELECT": "grantable=false"
+   },
+   "source_sha256": "725feb7e9ebacd015f67dc2a9e7a1bd8f52970304dfb44fa122eda5d65970f3e"
+  },
   "20261009_t100_allow_high_225.sql": {
    "items": {
     "constraint:t100_stage_state.t100_stage_state_t100_tier_check": "CHECK (((t100_tier IS NULL) OR (t100_tier = ANY (ARRAY['LOW_100'::text, 'HIGH_200'::text])) OR (t100_tier = 'HIGH_225'::text)))"
@@ -1710,6 +1720,7 @@
   "048_v40_logical_positions_child_orders.sql",
   "049_v40_logical_funding_and_accounting.sql",
   "050_v40_native_stop_fills.sql",
+  "051_v40_guardian_logical_position_grants.sql",
   "20261009_t100_allow_high_225.sql",
   "20261009_z_t100_p2_allow_high_225.sql",
   "zz_20261011_allow_high225_positions.sql",

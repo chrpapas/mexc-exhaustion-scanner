@@ -26,8 +26,9 @@ from app.t100_v40_canary_account_guardian import (
     V40CanaryGuardianHeartbeat,verify_guardian_environment,
 )
 from app.t100_v40_guardian_ledger_reader import (
-    PostgresV40GuardianLedgerReader,
+    PostgresV40GuardianLedgerReader,V40_GUARDIAN_READER_ROLE,
 )
+from app.t100_live_role_preflight import TARGET_ROLE
 from app.t100_v40_guardian_owned_cross import (
     assess_v40_owned_cross_guardian,
 )
@@ -417,15 +418,36 @@ async def observe_v40_account_and_owned_network(
                     == "true"
                 ),
             )
-            return await asyncio.wait_for(
-                observe_v40_account_and_owned(
-                    ledger=reader_class(pool),
-                    signed_get=get_only,
+            async def _observe_current_ledger():
+                # Same guardian worker and signed account bookends. Once 048
+                # contains a logical row, use the 048-050-aware observation
+                # path; an unused/absent table keeps the reviewed legacy path.
+                from app.t100_v40_logical_guardian import (
+                    V40LogicalGuardianReader, observe_v40_logical_guardian,
+                )
+                role=(
+                    TARGET_ROLE if shared else V40_GUARDIAN_READER_ROLE
+                )
+                logical_reader=V40LogicalGuardianReader(
+                    pool,expected_role=role,
+                )
+                if await logical_reader.has_integrated_positions():
+                    return await observe_v40_logical_guardian(
+                        reader=logical_reader,signed_get=get_only,
+                        retry_transient_mode_get=(
+                            env.get("T100_V40_GUARDIAN_TRANSIENT_MODE_RETRY_ENABLED")
+                            =="true"
+                        ),
+                    )
+                return await observe_v40_account_and_owned(
+                    ledger=reader_class(pool),signed_get=get_only,
                     retry_transient_mode_get=(
                         env.get("T100_V40_GUARDIAN_TRANSIENT_MODE_RETRY_ENABLED")
                         =="true"
                     ),
-                ),timeout=45,
+                )
+            return await asyncio.wait_for(
+                _observe_current_ledger(),timeout=45,
             )
     except Exception:
         return _halt("V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT")

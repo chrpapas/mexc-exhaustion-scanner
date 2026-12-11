@@ -31,7 +31,10 @@ Production operator evidence reported on 2026-12-11: PostgreSQL 17.12,
 database `mexc_exhaustion`, owner `mexc_scanner`, with migrations and grants
 through `050_v40_native_stop_fills.sql` applied and the reconciliation verifier
 returning `"verified": true`. This is operator-supplied production evidence,
-not an action performed by the offline tests. Always take a fresh `--verify`
+not an action performed by the offline tests. This change adds
+`051_v40_guardian_logical_position_grants.sql` (SELECT-only logical-ledger grants
+to the existing guardian reader), which must be reviewed/applied before the
+logical guardian can use its dedicated role. Always take a fresh `--verify`
 before deployment; do not rerun adopted create-only migrations or let the
 scanner reach an unreconciled `Database.migrate()` state.
 
@@ -54,7 +57,7 @@ Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
    privilege checks reject runtime scanner reads, reader writes (including PUBLIC
    or inherited grants), unsafe role attributes, and reader CREATE privileges.
 2. Review the JSON plan. After the reported commissioning through 050, the
-   expected result is no pending APPLY/RECORD action and `"verified": true`.
+   only new action should be APPLY for 051, followed by `"verified": true`.
    Any new HALT, BLOCKED, PARTIAL, drift or isolation violation stops the
    deployment for an owner decision; do not mark partial objects as applied,
    replay create-only SQL, or repair a populated table by rerunning a migration.
@@ -70,7 +73,9 @@ Schema through `050_v40_native_stop_fills.sql` includes the native stop-fill jou
 the shared quota, `normal_exit_bar_ts` on logical positions, `fee_usdt` and
 `exit_kind` (`normal_exit`/`delayed_exit`/`trim`) on child orders, and durable
 `t100_v40_candidate_decisions` for restart-safe frozen rejections; grants to the
-runtime role only).
+runtime role only). Migration 051 adds no runtime/trading permission: it grants
+only SELECT on the five logical position/child/native-fill/accounting/funding
+tables to `t100_v40_guardian_reader`.
 
 Tested on isolated PostgreSQL 16.2 (`tests/test_t100_v40_schema_reconciliation.py`):
 catalog regenerated from the migrations equals the pinned file; a production-like
@@ -160,9 +165,26 @@ the disabled idle state.
    emergency/orphan recovery, independent release review, and explicit operator
    authorization. Set `T100_V40_PORTFOLIO_RELEASE_EVIDENCE_SHA256` to the exact
    file digest (`shasum -a 256 <file>`). Invalid JSON, extra/missing fields,
-   false attestations, a stale window, wrong account/commit or wrong digest are
-   non-authorizing. Fresh guardian, key, ownership, legacy recovery and exact-lot
-   evidence are collected at runtime, not accepted from that file.
+   false attestations, wrong account/commit or wrong digest are non-authorizing
+   for every purpose. An expired window always blocks NEW entries.
+
+   **Renewal and open-position recovery.** Renew the independently reviewed
+   artifact before its entry expiry, retaining overlap for validation and
+   restart. Keep the last valid artifact until every logical position is closed.
+   After entry expiry, that same otherwise-valid digest/account/commit-bound
+   artifact may issue ONLY `management_only` permits for an exact existing
+   ENTERING/OPEN/CLOSING row, with fresh guardian, key, account and journal
+   evidence. It never authorizes another entry or reuses the old margin plan.
+   Entry expiry is not a reason to abandon native protection. A missing/corrupt
+   renewal, changed digest/account/commit, false attestation, guardian failure
+   or lost SQL evidence blocks management POSTs too; existing venue-native stops
+   are left untouched and the independent guardian keeps observing/alerting.
+   Restart reconstructs management permits from the durable row, including for
+   positions open for several days. Before any code deployment with open
+   positions, stage a valid artifact for the NEW commit; a commit mismatch is not
+   a recovery exception. Preflight reports entry and recovery evidence separately
+   as `release_artifact_schema_verified` and
+   `management_recovery_evidence_verified`.
 4. **Independent code certification.** Only after review of that genuine evidence,
    make a separately reviewed code change setting `V40_PORTFOLIO_RELEASE_STATUS`,
    `LIVE_ADAPTER_STATUS` and `LIVE_NATIVE_STOP_AMENDMENT_STATUS`, run CI, deploy
@@ -223,6 +245,19 @@ preflight is implemented for production but has not been run here against the
 production account because no production credentials are present in this test
 environment.
 
+**Existing guardian compatibility (migration 051 required for its dedicated
+role):** the current durable guardian worker—not a new service—selects the
+logical-ledger path once 048 contains a row. Repeated restricted SQL snapshots
+and signed account bookends cover multiple child orders, aggregate native stop
+quantity/price, partial native reductions, delayed residual provenance, orphan
+stops, bounded fresh SUBMITTING visibility, stale/UNKNOWN recovery and final
+funding/accounting. A healthy logical
+lifecycle maps to `OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED`; every mismatch is
+critical and the permit gate fails closed. Tests cover restart, three-child
+aggregate protection, partial delayed exits, closed accounting, undercoverage,
+orphan stops and UNKNOWN/REVIEW. Real MEXC multi-stop behavior is still not
+claimed proven by these fixtures.
+
 **Application historical replay (local pinned evidence, isolated PostgreSQL):**
 with the harness environment from `.github/workflows/t100-v40-postgres-isolated.yml`,
 run `T100_V40_APP_HISTORICAL_REPLAY=yes python -m pytest -q -s
@@ -262,7 +297,8 @@ absent, while all its defect regressions still run.
 **Not demonstrated by offline tests:** current Render environment/deployed
 versions, production guardian freshness/WebSocket connectivity, or real MEXC
 behaviour. The production PostgreSQL 17 catalog/grants through 050 are
-operator-supplied verified findings (§2), not changes made by this implementation.
+operator-supplied verified findings (§2), not changes made by this implementation;
+051 is a new owner-applied prerequisite introduced here.
 Before activation, run the fresh read-only preflight and verify the new service's
 Render settings and dedicated account binding. No production infrastructure or
 real order mutation is part of the replay, preflight implementation or tests.

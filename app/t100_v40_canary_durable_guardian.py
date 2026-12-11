@@ -55,6 +55,7 @@ class V40DurableGuardianStatus:
     discord_delivered: int=0
     account_flat_two_get: bool=False
     owned_cross_native_sl_observed: bool=False
+    logical_lifecycle_observed: bool=False
     owned_cross_positions_count: int=0
     guardian_outbox_committed: bool=False
     independently_verified_by_trader: bool=False
@@ -233,6 +234,18 @@ _SAFE_OBSERVER_DETAILS=frozenset({
     "V40_GUARDIAN_SIGNED_GET_UNAVAILABLE_HALT",
     "V40_GUARDIAN_ACCOUNT_SHAPE_OR_HEDGE_UNVERIFIED_HALT",
     "V40_GUARDIAN_ACCOUNT_BOOKENDS_DRIFT_HALT",
+    "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING",
+    "V40_GUARDIAN_LOGICAL_REVIEW_HALT",
+    "V40_GUARDIAN_LOGICAL_UNKNOWN_CHILD_HALT",
+    "V40_GUARDIAN_LOGICAL_CHILD_ORIGIN_HALT",
+    "V40_GUARDIAN_LOGICAL_ORPHAN_STOP_HALT",
+    "V40_GUARDIAN_LOGICAL_CONSERVATION_HALT",
+    "V40_GUARDIAN_LOGICAL_AGGREGATE_PROTECTION_HALT",
+    "V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT",
+    "V40_GUARDIAN_LOGICAL_ACCOUNTING_HALT",
+    "V40_GUARDIAN_LOGICAL_DELAYED_EXIT_PROVENANCE_HALT",
+    "V40_GUARDIAN_LOGICAL_LEDGER_OR_VENUE_UNAVAILABLE_HALT",
+    "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT",
 }) | SAFE_GUARDIAN_MODE_HALTS | SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS
 
 
@@ -422,6 +435,17 @@ def _status_for_outbox(heartbeat:V40CanaryGuardianHeartbeat)->str:
         and heartbeat.mexc_posts==heartbeat.database_writes==0
     ):
         return "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
+    if (
+        type(heartbeat) is V40CanaryGuardianHeartbeat
+        and heartbeat.status==
+            "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
+        and heartbeat.ledger_provenance_verified is True
+        and heartbeat.inventory_two_signed_get_bookends is True
+        and heartbeat.hedge_mode_verified is True
+        and heartbeat.incident_alert is False
+        and heartbeat.mexc_posts==heartbeat.database_writes==0
+    ):
+        return "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
     if (
         type(heartbeat) is V40CanaryGuardianHeartbeat
         and heartbeat.status==
@@ -619,6 +643,7 @@ async def run(
                 "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
                 "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
                 "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
+                "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
             )
             # Commit incident state BEFORE Discord and before continuing.
             state=await outbox.observe(status=code,alert=not healthy)
@@ -658,12 +683,18 @@ async def run(
                 owned_cross_native_sl_observed=(
                     code=="OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
                 ),
+                logical_lifecycle_observed=(
+                    code=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
+                ),
                 owned_cross_positions_count=(
                     heartbeat.owned_cross_positions_count if (
                         type(heartbeat) is V40CanaryGuardianHeartbeat
                         and type(heartbeat.owned_cross_positions_count) is int
                         and 0<=heartbeat.owned_cross_positions_count<=4
-                        and code=="OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
+                        and code in (
+                            "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
+                            "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
+                        )
                     ) else 0
                 ),
                 guardian_outbox_committed=True,
@@ -744,6 +775,7 @@ def main()->int:
         (
             state.account_flat_two_get is True
             or state.owned_cross_native_sl_observed is True
+            or state.logical_lifecycle_observed is True
         )
         and state.critical_latched is False
         and state.incident_pending==0

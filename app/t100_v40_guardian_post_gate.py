@@ -92,8 +92,10 @@ class PostgresV40GuardianPostGate:
                             (
                                 "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
                                 "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
+                                "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
                             ) if claimed else (
                                 "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
+                                "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
                             )
                         )
                         or state["last_alert"] is not False
@@ -148,7 +150,9 @@ class PostgresV40GuardianPostGate:
                 status=(
                     "V40_GUARDIAN_POST_GATE_EXACT_CLAIM_UNLATCHED_NONAUTHORIZING"
                     if claimed else
-                    "V40_GUARDIAN_POST_GATE_CURRENT_FLAT_UNLATCHED_NONAUTHORIZING"
+                    "V40_GUARDIAN_POST_GATE_LOGICAL_LIFECYCLE_UNLATCHED_NONAUTHORIZING"
+                    if state["last_status"]=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
+                    else "V40_GUARDIAN_POST_GATE_CURRENT_FLAT_UNLATCHED_NONAUTHORIZING"
                 ),
                 state_verified=True,
                 outbox_verified=True,

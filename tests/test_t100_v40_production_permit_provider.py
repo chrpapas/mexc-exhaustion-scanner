@@ -206,6 +206,61 @@ async def test_valid_evidence_still_cannot_bypass_uncertified_release(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_expired_entry_artifact_supports_only_existing_position_recovery(
+    tmp_path, monkeypatch,
+):
+    _certify(monkeypatch)
+    expired = _artifact()
+    expired["expires_at"] = 140
+    env = _env_with_artifact(tmp_path, expired)
+    provider = _provider(env)
+    provider.clock_s = lambda: NOW + 3 * 86400.0
+    assert await _entry(provider) is None
+    assert "artifact_authorization_window_invalid" in provider.last_failures
+    # The same open logical row is managed with fresh guardian/key evidence;
+    # no initial-margin/entry authorization is reused.
+    permit = await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    )
+    assert permit is not None and permit.management_only is True
+    # A new provider (process restart) reconstructs the same recovery permit.
+    restarted = _provider(env)
+    restarted.clock_s = provider.clock_s
+    permit = await restarted(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    )
+    assert permit is not None and permit.management_only is True
+
+
+@pytest.mark.asyncio
+async def test_failed_renewal_or_guardian_failure_blocks_management_post(
+    tmp_path, monkeypatch,
+):
+    _certify(monkeypatch)
+    expired = _artifact()
+    expired["expires_at"] = 140
+    env = _env_with_artifact(tmp_path, expired)
+    provider = _provider(env, guardian_ok=False)
+    provider.clock_s = lambda: NOW + 2 * 86400.0
+    assert await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    ) is None
+    assert "fresh_guardian_unlatched_and_outbox_clear" in provider.last_failures
+    # An invalid renewal is NOT the expired-artifact recovery case.
+    provider = _provider(env)
+    provider.clock_s = lambda: NOW + 2 * 86400.0
+    env[EVIDENCE_DIGEST_KEY] = "0" * 64
+    assert await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    ) is None
+    assert "artifact_digest_mismatch" in provider.last_failures
+
+
+@pytest.mark.asyncio
 async def test_current_guardian_failure_blocks_even_test_certified_release(tmp_path, monkeypatch):
     _certify(monkeypatch)
     provider = _provider(_env_with_artifact(tmp_path), guardian_ok=False)

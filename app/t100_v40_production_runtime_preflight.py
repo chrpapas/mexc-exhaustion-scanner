@@ -48,10 +48,12 @@ class V40ProductionPreflightReport:
     websocket_checked: bool = False
     websocket_verified: bool = False
     release_artifact_schema_verified: bool = False
+    management_recovery_evidence_verified: bool = False
     native_stop_exchange_behavior_verified_by_this_tool: bool = False
     blockers: tuple[str, ...] = ()
     legacy_diagnostics: tuple[str, ...] = ()
     artifact_failures: tuple[str, ...] = ()
+    recovery_artifact_failures: tuple[str, ...] = ()
     live_authorization: bool = False
     mexc_posts: int = 0
     database_writes: int = 0
@@ -145,12 +147,15 @@ async def run_production_preflight(
 ) -> V40ProductionPreflightReport:
     configured = validate_portfolio_config(env)
     artifact = review_release_artifact(env)
+    recovery_artifact = review_release_artifact(env, allow_expired_for_management=True)
     blockers = list(artifact.failures)
     if not configured.release_config_verified:
         blockers.append(configured.status)
         return V40ProductionPreflightReport(
             blockers=tuple(dict.fromkeys(blockers)),
             artifact_failures=artifact.failures,
+            management_recovery_evidence_verified=recovery_artifact.verified,
+            recovery_artifact_failures=recovery_artifact.failures,
         )
     import asyncpg
     import httpx
@@ -277,9 +282,11 @@ async def run_production_preflight(
         integrated_application_wired=wired,
         websocket_checked=check_websocket, websocket_verified=ws_ok,
         release_artifact_schema_verified=artifact.verified,
+        management_recovery_evidence_verified=recovery_artifact.verified,
         blockers=tuple(dict.fromkeys(blockers)),
         legacy_diagnostics=legacy_diagnostics,
         artifact_failures=artifact.failures,
+        recovery_artifact_failures=recovery_artifact.failures,
     )
 
 

@@ -27,7 +27,7 @@ from tests.v40_schema_catalog import apply_steps, create_login_roles, generate
 UNRECORDED = [s for s in ordered_steps()
               if s in OLDER_CREATE_ONLY_ADOPTION
               or (s[:3].isdigit() and "031" <= s[:3] <= "047")]
-ABSENT = [s for s in ordered_steps() if s[:3] in ("048", "049", "050")]
+ABSENT = [s for s in ordered_steps() if s[:3] in ("048", "049", "050", "051")]
 
 
 @pytest.mark.asyncio
@@ -41,10 +41,11 @@ async def test_expected_catalog_is_current():
     assert len(expected["steps"]["050_v40_native_stop_fills.sql"]["source_sha256"]) == 64
     assert any(k.endswith("recorded_at") and "now()" in v
                for k, v in expected["steps"]["050_v40_native_stop_fills.sql"]["items"].items())
+    assert expected["steps"]["051_v40_guardian_logical_position_grants.sql"]["items"]
 
 
 async def _production_like(conn):
-    """Objects of reviewed 027..047 present but unrecorded; 048..050 absent."""
+    """Objects of reviewed 027..047 present but unrecorded; 048..051 absent."""
     await create_login_roles(conn)
     steps = ordered_steps()
     await apply_steps(conn, [s for s in steps if s not in ABSENT])
@@ -85,7 +86,8 @@ async def test_unrecorded_present_objects_are_adopted_and_absent_applied_once():
             "ALTER TABLE public.t100_v40_native_stop_fills "
             "ALTER COLUMN recorded_at DROP DEFAULT")
         drift = await verify(conn)
-        step = next(s for s in drift["steps"] if s["step"] == ABSENT[-1])
+        step = next(s for s in drift["steps"]
+                    if s["step"] == "050_v40_native_stop_fills.sql")
         assert (step["status"], step["action"]) == ("RECORDED_DRIFT", "HALT")
     finally:
         await conn.close()

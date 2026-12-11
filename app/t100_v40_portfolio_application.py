@@ -969,7 +969,7 @@ async def run_application_monitor(
             print(json.dumps(asdict(report), sort_keys=True, default=str), flush=True)
             if not report.ordinary:
                 try:
-                    await notify("halt", status=report.status)
+                    await notify("halt", {"status": report.status})
                 except Exception:
                     pass
                 return 2

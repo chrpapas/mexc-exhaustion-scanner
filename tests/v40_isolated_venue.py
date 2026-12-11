@@ -101,8 +101,11 @@ class Position:
     state: int = 1
     updated_ms: int = 0
 
-    def row(self, contract: Contract) -> dict[str, Any]:
+    def row(self, contract: Contract, fair_price: D | None = None) -> dict[str, Any]:
         margin = self.hold_vol * contract.contract_size * self.hold_avg_price / D(self.leverage)
+        fair = self.hold_avg_price if fair_price is None else D(fair_price)
+        unrealized = ((self.hold_avg_price - fair) * self.hold_vol
+                      * contract.contract_size)
         return {
             "positionId": self.position_id, "symbol": self.symbol,
             "positionType": 2, "openType": 2, "state": self.state,
@@ -114,6 +117,7 @@ class Position:
                 self.close_value / self.close_vol if self.close_vol else D(0)
             ),
             "liquidatePrice": 0, "oim": _num(margin), "im": _num(margin),
+            "unRealizedPnl": _num(unrealized),
             "holdFee": _num(self.funding), "realised": _num(self.realised),
             "totalFee": _num(self.fees),
             "leverage": self.leverage, "createTime": self.created_ms,
@@ -705,7 +709,8 @@ class IsolatedMexcVenue:
             })
         if path == "/api/v1/private/position/open_positions":
             rows = [
-                p.row(self.contracts[p.symbol]) for p in self.positions.values()
+                p.row(self.contracts[p.symbol], self.fair[p.symbol])
+                for p in self.positions.values()
                 if symbol in (None, p.symbol)
                 and params.get("positionId") in (None, str(p.position_id))
             ]
@@ -745,7 +750,8 @@ class IsolatedMexcVenue:
             })
         if path == "/api/v1/private/position/list/history_positions":
             rows = [
-                p.row(self.contracts[p.symbol]) for p in reversed(self.history)
+                p.row(self.contracts[p.symbol], self.fair[p.symbol])
+                for p in reversed(self.history)
                 if symbol in (None, p.symbol)
             ]
             page, size = int(params.get("page_num", 1)), int(params.get("page_size", 20))

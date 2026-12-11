@@ -77,8 +77,19 @@ def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def load_release_artifact(
     env: Mapping[str, str], *, clock_s: Callable[[], float] = time.time,
+    allow_expired_for_management: bool = False,
 ) -> dict[str, Any]:
-    """Strictly authenticate the operator artifact's digest, scope and window."""
+    """Authenticate the artifact's digest, identity, schema and evidence.
+
+    Entry calls require the current 24-hour window. A management-only call may
+    use that SAME otherwise-valid artifact after expiry: expiry blocks new
+    exposure, while the durable open logical row plus fresh guardian/key/SQL
+    evidence is required for risk-reducing continuity. This exception never
+    accepts a future, corrupt, wrongly bound, incomplete or renewed-invalid
+    artifact, and never weakens the code release certifications.
+    """
+    if type(allow_expired_for_management) is not bool:
+        raise V40ReleaseArtifactHalted("artifact_recovery_policy_invalid")
     path_value = env.get(EVIDENCE_PATH_KEY, "")
     digest = env.get(EVIDENCE_DIGEST_KEY, "")
     if (
@@ -134,7 +145,8 @@ def load_release_artifact(
     if (
         type(issued) is not int or type(expires) is not int
         or issued < 0 or not issued < expires <= issued + _MAX_TTL_SECONDS
-        or type(now) is not float or now < issued or now > expires
+        or type(now) is not float or now < issued
+        or (now > expires and not allow_expired_for_management)
     ):
         raise V40ReleaseArtifactHalted("artifact_authorization_window_invalid")
     evidence = document["evidence"]
@@ -156,9 +168,13 @@ def load_release_artifact(
 
 def review_release_artifact(
     env: Mapping[str, str], *, clock_s: Callable[[], float] = time.time,
+    allow_expired_for_management: bool = False,
 ) -> V40ReleaseArtifactReview:
     try:
-        artifact = load_release_artifact(env, clock_s=clock_s)
+        artifact = load_release_artifact(
+            env, clock_s=clock_s,
+            allow_expired_for_management=allow_expired_for_management,
+        )
     except V40ReleaseArtifactHalted as error:
         code = str(error)
         return V40ReleaseArtifactReview(
@@ -253,7 +269,10 @@ class V40ProductionPermitProvider:
             return None
         try:
             controls = portfolio_execution_controls(self.env)
-            artifact = load_release_artifact(self.env, clock_s=self.clock_s)
+            artifact = load_release_artifact(
+                self.env, clock_s=self.clock_s,
+                allow_expired_for_management=management,
+            )
         except (TypeError, ValueError) as error:
             self._fail(
                 "V40_PRODUCTION_PERMIT_CONFIGURATION_OR_ARTIFACT_INVALID",

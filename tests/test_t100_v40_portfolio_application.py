@@ -334,3 +334,65 @@ async def test_disabled_monitor_is_clean_oneshot_and_invalid_enabled_config_halt
     output = capsys.readouterr().out
     assert "V40_PORTFOLIO_WORKER_PAPER_ISOLATION_HALT" in output
     assert "paper_kill_switch_must_be_engaged" in output
+
+
+@pytest.mark.asyncio
+async def test_monitor_halt_notice_reaches_mocked_discord_transport(monkeypatch):
+    import asyncio
+    from app import t100_v40_discord_events as discord
+    from app import t100_v40_portfolio_application as module
+    from app.t100_v40_position_events import V40PositionEventChannel
+
+    class Pool:
+        def acquire(self):
+            raise AssertionError("notification test must not use SQL")
+
+        async def close(self):
+            return None
+
+    async def create_pool(**kwargs):
+        return Pool()
+
+    class Events:
+        def __init__(self, **kwargs):
+            self.wake = asyncio.Event()
+
+        async def run(self):
+            return None
+
+        def mark_rest_reconciled(self, now_ms):
+            return None
+
+    class App:
+        def __init__(self, **kwargs):
+            pass
+
+        def clock_s(self):
+            return 0.0
+
+        async def run_cycle(self):
+            return module.V40AppCycleReport("V40_APP_TEST_HALT_DELIVERY")
+
+    delivered = []
+
+    async def send(env, notice):
+        delivered.append((env, notice))
+        return True
+
+    import asyncpg
+    monkeypatch.setattr(asyncpg, "create_pool", create_pool)
+    monkeypatch.setattr(V40PositionEventChannel, "__init__", Events.__init__)
+    monkeypatch.setattr(V40PositionEventChannel, "run", Events.run)
+    monkeypatch.setattr(
+        V40PositionEventChannel, "mark_rest_reconciled", Events.mark_rest_reconciled,
+    )
+    monkeypatch.setattr(module, "V40PortfolioApplication", App)
+    monkeypatch.setattr(discord, "send_v40_notice", send)
+    code = await module.run_application_monitor(
+        worker_env(T100_V40_PORTFOLIO_APPLICATION_ENABLED="true"), max_cycles=1,
+    )
+    assert code == 2
+    assert len(delivered) == 1
+    notice = delivered[0][1]
+    assert notice.severity == "error"
+    assert "status=V40_APP_TEST_HALT_DELIVERY" in notice.description

@@ -28,6 +28,10 @@ on:
       - 'app/t100_v40_production_permit_provider.py'
       - 'app/t100_v40_production_runtime_preflight.py'
       - 'app/t100_v40_legacy_recovery_guard.py'
+      - 'app/t100_v40_logical_guardian.py'
+      - 'app/t100_v40_guardian_account_and_owned.py'
+      - 'app/t100_v40_guardian_post_gate.py'
+      - 'app/t100_v40_canary_durable_guardian.py'
       - 'app/t100_v40_render_four_slot_portfolio_worker.py'
       - 'app/t100_live_authorization.py'
       - 'app/t100_v40_tag756_venue_history_readonly.py'
@@ -41,6 +45,9 @@ on:
       - 'deploy/v40_schema_expected_catalog.json'
       - 'tests/test_t100_v40_application*.py'
       - 'tests/test_t100_v40_production_*.py'
+      - 'tests/test_t100_v40_logical_guardian.py'
+      - 'tests/test_t100_v40_guardian_post_gate.py'
+      - 'tests/test_t100_v40_canary_durable_guardian.py'
       - 'tests/test_t100_v40_render_four_slot_portfolio_worker.py'
       - 'tests/test_t100_v40_four_slot_release_policy.py'
       - 'tests/test_t100_v40_tag756_venue_history_readonly.py'
@@ -118,3 +125,6 @@ jobs:
           tests/test_t100_v40_production_permit_provider.py
           tests/test_t100_v40_production_runtime_preflight.py
           tests/test_t100_v40_tag756_venue_history_readonly.py
+          tests/test_t100_v40_logical_guardian.py
+          tests/test_t100_v40_guardian_post_gate.py
+          tests/test_t100_v40_canary_durable_guardian.py
