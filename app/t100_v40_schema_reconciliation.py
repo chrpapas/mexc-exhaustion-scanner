@@ -23,7 +23,8 @@ before 045; runtime and journal grants after the migrations):
                     attempt repair (a catalog probe cannot prove that safe)
   BLOCKED           a role the step grants to does not exist -> HALT
 
-Only reviewed V40 DDL/grant migrations 031..047 may be adopted with RECORD.
+Only the four explicitly SHA-pinned create-only migrations 027..030 and
+reviewed V40 DDL/grant migrations 031..047 may be adopted with RECORD.
 An unrecorded migration with no catalog identity is unprovable and HALTs,
 except during a genuinely empty-database bootstrap where every step is APPLY.
 
@@ -70,6 +71,20 @@ CONFIRM = "RECONCILE V40 SCHEMA AND GRANTS"
 OPERATOR_BASELINE = "operator:signal_reader_baseline_grants"
 OPERATOR_RUNTIME = "operator:runtime_grants_template"
 OPERATOR_JOURNAL = "operator:journal_runtime_grants"
+
+# These four older migrations were independently reviewed as create-only SQL.
+# Production has their exact objects but no registry rows. Never extend this
+# exception by numeric range alone or adopt a modified migration body.
+OLDER_CREATE_ONLY_ADOPTION = {
+    "027_t100_live_order_intents.sql":
+        "e75b55fb302615346d794def2c69455aec791c1cac6d6f8974c46f7beb9f1b99",
+    "028_t100_live_vol30_h4.sql":
+        "df9cdb5b4041fae3d10b50f403c8fa62981aa5df1fc280793ad667a01f236e1d",
+    "029_t100_live_durable_state.sql":
+        "e57dc7e19499ad6ad511152de36db36280cff6ca1be577a4f0599372bc05884c",
+    "030_t100_live_executor_lease.sql":
+        "d1c8cf6698adea0476d5ad05f3cbe8c8638118b7e0aea5361e79f3dbb57559c3",
+}
 
 
 class V40SchemaReconciliationHalted(RuntimeError):
@@ -262,7 +277,13 @@ async def assess(conn: Any, expected: dict[str, Any], *, bootstrap: bool = False
             status = "ABSENT"
         else:
             status = "PARTIAL"
-        adoptable = name[:3].isdigit() and 31 <= int(name[:3]) <= 47
+        adoptable = (
+            name[:3].isdigit() and 31 <= int(name[:3]) <= 47
+        ) or (
+            name in OLDER_CREATE_ONLY_ADOPTION
+            and spec["source_sha256"] == OLDER_CREATE_ONLY_ADOPTION[name]
+            and source_sha256(name) == OLDER_CREATE_ONLY_ADOPTION[name]
+        )
         if status == "RECORDED" or (is_operator and status == "PRESENT"):
             action = "NONE"
         elif status == "PRESENT" and adoptable and items:
