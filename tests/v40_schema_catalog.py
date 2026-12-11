@@ -22,11 +22,22 @@ from app.t100_v40_schema_reconciliation import (
     snapshot,
     source_sha256,
 )
-from tests.test_t100_live_v40_postgres_integration import TEST_PASSWORD
+from tests.test_t100_live_v40_postgres_integration import TEST_PASSWORD, require_isolated_ci
 from tests.v40_app_postgres import LOGIN_ROLES, _owner, reset_public_schema
 
 
 async def create_login_roles(conn: Any) -> None:
+    # Earlier CI suites share this throwaway cluster and may have created
+    # the executor with PostgreSQL's default INHERIT. Normalize only the
+    # isolated fixtures, never relax the production reconciliation check.
+    require_isolated_ci()
+    if not await conn.fetchval(
+        "SELECT current_database() = 'mexc_exhaustion' "
+        "AND current_user = 'postgres' "
+        "AND inet_server_addr() = '127.0.0.1'::inet "
+        "AND inet_server_port() = 5432"
+    ):
+        raise RuntimeError("V40_SCHEMA_FIXTURE_CONNECTION_NOT_ISOLATED")
     for role in LOGIN_ROLES:
         await conn.execute(f"""
             DO $role$ BEGIN
@@ -34,6 +45,8 @@ async def create_login_roles(conn: Any) -> None:
                 CREATE ROLE {role} LOGIN PASSWORD '{TEST_PASSWORD}'
                   NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
               END IF;
+              ALTER ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+                NOREPLICATION NOINHERIT NOBYPASSRLS;
             END $role$""")
 
 
