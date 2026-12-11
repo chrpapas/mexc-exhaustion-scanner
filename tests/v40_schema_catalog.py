@@ -31,11 +31,12 @@ async def create_login_roles(conn: Any) -> None:
     # the executor with PostgreSQL's default INHERIT. Normalize only the
     # isolated fixtures, never relax the production reconciliation check.
     require_isolated_ci()
-    if not await conn.fetchval(
+    # The CI service is port-mapped from localhost into a Docker network;
+    # the server-side address is therefore not necessarily loopback. Check
+    # the actual asyncpg client endpoint, not the server's container address.
+    if getattr(conn, "_addr", None) != ("127.0.0.1", 5432) or not await conn.fetchval(
         "SELECT current_database() = 'mexc_exhaustion' "
-        "AND current_user = 'postgres' "
-        "AND inet_server_addr() = '127.0.0.1'::inet "
-        "AND inet_server_port() = 5432"
+        "AND current_user = 'postgres'"
     ):
         raise RuntimeError("V40_SCHEMA_FIXTURE_CONNECTION_NOT_ISOLATED")
     for role in LOGIN_ROLES:
