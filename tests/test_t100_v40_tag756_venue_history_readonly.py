@@ -4,8 +4,8 @@ import asyncio
 import pytest
 
 from app.t100_v40_tag756_venue_history_readonly import (
-    _zero_history, audit_tag_venue_signed_get,
-    run_tag756_venue_forensic_once,V40TagHistoryGetOnly,PATH,
+    _zero_history, audit_tag_history_with_owned_positions_signed_get,
+    audit_tag_venue_signed_get,run_tag756_venue_forensic_once,V40TagHistoryGetOnly,PATH,
 )
 
 
@@ -34,8 +34,12 @@ class ReadOnlyVenue:
         if self.fault==path:
             raise RuntimeError("EXCHANGE_API_KEY_MUST_NOT_BE_LOGGED")
         if path=="/api/v1/private/position/open_positions":
+            if params and params.get("symbol"):
+                return [r for r in self.positions if r.get("symbol")==params["symbol"]]
             return self.positions
         if path=="/api/v1/private/stoporder/open_orders":
+            if params and params.get("symbol"):
+                return [r for r in self.stops if r.get("symbol")==params["symbol"]]
             return self.stops
         if path=="/api/v1/private/order/open_order_total_count":
             return self.counts
@@ -91,6 +95,27 @@ def test_any_signed_venue_nonempty_or_unknown_halting_nonmutating(fault,expected
     assert not out["abort_or_latch_release_authorized"]
     assert out["mexc_posts"]==out["database_writes"]==0
     assert "EXCHANGE_API_KEY" not in str(out)
+
+
+def test_retained_tag_history_allows_only_separately_owned_other_positions():
+    other=ReadOnlyVenue(
+        positions=[{"positionId":"11","symbol":"ALPHA_USDT"}],
+        stops=[{"id":"22","symbol":"ALPHA_USDT"}],
+    )
+    out=asyncio.run(audit_tag_history_with_owned_positions_signed_get(other))
+    assert out["status"]==(
+        "V40_TAG756_RETAINED_HISTORY_EMPTY_BESIDE_OWNED_POSITIONS_READONLY"
+    )
+    assert out["signed_two_passes"] is True
+    assert out["tag_position_and_stops_absent"] is True
+    assert out["all_account_positions_and_orders_flat"] is False
+    assert out["mexc_posts"]==out["database_writes"]==0
+    assert not out["entry_allowed"] and not out["live_authorization"]
+
+    tag=ReadOnlyVenue(positions=[{"positionId":"12","symbol":"TAG_USDT"}])
+    out=asyncio.run(audit_tag_history_with_owned_positions_signed_get(tag))
+    assert out["status"]=="V40_TAG756_CURRENT_EXPOSURE_OR_HEDGE_UNVERIFIED"
+    assert out["signed_two_passes"] is False
 
 
 def test_disabled_venue_audit_does_not_connect_or_read_credentials():

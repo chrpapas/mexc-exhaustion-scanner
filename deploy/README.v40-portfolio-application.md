@@ -7,8 +7,9 @@ Blueprint: `deploy/v40-portfolio-application.render.yaml` (separate, `autoDeploy
 **Status: integrated and tested against isolated fixtures; NOT released for real
 orders.** Real exchange mutation is impossible from this repository: the code's
 release statuses (`V40_PORTFOLIO_RELEASE_STATUS`, `LIVE_ADAPTER_STATUS`,
-`LIVE_NATIVE_STOP_AMENDMENT_STATUS`) are uncertified, and the production permit
-provider never creates a permit.
+`LIVE_NATIVE_STOP_AMENDMENT_STATUS`) are uncertified. The production provider now
+collects strict independent/current evidence and calls the existing issuer, but
+those unchanged code gates still make every permit request fail closed.
 
 ## 1. What one cycle does (frozen chronological order)
 
@@ -26,15 +27,13 @@ provider never creates a permit.
 
 ## 2. Database schema and grants (owner, idempotent)
 
-Production facts (inspected 2026-12-09, not repeated here): PostgreSQL 17.12,
-database `mexc_exhaustion`, owner `mexc_scanner`; roles
-`t100_live_executor_runtime`, `t100_v40_signal_reader`, `t100_v40_paper_reader`
-exist; signal-reader column grants and executor journal/lease grants exist;
-`t100_v40_logical_positions` / `t100_v40_child_orders` are absent; and
-`schema_migrations` does NOT record several newer numbered migrations whose
-objects already exist. `Database.migrate()` would therefore try to re-run them,
-and several are not re-runnable (plain `CREATE TABLE/FUNCTION`): do not let a
-worker deploy reach that state.
+Production operator evidence reported on 2026-12-11: PostgreSQL 17.12,
+database `mexc_exhaustion`, owner `mexc_scanner`, with migrations and grants
+through `050_v40_native_stop_fills.sql` applied and the reconciliation verifier
+returning `"verified": true`. This is operator-supplied production evidence,
+not an action performed by the offline tests. Always take a fresh `--verify`
+before deployment; do not rerun adopted create-only migrations or let the
+scanner reach an unreconciled `Database.migrate()` state.
 
 Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
 (owner DSN only from `T100_V40_SCHEMA_OWNER_DSN`, never a flag):
@@ -54,22 +53,11 @@ Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
    never replays a migration against populated data to attempt repair. Effective
    privilege checks reject runtime scanner reads, reader writes (including PUBLIC
    or inherited grants), unsafe role attributes, and reader CREATE privileges.
-2. Review the JSON plan. Read-only production inspection on 2026-12-11
-   found every attributed object of 027–030 identical to the pinned catalog,
-   but their registry rows absent; several 031–047 steps are also unrecorded.
-   Specifically, 033, 034, 041, 047 and 048–050 were absent. The two distinct
-   guardian roles were absent, blocking 036 and 040; the existing 040 table,
-   function, trigger and runtime grants matched, with only the guardian-reader
-   SELECT grant missing. All existing V40 role attributes and effective
-   reader/runtime isolation checks passed. These are observations, not a
-   substitute for a fresh owner-connection verification.
-   Before applying anything, the owner must provision the two distinct guardian
-   roles with the required restricted attributes and unique secrets. Review
-   the sole missing 040 grant against the pinned migration and the fresh
-   catalog; if still the only difference, apply only the original guardian
-   SELECT grant to the existing table, never rerun the create-only 040 SQL.
-   Re-verify the full plan. Any unexplained HALT, BLOCKED or isolation violation
-   must be resolved before deployment; do not mark partial objects as applied.
+2. Review the JSON plan. After the reported commissioning through 050, the
+   expected result is no pending APPLY/RECORD action and `"verified": true`.
+   Any new HALT, BLOCKED, PARTIAL, drift or isolation violation stops the
+   deployment for an owner decision; do not mark partial objects as applied,
+   replay create-only SQL, or repair a populated table by rerunning a migration.
 3. `--apply --confirm "RECONCILE V40 SCHEMA AND GRANTS"` - takes the same advisory
    lock as `Database.migrate`, refuses on any isolation violation, executes and
    replans in order after every step, and stops before anything following a HALT
@@ -78,7 +66,7 @@ Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
    run executes nothing; `Database.migrate()` afterwards has nothing to run.
 4. Run `--verify` again and keep the JSON (`"verified": true`).
 
-New in this change: `050_v40_native_stop_fills.sql` (native stop-fill journal for
+Schema through `050_v40_native_stop_fills.sql` includes the native stop-fill journal for
 the shared quota, `normal_exit_bar_ts` on logical positions, `fee_usdt` and
 `exit_kind` (`normal_exit`/`delayed_exit`/`trim`) on child orders, and durable
 `t100_v40_candidate_decisions` for restart-safe frozen rejections; grants to the
@@ -116,37 +104,95 @@ that test without the write flag. Never generate or accept a catalog from produc
    `..._MAX_DAILY_LOSS_USDT` at values that carry the frozen lot; and
    `T100_V40_DISCORD_WEBHOOK_URL`. Keep the Blueprint's leverage and all frozen
    strategy parameters unchanged.
-3. Shadow operation: set `T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED=true` and
+3. Disabled operation: with `T100_V40_PORTFOLIO_APPLICATION_ENABLED=false`, the
+   process emits `V40_APP_DISABLED` and idles without SQL/network connections;
+   it does not crash-loop. `--once` returns 0 for an intentional disable.
+4. Shadow operation: set `T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED=true` and
    `T100_V40_PORTFOLIO_APPLICATION_ENABLED=true`, keep paper/kill-switch values.
    Each cycle verifies the account, ingests Stage2, makes the frozen decision and
-   ends at `V40_APP_ENTRY_PERMIT_UNAVAILABLE` (logged JSON, no POST).
+   ends at `V40_APP_ENTRY_PERMIT_UNAVAILABLE` (logged JSON, no POST). Live-shaped
+   configuration is also validated explicitly, but live flags never substitute
+   for permit evidence or the three code certification statuses.
 
-## 4. The single operator-controlled release workflow
+## 4. The single operator-controlled activation workflow
 
-Real orders require ALL of the following; none can be produced by configuration:
+This is the only supported activation route. The assistant/test suite must not
+perform the real-order steps. Every stage fails closed and can be rolled back to
+the disabled idle state.
 
-1. **Venue verification (production, authorized, supervised):** obtain real MEXC
-   evidence for the behaviours listed in §6 (several attached SL orders on one
-   hedge position, their aggregation, triggering and invalidation; stop-price
-   amendment of each; history/funding shapes). The single-position canary
-   (`deploy/README.v40-real-canary.md`) is the existing route for first evidence.
-2. **Independent review** of that evidence and of this code, recorded outside the
-   repository.
-3. **Reviewed code change** setting the release statuses (`V40_PORTFOLIO_RELEASE_STATUS`,
-   `LIVE_ADAPTER_STATUS`, `LIVE_NATIVE_STOP_AMENDMENT_STATUS`) and supplying a
-   permit provider that calls `issue_v40_four_slot_portfolio_permit` with
-   independently produced `V40FourSlotReleaseEvidence`. Never set these from env.
-4. **Operator activation** of the execution flags (`T100_EXECUTION_MODE=live`,
-   kill switch off, order API on) on the dedicated sub-account, accepting real
-   funds at risk.
+1. **Deploy the exact reviewed commit disabled.** Keep `autoDeployTrigger: off`,
+   paper mode, kill switch on, order API disabled and the application flag false.
+   Set the worker flag true only for validation. Run the read-only preflight:
+
+   ```sh
+   python -m app.t100_v40_portfolio_application --preflight --once --websocket
+   ```
+
+   It checks all three actual PostgreSQL logins, read-only isolation, effective
+   writer privileges, signed dedicated-UID binding, current key scopes, guardian
+   freshness/outbox, legacy recovery, concrete application wiring and optional
+   private-WebSocket connectivity. SQL sessions are READ ONLY, no lease is
+   acquired, and the exchange wrapper rejects POST. Individual booleans remain
+   useful when an expected missing release artifact makes the aggregate BLOCKED.
+2. **Resolve legacy evidence, never erase it.** Any non-TAG PREPARED/SUBMITTING/
+   UNKNOWN/REVIEW intent produces `V40_APP_LEGACY_RECOVERY_REQUIRED`; new exposure
+   stays blocked. Use the existing exact-origin GET/recovery procedures and keep
+   every original row. For the exact TAG756 pre-dispatch case only, use the
+   separately approved no-dispatch abort in `deploy/README.v40-real-canary.md`;
+   it requires two empty signed history/account passes and preserves a REVIEW
+   record. The application accepts that retained record only after its exact SQL
+   certificate and fresh signed venue recheck. A missing origin remains UNKNOWN,
+   never proof that no POST occurred. General unresolved SUBMITTING recovery is
+   still an operator prerequisite, not an automatic reset performed by this app.
+3. **Obtain genuine independent venue/release evidence.** Complete the MEXC
+   behaviour checks in §6, strategy/release review and current margin/SL75 review.
+   Store the resulting attestation as a Render secret file
+   `/etc/secrets/v40-four-slot-release-evidence.json`; do not synthesize it from
+   environment flags. The strict schema is
+   `t100-v40-four-slot-release-evidence/v1` with exactly these top-level keys:
+   `schema`, `code_revision` (exact `RENDER_GIT_COMMIT`),
+   `account_scope_sha256`, `account_uid_sha256`, `issued_at`, `expires_at`
+   (maximum 24-hour window), and `evidence`. The evidence object contains
+   `modeled_sl75_stress_collateral_surplus_usdt` and the eleven independently
+   reviewed fields: full 108-trade parity, Stage2 ordering, native stop lifecycle,
+   current cross-margin tiers, SL75 survival, trailing/delayed exits, terminal
+   stop-amendment reconciliation, positive close/funding reconciliation,
+   emergency/orphan recovery, independent release review, and explicit operator
+   authorization. Set `T100_V40_PORTFOLIO_RELEASE_EVIDENCE_SHA256` to the exact
+   file digest (`shasum -a 256 <file>`). Invalid JSON, extra/missing fields,
+   false attestations, a stale window, wrong account/commit or wrong digest are
+   non-authorizing. Fresh guardian, key, ownership, legacy recovery and exact-lot
+   evidence are collected at runtime, not accepted from that file.
+4. **Independent code certification.** Only after review of that genuine evidence,
+   make a separately reviewed code change setting `V40_PORTFOLIO_RELEASE_STATUS`,
+   `LIVE_ADAPTER_STATUS` and `LIVE_NATIVE_STOP_AMENDMENT_STATUS`, run CI, deploy
+   the exact new commit and regenerate the artifact binding. They remain
+   uncertified in this change; the new provider calls
+   `issue_v40_four_slot_portfolio_permit` for entries and
+   `issue_v40_four_slot_management_permit` for recovery/exits/trims. Management
+   permits are signal-bound and marked `management_only`; the executor rejects
+   them for entries and they require no initial-margin headroom to reduce risk.
+5. **Operator activation.** Re-run the preflight to
+   `V40_PRODUCTION_PREFLIGHT_READY_FOR_INDEPENDENT_RELEASE_REVIEW`, then set both
+   worker/application flags true, `T100_EXECUTION_MODE=live`,
+   `TRADING_MODE=live`, `EXECUTION_ENABLED=true`,
+   `T100_LIVE_ORDER_API_ENABLED=true`, `T100_LIVE_KILL_SWITCH=false`, and
+   `T100_LIVE_OPERATOR_CONFIRM=I_UNDERSTAND_MEXC_REAL_FUNDS_AT_RISK`. Manually
+   restart the one dedicated worker. Missing current evidence still ends at
+   `V40_APP_ENTRY_PERMIT_UNAVAILABLE` with redacted `permit:`/`permit_failures:`
+   diagnostics; there is no unconditional or bulk permit.
 
 ## 5. Operating
 
-- REVIEW latches the whole application; resolve the listed logical position on the
-  venue and in `t100_v40_logical_positions` (set `state`/`review_reason`) before restart.
+- REVIEW latches the whole application. Resolve the listed logical position with
+  authenticated venue evidence and the reviewed recovery procedure; never clear
+  the state merely to restart. Legacy unresolved records likewise remain intact.
 - Restart is safe: journaled children are reconciled by exact externalOid; unsent
-  children of a past bar are never sent; open positions continue trailing.
-- Exit code 2 means a non-ordinary outcome; inspect the last JSON line.
+  children of a past bar are never sent; open positions continue trailing. A
+  management permit is re-collected from fresh evidence after restart.
+- Exit code 2 means a non-ordinary/configuration outcome; inspect the last JSON
+  line and its fixed `diagnostics`. An intentional disable is exit 0 with
+  `--once`, or an idle no-connection process in continuous mode.
 
 ## 6. Completed engineering versus production-only evidence
 
@@ -162,6 +208,20 @@ a pending trim is refused while any live stop exists for the symbol (a foreign
 stop can never authorize a POST), and a flat crossed-trail close with a live or
 orphaned stop enters REVIEW instead of releasing the slot. The 100 bps HYBRID
 history itself correctly has zero trims.
+
+**Production runtime integration implemented but not activated:** explicit
+paper/live configuration validation with existing execution controls; redacted
+startup diagnostics; idle disabled mode; strict account/commit/digest-bound
+release-artifact validation; fresh guardian/key evidence collection;
+signal-specific entry and management-only permit issuance through the existing
+authorization boundary; and read-only legacy recovery gating. Regression tests
+prove invalid/missing/expired evidence never authorizes, uncertified release
+statuses still block every permit, a management-only permit cannot enter, a
+legacy SUBMITTING row remains unchanged while blocking new exposure, and the
+three role logins/effective privileges pass on isolated PostgreSQL 16.2. The
+preflight is implemented for production but has not been run here against the
+production account because no production credentials are present in this test
+environment.
 
 **Application historical replay (local pinned evidence, isolated PostgreSQL):**
 with the harness environment from `.github/workflows/t100-v40-postgres-isolated.yml`,
@@ -199,9 +259,10 @@ absent, while all its defect regressions still run.
   execution claim is made by this runbook.
 - The independent release review and the three certification statuses (§4).
 
-**Not demonstrated by offline tests:** the production PostgreSQL 17 catalog,
-production role attributes, Render environment/deployed versions, or real MEXC behavior.
-The production facts in §2 are operator-supplied findings, not changes made by this
-implementation. Before deployment, run the read-only checks in §2 and verify the new
-service's Render settings and dedicated account binding. No production infrastructure
-or real order mutation is part of the replay or test procedure.
+**Not demonstrated by offline tests:** current Render environment/deployed
+versions, production guardian freshness/WebSocket connectivity, or real MEXC
+behaviour. The production PostgreSQL 17 catalog/grants through 050 are
+operator-supplied verified findings (§2), not changes made by this implementation.
+Before activation, run the fresh read-only preflight and verify the new service's
+Render settings and dedicated account binding. No production infrastructure or
+real order mutation is part of the replay, preflight implementation or tests.

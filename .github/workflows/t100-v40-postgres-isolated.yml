@@ -25,6 +25,12 @@ on:
       - 'tests/test_t100_live_shared_postgres_integration.py'
       - 'tests/test_t100_v40_paper_runtime_postgres.py'
       - 'app/t100_v40_portfolio_application.py'
+      - 'app/t100_v40_production_permit_provider.py'
+      - 'app/t100_v40_production_runtime_preflight.py'
+      - 'app/t100_v40_legacy_recovery_guard.py'
+      - 'app/t100_v40_render_four_slot_portfolio_worker.py'
+      - 'app/t100_live_authorization.py'
+      - 'app/t100_v40_tag756_venue_history_readonly.py'
       - 'app/t100_v40_unreleased_exit_policy.py'
       - 'app/t100_v40_logical_position*.py'
       - 'app/t100_v40_schema_reconciliation.py'
@@ -34,6 +40,10 @@ on:
       - 'migrations/*.sql'
       - 'deploy/v40_schema_expected_catalog.json'
       - 'tests/test_t100_v40_application*.py'
+      - 'tests/test_t100_v40_production_*.py'
+      - 'tests/test_t100_v40_render_four_slot_portfolio_worker.py'
+      - 'tests/test_t100_v40_four_slot_release_policy.py'
+      - 'tests/test_t100_v40_tag756_venue_history_readonly.py'
       - 'tests/test_t100_v40_schema_reconciliation.py'
       - 'tests/v40_*.py'
       - 'app/t100_v40_paper_adapters.py'
@@ -103,3 +113,8 @@ jobs:
           tests/test_t100_v40_schema_reconciliation.py
           tests/test_t100_v40_application_historical_replay.py
           tests/test_t100_v40_unreleased_exit_policy.py
+          tests/test_t100_v40_render_four_slot_portfolio_worker.py
+          tests/test_t100_v40_four_slot_release_policy.py
+          tests/test_t100_v40_production_permit_provider.py
+          tests/test_t100_v40_production_runtime_preflight.py
+          tests/test_t100_v40_tag756_venue_history_readonly.py

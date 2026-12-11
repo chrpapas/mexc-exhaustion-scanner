@@ -1,0 +1,361 @@
+"""Evidence-bound production permits for the integrated V40 application.
+
+A digest-pinned, account- and code-revision-bound secret-file artifact supplies
+only independently reviewed attestations. Fresh SQL/signed-GET checks supply
+current guardian and API-key evidence; the application supplies its just
+observed account/journal and exact-lot plan. Missing, expired, malformed or
+contradictory input always returns ``None``. This module never sends an order.
+
+The repository's release, adapter and native-stop certification constants are
+still independently enforced by ``t100_live_authorization``. Consequently no
+artifact or environment flag can activate trading while those remain
+uncertified.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import time
+from dataclasses import dataclass
+from decimal import Decimal as D, InvalidOperation
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from app.t100_live_authorization import (
+    LiveAuthorizationHalted,
+    V40FourSlotManagementEvidence,
+    V40FourSlotReleaseEvidence,
+    issue_v40_four_slot_management_permit,
+    issue_v40_four_slot_portfolio_permit,
+)
+from app.t100_live_db_inspect import EXPECTED_DATABASE
+from app.t100_live_role_preflight import TARGET_ROLE
+from app.t100_v40_canary_key_permissions import read_v40_key_permissions_signed_get
+from app.t100_v40_guardian_post_gate import PostgresV40GuardianPostGate
+from app.t100_v40_render_four_slot_portfolio_worker import portfolio_execution_controls
+
+EVIDENCE_PATH_KEY = "T100_V40_PORTFOLIO_RELEASE_EVIDENCE_PATH"
+EVIDENCE_DIGEST_KEY = "T100_V40_PORTFOLIO_RELEASE_EVIDENCE_SHA256"
+EVIDENCE_SCHEMA = "t100-v40-four-slot-release-evidence/v1"
+_MAX_ARTIFACT_BYTES = 65536
+_MAX_TTL_SECONDS = 86400
+_STATIC_FIELDS = (
+    "full_strategy_108_trade_parity_verified",
+    "genuine_stage2_ordering_and_candidate_selection_verified",
+    "exact_native_market_stop_lifecycle_verified",
+    "independent_current_cross_margin_tiers_verified",
+    "live_liquidation_survival_through_sl75_verified",
+    "per_position_trailing_and_delayed_exit_verified",
+    "stop_amendment_terminal_reconciliation_verified",
+    "four_slot_positive_close_and_funding_reconciliation_verified",
+    "emergency_exit_and_orphan_position_recovery_verified",
+    "independent_live_release_review_verified",
+    "operator_authorized_exact_full_portfolio_trial",
+)
+
+
+class V40ReleaseArtifactHalted(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class V40ReleaseArtifactReview:
+    status: str
+    verified: bool = False
+    failures: tuple[str, ...] = ()
+    live_authorization: bool = False
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise V40ReleaseArtifactHalted("duplicate_json_keys")
+    return result
+
+
+def load_release_artifact(
+    env: Mapping[str, str], *, clock_s: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Strictly authenticate the operator artifact's digest, scope and window."""
+    path_value = env.get(EVIDENCE_PATH_KEY, "")
+    digest = env.get(EVIDENCE_DIGEST_KEY, "")
+    if (
+        type(path_value) is not str or not path_value.startswith("/")
+        or len(path_value) > 4096
+        or type(digest) is not str or re.fullmatch(r"[a-f0-9]{64}", digest) is None
+    ):
+        raise V40ReleaseArtifactHalted("artifact_path_or_digest_missing")
+    try:
+        path = Path(path_value)
+        if not path.is_file():
+            raise V40ReleaseArtifactHalted("artifact_secret_file_missing")
+        raw = path.read_bytes()
+    except V40ReleaseArtifactHalted:
+        raise
+    except Exception:
+        raise V40ReleaseArtifactHalted("artifact_secret_file_unreadable") from None
+    if not 1 <= len(raw) <= _MAX_ARTIFACT_BYTES:
+        raise V40ReleaseArtifactHalted("artifact_size_invalid")
+    if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), digest):
+        raise V40ReleaseArtifactHalted("artifact_digest_mismatch")
+    try:
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
+    except Exception:
+        raise V40ReleaseArtifactHalted("artifact_json_invalid") from None
+    required = {
+        "schema", "code_revision", "account_scope_sha256", "account_uid_sha256",
+        "issued_at", "expires_at", "evidence",
+    }
+    if type(document) is not dict or set(document) != required:
+        raise V40ReleaseArtifactHalted("artifact_schema_invalid")
+    if document["schema"] != EVIDENCE_SCHEMA:
+        raise V40ReleaseArtifactHalted("artifact_schema_version_invalid")
+    runtime_commit = env.get("RENDER_GIT_COMMIT") or env.get("T100_V40_CODE_REVISION")
+    if (
+        type(runtime_commit) is not str
+        or re.fullmatch(r"[a-f0-9]{40}", runtime_commit) is None
+        or document["code_revision"] != runtime_commit
+    ):
+        raise V40ReleaseArtifactHalted("artifact_code_revision_mismatch")
+    for field, env_key in (
+        ("account_scope_sha256", "T100_V40_ACCOUNT_SCOPE_SHA256"),
+        ("account_uid_sha256", "T100_V40_ACCOUNT_UID_SHA256"),
+    ):
+        if (
+            type(document[field]) is not str
+            or re.fullmatch(r"[a-f0-9]{64}", document[field]) is None
+            or not hmac.compare_digest(document[field], env.get(env_key, ""))
+        ):
+            raise V40ReleaseArtifactHalted("artifact_account_binding_mismatch")
+    issued, expires = document["issued_at"], document["expires_at"]
+    now = clock_s()
+    if (
+        type(issued) is not int or type(expires) is not int
+        or issued < 0 or not issued < expires <= issued + _MAX_TTL_SECONDS
+        or type(now) is not float or now < issued or now > expires
+    ):
+        raise V40ReleaseArtifactHalted("artifact_authorization_window_invalid")
+    evidence = document["evidence"]
+    if type(evidence) is not dict or set(evidence) != set(_STATIC_FIELDS) | {
+        "modeled_sl75_stress_collateral_surplus_usdt",
+    }:
+        raise V40ReleaseArtifactHalted("artifact_evidence_fields_invalid")
+    if any(type(evidence.get(name)) is not bool for name in _STATIC_FIELDS):
+        raise V40ReleaseArtifactHalted("artifact_evidence_boolean_invalid")
+    try:
+        surplus = D(str(evidence["modeled_sl75_stress_collateral_surplus_usdt"]))
+    except (InvalidOperation, ValueError):
+        raise V40ReleaseArtifactHalted("artifact_stress_surplus_invalid") from None
+    if not surplus.is_finite() or surplus <= 0:
+        raise V40ReleaseArtifactHalted("artifact_stress_surplus_invalid")
+    return {**document, "evidence": {**evidence,
+            "modeled_sl75_stress_collateral_surplus_usdt": surplus}}
+
+
+def review_release_artifact(
+    env: Mapping[str, str], *, clock_s: Callable[[], float] = time.time,
+) -> V40ReleaseArtifactReview:
+    try:
+        artifact = load_release_artifact(env, clock_s=clock_s)
+    except V40ReleaseArtifactHalted as error:
+        code = str(error)
+        return V40ReleaseArtifactReview(
+            "V40_RELEASE_ARTIFACT_INVALID", failures=(code,),
+        )
+    failures = tuple(
+        name for name in _STATIC_FIELDS if artifact["evidence"][name] is not True
+    )
+    return V40ReleaseArtifactReview(
+        "V40_RELEASE_ARTIFACT_VALID_NONAUTHORIZING" if not failures
+        else "V40_RELEASE_ARTIFACT_EVIDENCE_INCOMPLETE",
+        verified=not failures, failures=failures,
+    )
+
+
+class V40ProductionPermitProvider:
+    """Async contextual provider; two-arg legacy test providers stay supported."""
+
+    contextual_permit_provider = True
+
+    def __init__(
+        self, env: Mapping[str, str], *, runtime_pool: Any, public_get: Any,
+        clock_s: Callable[[], float] = time.time,
+        guardian: Any = None, key_permission_reader: Any = None,
+    ) -> None:
+        self.env = env
+        self.runtime_pool = runtime_pool
+        self.public_get = public_get
+        self.clock_s = clock_s
+        self.guardian = guardian or PostgresV40GuardianPostGate(runtime_pool)
+        self.key_permission_reader = key_permission_reader or read_v40_key_permissions_signed_get
+        self.last_status = "V40_PRODUCTION_PERMIT_NOT_REQUESTED"
+        self.last_failures: tuple[str, ...] = ()
+
+    def _fail(self, status: str, *failures: str) -> None:
+        self.last_status = status
+        self.last_failures = tuple(failures)[:24]
+
+    async def _current_evidence(self) -> tuple[bool, bool]:
+        guardian = await self.guardian.verify()
+        guardian_ok = all((
+            guardian.state_verified is True, guardian.outbox_verified is True,
+            guardian.guardian_fresh is True, guardian.critical_latch_absent is True,
+            guardian.live_authorization is False, guardian.mexc_posts == 0,
+            guardian.database_writes == 0,
+        ))
+        permissions = await self.key_permission_reader(
+            key=self.env.get("MEXC_API_KEY", ""),
+            secret=self.env.get("MEXC_API_SECRET", ""), client=self.public_get,
+        )
+        key_ok = all((
+            permissions.api_key_identity_verified is True,
+            permissions.api_key_active_verified is True,
+            permissions.futures_account_read_scope_verified is True,
+            permissions.futures_order_read_scope_verified is True,
+            permissions.futures_order_write_scope_verified is True,
+        ))
+        return guardian_ok, key_ok
+
+    async def _open_logical(self, signal_id: int, symbol: str) -> int:
+        async with self.runtime_pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                if (
+                    await conn.fetchval("SELECT current_user") != TARGET_ROLE
+                    or await conn.fetchval("SELECT current_database()") != EXPECTED_DATABASE
+                    or await conn.fetchval("SELECT current_setting('transaction_read_only')") != "on"
+                ):
+                    return 0
+                row = await conn.fetchrow(
+                    "SELECT count(*) FILTER (WHERE state<>'CLOSED')::int AS open_count, "
+                    "count(*) FILTER (WHERE signal_id=$1 AND symbol=$2 "
+                    "AND state IN ('ENTERING','OPEN','CLOSING'))::int AS exact_count "
+                    "FROM public.t100_v40_logical_positions", signal_id, symbol,
+                )
+        if row is None or row["exact_count"] != 1:
+            return 0
+        count = row["open_count"]
+        return count if type(count) is int and 1 <= count <= 4 else 0
+
+    async def __call__(
+        self, signal_id: int, symbol: str, *, management: bool = False,
+        exchange_leverage_plan: Any = None,
+        projected_open_position_count_after_entry: int | None = None,
+        account_ownership_verified: bool = False,
+        legacy_recovery_verified: bool = False,
+        current_contract_lots_ticks_and_liquidity_verified: bool = False,
+    ) -> Any:
+        self.last_status = "V40_PRODUCTION_PERMIT_NOT_AUTHORIZED"
+        self.last_failures = ()
+        if type(management) is not bool:
+            self._fail("V40_PRODUCTION_PERMIT_CONTEXT_OR_SQL_INVALID")
+            return None
+        try:
+            controls = portfolio_execution_controls(self.env)
+            artifact = load_release_artifact(self.env, clock_s=self.clock_s)
+        except (TypeError, ValueError) as error:
+            self._fail(
+                "V40_PRODUCTION_PERMIT_CONFIGURATION_OR_ARTIFACT_INVALID",
+                str(error) if str(error).isascii() else "artifact_or_controls_invalid",
+            )
+            return None
+        try:
+            guardian_ok, key_ok = await self._current_evidence()
+        except Exception:
+            self._fail("V40_PRODUCTION_PERMIT_CURRENT_EVIDENCE_UNAVAILABLE")
+            return None
+        static = artifact["evidence"]
+        common = dict(
+            full_account_signed_get_ownership_verified=account_ownership_verified is True,
+            fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
+            exact_native_market_stop_lifecycle_verified=(
+                static["exact_native_market_stop_lifecycle_verified"]
+            ),
+            recovered_four_slot_immutable_journal_and_fence_verified=(
+                legacy_recovery_verified is True
+            ),
+            current_exchange_api_key_trade_scope_verified=key_ok,
+            per_position_trailing_and_delayed_exit_verified=(
+                static["per_position_trailing_and_delayed_exit_verified"]
+            ),
+            stop_amendment_terminal_reconciliation_verified=(
+                static["stop_amendment_terminal_reconciliation_verified"]
+            ),
+            four_slot_positive_close_and_funding_reconciliation_verified=(
+                static["four_slot_positive_close_and_funding_reconciliation_verified"]
+            ),
+            emergency_exit_and_orphan_position_recovery_verified=(
+                static["emergency_exit_and_orphan_position_recovery_verified"]
+            ),
+            independent_live_release_review_verified=(
+                static["independent_live_release_review_verified"]
+            ),
+            operator_authorized_exact_full_portfolio_trial=(
+                static["operator_authorized_exact_full_portfolio_trial"]
+            ),
+        )
+        try:
+            if management:
+                open_count = await self._open_logical(signal_id, symbol)
+                evidence = V40FourSlotManagementEvidence(
+                    **common,
+                    logical_position_and_signal_verified=open_count > 0,
+                    risk_reducing_management_only_verified=True,
+                    observed_open_position_count=open_count,
+                )
+                self.last_failures = evidence.failures()
+                permit = issue_v40_four_slot_management_permit(
+                    controls, evidence, signal_id=signal_id, symbol=symbol,
+                )
+            else:
+                evidence = V40FourSlotReleaseEvidence(
+                    **common,
+                    full_strategy_108_trade_parity_verified=(
+                        static["full_strategy_108_trade_parity_verified"]
+                    ),
+                    genuine_stage2_ordering_and_candidate_selection_verified=(
+                        static["genuine_stage2_ordering_and_candidate_selection_verified"]
+                    ),
+                    current_contract_lots_ticks_and_liquidity_verified=(
+                        current_contract_lots_ticks_and_liquidity_verified is True
+                    ),
+                    independent_current_cross_margin_tiers_verified=(
+                        static["independent_current_cross_margin_tiers_verified"]
+                    ),
+                    live_liquidation_survival_through_sl75_verified=(
+                        static["live_liquidation_survival_through_sl75_verified"]
+                    ),
+                    observed_equity_usdt=exchange_leverage_plan.observed_equity_usdt,
+                    projected_gross_notional_after_entry_usdt=(
+                        exchange_leverage_plan.portfolio_gross_after_entry_usdt
+                    ),
+                    projected_open_position_count_after_entry=(
+                        projected_open_position_count_after_entry
+                    ),
+                    modeled_sl75_stress_collateral_surplus_usdt=(
+                        static["modeled_sl75_stress_collateral_surplus_usdt"]
+                    ),
+                    exchange_leverage_plan=exchange_leverage_plan,
+                )
+                self.last_failures = evidence.failures()
+                permit = issue_v40_four_slot_portfolio_permit(
+                    controls, evidence, signal_id=signal_id, symbol=symbol,
+                )
+        except LiveAuthorizationHalted as error:
+            self.last_status = "V40_PRODUCTION_PERMIT_NOT_AUTHORIZED"
+            # Authorization exceptions contain only fixed policy/failure codes.
+            # Preserve those actionable codes, never arbitrary exception text.
+            code = str(error)
+            if re.fullmatch(r"[A-Za-z0-9_:,\-]{1,900}", code):
+                self.last_failures = tuple(dict.fromkeys((*self.last_failures, code)))
+            return None
+        except (AttributeError, TypeError, ValueError):
+            self._fail("V40_PRODUCTION_PERMIT_CONTEXT_OR_SQL_INVALID")
+            return None
+        self.last_status = (
+            "V40_PRODUCTION_MANAGEMENT_PERMIT_ISSUED" if management
+            else "V40_PRODUCTION_ENTRY_PERMIT_ISSUED"
+        )
+        self.last_failures = ()
+        return permit

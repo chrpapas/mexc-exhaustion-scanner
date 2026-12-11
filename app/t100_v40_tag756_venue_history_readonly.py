@@ -111,6 +111,49 @@ async def audit_tag_venue_signed_get(reader:Any)->dict[str,Any]:
     return result
 
 
+async def audit_tag_history_with_owned_positions_signed_get(reader:Any)->dict[str,Any]:
+    """Two signed TAG-only history/exposure passes beside OWNED V40 positions.
+
+    The original abort certificate above still requires a completely flat
+    account. This narrower retained-history check is only for an application
+    that has already proved every other current position/stop is owned by its
+    integrated logical ledger. It never treats those other positions as flat.
+    """
+    result={
+        "status":"V40_TAG756_RETAINED_HISTORY_UNKNOWN",
+        "symbol":SYM,"signal_id":756,
+        "all_order_states_observed":False,
+        "all_account_positions_and_orders_flat":False,
+        "tag_position_and_stops_absent":False,
+        "other_exposure_owned_by_integrated_application_required":True,
+        "signed_two_passes":False,
+        "read_only":True,"mexc_posts":0,"database_writes":0,
+        "live_authorization":False,"entry_allowed":False,
+    }
+    try:
+        for _ in (0,1):
+            if not _zero_history(await reader.all_state_history()):
+                result["status"]="V40_TAG756_HISTORY_NONEMPTY_OR_SCHEMA_UNKNOWN"
+                return result
+            probe=ReadOnlyMexcProbe(reader)
+            if (
+                await probe.raw_open_positions(SYM)!=[]
+                or await probe.raw_open_stops(SYM)!=[]
+                or await probe.raw_position_mode()!=1
+            ):
+                result["status"]="V40_TAG756_CURRENT_EXPOSURE_OR_HEDGE_UNVERIFIED"
+                return result
+        result.update({
+            "status":"V40_TAG756_RETAINED_HISTORY_EMPTY_BESIDE_OWNED_POSITIONS_READONLY",
+            "all_order_states_observed":True,
+            "tag_position_and_stops_absent":True,
+            "signed_two_passes":True,
+        })
+    except Exception:
+        result["status"]="V40_TAG756_SIGNED_VENUE_GET_UNAVAILABLE"
+    return result
+
+
 async def run_tag756_venue_forensic_once(env:Mapping[str,str])->dict[str,Any]:
     if env.get("T100_V40_TAG756_VENUE_FORENSIC_READONLY")!="true":
         return {

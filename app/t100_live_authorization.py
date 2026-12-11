@@ -176,6 +176,8 @@ class LiveMutationPermit:
     signal_id: int | None
     symbol: str | None
     production_trial_accepted: bool
+    # Portfolio-only: permits recovery/exit/trim mutations, never a new entry.
+    management_only: bool
 
     def __init__(
         self,
@@ -189,6 +191,7 @@ class LiveMutationPermit:
         signal_id: int | None = None,
         symbol: str | None = None,
         production_trial_accepted: bool = False,
+        management_only: bool = False,
     ) -> None:
         if _sentinel is not _PERMIT_SENTINEL:
             raise LiveAuthorizationHalted(
@@ -216,6 +219,7 @@ class LiveMutationPermit:
         object.__setattr__(
             self,"production_trial_accepted",production_trial_accepted,
         )
+        object.__setattr__(self, "management_only", management_only)
 
 
 def issue_v40_supervised_canary_permit(
@@ -335,6 +339,7 @@ def require_live_mutation_permit(
             and (type(permit.leverage) is not int or not 1 <= permit.leverage <= 5)
         )
         or type(permit.production_trial_accepted) is not bool
+        or type(permit.management_only) is not bool
         or any(
             type(value) is not Decimal
             or not value.is_finite()
@@ -360,6 +365,7 @@ def require_live_mutation_permit(
             or type(permit.symbol) is not str
             or re.fullmatch(r"[A-Z0-9]+_USDT",permit.symbol) is None
             or permit.symbol in ("BTC_USDT","ETH_USDT")
+            or permit.management_only is not False
         ):
             raise LiveAuthorizationHalted("V40_CANARY_SIGNAL_BOUND_PERMIT_INVALID")
     elif permit.scope==V40_PORTFOLIO_SCOPE:
@@ -375,6 +381,7 @@ def require_live_mutation_permit(
     elif (
         permit.signal_id is not None or permit.symbol is not None
         or permit.production_trial_accepted is not False
+        or permit.management_only is not False
     ):
         raise LiveAuthorizationHalted("LIVE_LEGACY_PERMIT_CANNOT_PIN_CANARY")
     return permit
@@ -469,6 +476,101 @@ class V40FourSlotReleaseEvidence:
             "operator_authorized_exact_full_portfolio_trial",
         )
         return tuple(name for name in names if getattr(self,name) is not True)
+
+
+@dataclass(frozen=True)
+class V40FourSlotManagementEvidence:
+    """Fresh signal-bound proof for risk-reducing management of an open lot.
+
+    Unlike entry issuance this deliberately has no initial-margin plan: a
+    close, delayed cover, stop amendment or risk trim must not become
+    impossible merely because available initial margin is exhausted. The
+    resulting permit is marked ``management_only`` and the executor rejects
+    it for entries. Every Boolean still requires independently collected
+    evidence; constructing this dataclass is not itself proof.
+    """
+    full_account_signed_get_ownership_verified: bool
+    fresh_guardian_unlatched_and_outbox_clear: bool
+    exact_native_market_stop_lifecycle_verified: bool
+    recovered_four_slot_immutable_journal_and_fence_verified: bool
+    current_exchange_api_key_trade_scope_verified: bool
+    per_position_trailing_and_delayed_exit_verified: bool
+    stop_amendment_terminal_reconciliation_verified: bool
+    four_slot_positive_close_and_funding_reconciliation_verified: bool
+    emergency_exit_and_orphan_position_recovery_verified: bool
+    independent_live_release_review_verified: bool
+    operator_authorized_exact_full_portfolio_trial: bool
+    logical_position_and_signal_verified: bool
+    risk_reducing_management_only_verified: bool
+    observed_open_position_count: int
+
+    def failures(self) -> tuple[str, ...]:
+        names = (
+            "full_account_signed_get_ownership_verified",
+            "fresh_guardian_unlatched_and_outbox_clear",
+            "exact_native_market_stop_lifecycle_verified",
+            "recovered_four_slot_immutable_journal_and_fence_verified",
+            "current_exchange_api_key_trade_scope_verified",
+            "per_position_trailing_and_delayed_exit_verified",
+            "stop_amendment_terminal_reconciliation_verified",
+            "four_slot_positive_close_and_funding_reconciliation_verified",
+            "emergency_exit_and_orphan_position_recovery_verified",
+            "independent_live_release_review_verified",
+            "operator_authorized_exact_full_portfolio_trial",
+            "logical_position_and_signal_verified",
+            "risk_reducing_management_only_verified",
+        )
+        return tuple(name for name in names if getattr(self, name) is not True)
+
+
+def issue_v40_four_slot_management_permit(
+    controls: T100ExecutionControls,
+    evidence: V40FourSlotManagementEvidence,
+    *, signal_id: int, symbol: str,
+) -> LiveMutationPermit:
+    """Issue a signal-bound permit that cannot open new portfolio exposure."""
+    import re
+    if type(controls) is not T100ExecutionControls:
+        raise LiveAuthorizationHalted("V40_PORTFOLIO_CONTROLS_INVALID")
+    if type(evidence) is not V40FourSlotManagementEvidence:
+        raise LiveAuthorizationHalted("V40_PORTFOLIO_MANAGEMENT_EVIDENCE_INVALID")
+    problems = list(evidence.failures())
+    problems.extend(controls.readiness_failures())
+    if controls.mode != "live":
+        problems.append("live_execution_mode_required")
+    if (
+        type(signal_id) is not int or signal_id <= 0
+        or type(symbol) is not str
+        or re.fullmatch(r"[A-Z0-9]+_USDT", symbol) is None
+        or symbol in ("BTC_USDT", "ETH_USDT")
+        or type(evidence.observed_open_position_count) is not int
+        or not 1 <= evidence.observed_open_position_count <= 4
+    ):
+        problems.append("exact_open_logical_position_invalid")
+    if problems:
+        raise LiveAuthorizationHalted(
+            "V40_PORTFOLIO_MANAGEMENT_BLOCKED:" + ",".join(dict.fromkeys(problems))
+        )
+    if V40_PORTFOLIO_RELEASE_STATUS != "CERTIFIED_LIVE":
+        raise LiveAuthorizationHalted("V40_PORTFOLIO_SEPARATE_PRODUCTION_RELEASE_REQUIRED")
+    if (
+        t100_live_guards.LIVE_ADAPTER_STATUS != "CERTIFIED"
+        or t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS != "CERTIFIED"
+    ):
+        raise LiveAuthorizationHalted("V40_PORTFOLIO_TRANSPORT_AND_STOP_RELEASE_REQUIRED")
+    permit = LiveMutationPermit(
+        max_position_notional_usdt=controls.max_position_notional_usdt,
+        max_total_notional_usdt=controls.max_total_notional_usdt,
+        max_daily_loss_usdt=controls.max_daily_loss_usdt,
+        leverage=controls.leverage,
+        scope=V40_PORTFOLIO_SCOPE,
+        signal_id=signal_id,
+        symbol=symbol,
+        production_trial_accepted=False,
+        management_only=True,
+        _sentinel=_PERMIT_SENTINEL,
+    )
+    return require_certified_transport_permit(permit)
 
 
 def issue_v40_four_slot_portfolio_permit(

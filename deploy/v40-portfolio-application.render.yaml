@@ -6,7 +6,7 @@
 # guardians, BOXWAVE, or any existing database definition.
 #
 # Default state is fail-closed and cannot submit orders:
-#   - T100_V40_PORTFOLIO_APPLICATION_ENABLED=false  (worker exits at start)
+#   - T100_V40_PORTFOLIO_APPLICATION_ENABLED=false  (idle, no crash/restart loop)
 #   - paper mode, kill switch on, order API disabled
 #   - the code's release statuses (portfolio release, exchange adapter,
 #     native-stop amendment) are uncertified, so no portfolio permit exists.
@@ -43,6 +43,15 @@ services:
         value: "false"
       - key: EXECUTION_ENABLED
         value: "false"
+      # Required only by the separate operator LIVE activation step.
+      - key: T100_LIVE_OPERATOR_CONFIRM
+        sync: false
+      # Optional Render secret file, digest-pinned and bound to this account and
+      # exact RENDER_GIT_COMMIT. It never overrides code certification gates.
+      - key: T100_V40_PORTFOLIO_RELEASE_EVIDENCE_PATH
+        value: /etc/secrets/v40-four-slot-release-evidence.json
+      - key: T100_V40_PORTFOLIO_RELEASE_EVIDENCE_SHA256
+        sync: false
       # Operator limits (validated for format/range; must carry the frozen lot).
       - key: T100_V40_PORTFOLIO_EXCHANGE_LEVERAGE
         value: "3"

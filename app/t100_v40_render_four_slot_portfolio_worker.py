@@ -147,6 +147,8 @@ class V40PortfolioWorkerStatus:
     supervisor_signal_id: int | None = None
     # Typed record of a frozen VOL30 SKIP / admission REJECT of this signal.
     frozen_rejection: V40FrozenRejection | None = None
+    # Fixed, redacted configuration/evidence codes suitable for Render logs.
+    diagnostics: tuple[str, ...] = ()
 
 
 class _WorkerDependencies(NamedTuple):
@@ -189,75 +191,159 @@ def _api_key_fingerprint_matches_scope(api_key: str, scope: str) -> bool:
     return hmac.compare_digest(digest, scope)
 
 
-def validate_portfolio_config(env: Mapping[str, str]) -> V40PortfolioWorkerStatus:
-    """Hard paper/kill + separated-role + input-validation gate, BEFORE any I/O.
+def portfolio_execution_controls(env: Mapping[str, str]) -> Any:
+    """Existing execution controls populated from the V40-specific cap names.
 
-    The four-slot worker is disabled by default. It HALTS unless the operator
-    explicitly enables it AND supplies the three separated SQL roles, a scope
-    pin equal to sha256(MEXC_API_KEY), and well-formed caps and leverage. A
-    passing gate is configuration validation only: ``credential_scope_consistent``
-    is True and ``account_identity_verified`` stays False.
+    This parses operator controls only. It neither certifies a release nor
+    issues a permit, and it never changes an exchange account setting.
+    """
+    from app.t100_live_guards import T100ExecutionControls
+
+    values = dict(env)
+    values.update({
+        "T100_LIVE_MAX_POSITION_NOTIONAL_USDT": env.get(MAX_ORDER_KEY, ""),
+        "T100_LIVE_MAX_TOTAL_NOTIONAL_USDT": env.get(MAX_TOTAL_KEY, ""),
+        "T100_LIVE_MAX_DAILY_LOSS_USDT": env.get(MAX_DAILY_KEY, ""),
+    })
+    return T100ExecutionControls.from_v40_portfolio_env(values)
+
+
+def _config_halt(status: str, *diagnostics: str) -> V40PortfolioWorkerStatus:
+    safe = tuple(diagnostics)
+    return _redact(
+        status, diagnostics=safe,
+        precheck_failure_code=safe[0] if safe else None,
+    )
+
+
+def validate_portfolio_config(env: Mapping[str, str]) -> V40PortfolioWorkerStatus:
+    """Validate explicit paper or live configuration BEFORE any I/O.
+
+    Disabled is the safe default. Paper retains the hard kill/order-isolation
+    gate. Live additionally requires every existing execution readiness
+    control, including the operator confirmation. Passing this function is NOT
+    live authorization: signal permits still require independent evidence and
+    the separately reviewed release/adapter/native-stop certifications.
     """
     if not isinstance(env, Mapping):
-        return _redact("V40_PORTFOLIO_WORKER_ENV_NOT_MAPPING")
-    if not all((
-        env.get(FLAG) == "true",
-        env.get("T100_V40_EXECUTOR_DISABLED_WORKER") != "true",
-        env.get("T100_V40_ACCOUNT_PROFILE") == "DEDICATED_WEB_PILOT",
-        env.get("T100_EXECUTION_MODE") == "paper",
-        env.get("TRADING_MODE") == "paper",
-        env.get("T100_LIVE_KILL_SWITCH") == "true",
-        env.get("T100_LIVE_ORDER_API_ENABLED") == "false",
-        env.get("EXECUTION_ENABLED") == "false",
-        not env.get("DATABASE_URL"),
-        not env.get("T100_LIVE_DATABASE_URL"),
-        not env.get("T100_V40_TRADER_API_KEY"),
-        not env.get("T100_V40_TRADER_API_SECRET"),
-        env.get("T100_V40_FIRST_CANARY_ORDER_WORKER_ENABLED") != "true",
-    )):
-        return _redact("V40_PORTFOLIO_WORKER_ACCOUNT_OR_KILL_ISOLATION_HALT")
+        return _config_halt("V40_PORTFOLIO_WORKER_ENV_NOT_MAPPING")
+    if env.get(FLAG) != "true" or env.get("T100_V40_EXECUTOR_DISABLED_WORKER") == "true":
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_DISABLED", "worker_intentionally_disabled",
+        )
+    isolation_failures = []
+    if env.get("T100_V40_ACCOUNT_PROFILE") != "DEDICATED_WEB_PILOT":
+        isolation_failures.append("dedicated_v40_account_profile_required")
+    if env.get("DATABASE_URL") or env.get("T100_LIVE_DATABASE_URL"):
+        isolation_failures.append("shared_database_url_forbidden")
+    if env.get("T100_V40_TRADER_API_KEY") or env.get("T100_V40_TRADER_API_SECRET"):
+        isolation_failures.append("legacy_trader_credentials_forbidden")
+    if env.get("T100_V40_FIRST_CANARY_ORDER_WORKER_ENABLED") == "true":
+        isolation_failures.append("concurrent_canary_worker_forbidden")
+    if isolation_failures:
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_ACCOUNT_ISOLATION_HALT", *isolation_failures,
+        )
+    mode = env.get("T100_EXECUTION_MODE", "paper")
+    if mode not in ("paper", "live") or env.get("TRADING_MODE", "paper") != mode:
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_EXECUTION_MODE_INVALID",
+            "execution_and_trading_modes_must_match_paper_or_live",
+        )
+    if mode == "paper":
+        paper_failures = []
+        if env.get("T100_LIVE_KILL_SWITCH") != "true":
+            paper_failures.append("paper_kill_switch_must_be_engaged")
+        if env.get("T100_LIVE_ORDER_API_ENABLED") != "false":
+            paper_failures.append("paper_order_api_must_be_disabled")
+        if env.get("EXECUTION_ENABLED") != "false":
+            paper_failures.append("paper_execution_must_be_disabled")
+        if paper_failures:
+            return _config_halt(
+                "V40_PORTFOLIO_WORKER_PAPER_ISOLATION_HALT", *paper_failures,
+            )
     dsns = (env.get(SOURCE_DSN), env.get(LEDGER_DSN), env.get(WRITER_DSN))
     if any(
         type(d) is not str or not d.startswith(("postgresql://", "postgres://"))
         or len(d) > 3000
         for d in dsns
     ):
-        return _redact("V40_PORTFOLIO_WORKER_DATABASE_ROLE_DSN_MISSING")
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_DATABASE_ROLE_DSN_MISSING",
+            "three_tls_separated_role_dsns_required",
+        )
     if len({dsns[0], dsns[1], dsns[2]}) != 3:
-        return _redact("V40_PORTFOLIO_WORKER_SQL_ROLES_NOT_SEPARATED")
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_SQL_ROLES_NOT_SEPARATED",
+            "signal_ledger_and_writer_dsns_must_be_distinct",
+        )
     key, secret = env.get("MEXC_API_KEY"), env.get("MEXC_API_SECRET")
     if (
         type(key) is not str or len(key) < 12 or key != key.strip()
         or type(secret) is not str or len(secret) < 16 or secret != secret.strip()
     ):
-        return _redact("V40_PORTFOLIO_WORKER_PILOT_ACCOUNT_KEY_MISSING")
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_PILOT_ACCOUNT_KEY_MISSING",
+            "dedicated_v40_api_credentials_required",
+        )
     scope = env.get(ACCOUNT_SCOPE_KEY, "")
     if type(scope) is not str or re.fullmatch(r"[a-f0-9]{64}", scope) is None:
-        return _redact("V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_PIN_FORMAT_INVALID")
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_PIN_FORMAT_INVALID",
+            "account_scope_sha256_must_be_lowercase_hex",
+        )
     if not _api_key_fingerprint_matches_scope(key, scope):
-        return _redact(
-            "V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_PIN_KEY_FINGERPRINT_MISMATCH"
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_ACCOUNT_SCOPE_PIN_KEY_FINGERPRINT_MISMATCH",
+            "account_scope_sha256_must_equal_sha256_api_key",
         )
     from app.t100_v40_account_uid_binding import valid_uid_pin
     if not valid_uid_pin(env.get(ACCOUNT_UID_KEY)):
-        return _redact("V40_PORTFOLIO_WORKER_ACCOUNT_UID_PIN_FORMAT_INVALID")
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_ACCOUNT_UID_PIN_FORMAT_INVALID",
+            "dedicated_account_uid_sha256_pin_required",
+        )
     leverage_raw = env.get(LEVERAGE_KEY, "")
     if (
         type(leverage_raw) is not str or not leverage_raw.isdecimal()
         or not 1 <= int(leverage_raw) <= 5
     ):
-        return _redact("V40_PORTFOLIO_WORKER_LEVERAGE_UNVERIFIED")
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_LEVERAGE_UNVERIFIED",
+            "portfolio_cross_leverage_must_be_integer_1_to_5",
+        )
     caps = (
         _positive_decimal(env.get(MAX_ORDER_KEY)),
         _positive_decimal(env.get(MAX_TOTAL_KEY)),
         _positive_decimal(env.get(MAX_DAILY_KEY)),
     )
     if any(v is None for v in caps):
-        return _redact("V40_PORTFOLIO_WORKER_CAPS_UNVERIFIED")
+        return _config_halt(
+            "V40_PORTFOLIO_WORKER_CAPS_UNVERIFIED",
+            "order_portfolio_and_daily_loss_caps_must_be_positive",
+        )
+    if mode == "live":
+        try:
+            controls = portfolio_execution_controls(env)
+            failures = list(controls.readiness_failures())
+        except (TypeError, ValueError):
+            failures = ["live_execution_controls_invalid"]
+        if env.get("EXECUTION_ENABLED") != "true":
+            failures.append("live_execution_enabled_true_required")
+        if env.get("T100_LIVE_KILL_SWITCH") != "false":
+            failures.append("live_kill_switch_false_required_after_review")
+        if env.get("T100_LIVE_ORDER_API_ENABLED") != "true":
+            failures.append("live_order_api_true_required_after_review")
+        if failures:
+            return _config_halt(
+                "V40_PORTFOLIO_WORKER_LIVE_AUTHORIZATION_CONFIG_HALT",
+                *dict.fromkeys(failures),
+            )
     return _redact(
         "V40_PORTFOLIO_WORKER_RELEASE_CONFIG_VERIFIED",
         release_config_verified=True,
         credential_scope_consistent=True,
+        diagnostics=(f"{mode}_configuration_validated_nonauthorizing",),
     )
 
 
@@ -1000,6 +1086,17 @@ async def run_portfolio_monitor(
 
     if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 1):
         return 2
+    if env.get(FLAG) != "true" or env.get("T100_V40_EXECUTOR_DISABLED_WORKER") == "true":
+        # An intentional disable is not a crash. Render must not enter a
+        # failure/restart loop; production stays idle without any SQL/network
+        # connections until an operator enables and restarts the service.
+        print(json.dumps(asdict(_config_halt(
+            "V40_PORTFOLIO_WORKER_DISABLED", "worker_intentionally_disabled",
+        )), sort_keys=True), flush=True)
+        if max_cycles is not None:
+            return 0
+        while True:
+            await pause(3600.0)
     count = 0
     frozen_rejections: dict[int, V40FrozenRejection] = {}
     while True:
@@ -1053,6 +1150,8 @@ def main() -> int:
     if args.once:
         report = asyncio.run(run_portfolio_cycle(dict(os.environ)))
         print(json.dumps(asdict(report), sort_keys=True), flush=True)
+        if report.status == "V40_PORTFOLIO_WORKER_DISABLED":
+            return 0
         return 0 if report.release_config_verified else 2
     return asyncio.run(run_portfolio_monitor(dict(os.environ)))
 

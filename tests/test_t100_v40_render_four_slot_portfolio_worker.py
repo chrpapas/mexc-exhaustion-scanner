@@ -375,11 +375,12 @@ def _rejection(signal, action="REJECT"):
 # ---------------------------------------------------------------------------
 # Configuration gate
 # ---------------------------------------------------------------------------
-def test_worker_halts_without_activation():
+def test_worker_without_activation_is_explicitly_disabled_not_a_crash():
     env = _env(T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED="false")
-    assert validate_portfolio_config(env).status == (
-        "V40_PORTFOLIO_WORKER_ACCOUNT_OR_KILL_ISOLATION_HALT"
-    )
+    out = validate_portfolio_config(env)
+    assert out.status == "V40_PORTFOLIO_WORKER_DISABLED"
+    assert out.release_config_verified is False
+    assert out.diagnostics == ("worker_intentionally_disabled",)
 
 
 def test_worker_requires_separated_roles_and_valid_inputs():
@@ -392,6 +393,57 @@ def test_worker_requires_separated_roles_and_valid_inputs():
     assert validate_portfolio_config(
         _env(T100_V40_PORTFOLIO_MAX_ORDER_USDT="")
     ).status == "V40_PORTFOLIO_WORKER_CAPS_UNVERIFIED"
+
+
+def _live_env(**overrides):
+    from app.t100_live_guards import LIVE_CONFIRMATION
+    values = dict(
+        T100_EXECUTION_MODE="live", TRADING_MODE="live",
+        T100_LIVE_KILL_SWITCH="false", T100_LIVE_ORDER_API_ENABLED="true",
+        EXECUTION_ENABLED="true", T100_LIVE_OPERATOR_CONFIRM=LIVE_CONFIRMATION,
+    )
+    values.update(overrides)
+    return _env(**values)
+
+
+def test_live_configuration_uses_existing_operator_controls_but_is_not_authorization():
+    out = validate_portfolio_config(_live_env())
+    assert out.status == "V40_PORTFOLIO_WORKER_RELEASE_CONFIG_VERIFIED"
+    assert out.release_config_verified is True
+    assert out.live_authorization is False
+    assert out.account_identity_verified is False
+    assert out.diagnostics == ("live_configuration_validated_nonauthorizing",)
+
+
+@pytest.mark.parametrize("overrides,failure", [
+    ({"T100_LIVE_KILL_SWITCH": "true"}, "kill_switch_engaged"),
+    ({"T100_LIVE_ORDER_API_ENABLED": "false"}, "order_api_switch_off"),
+    ({"T100_LIVE_OPERATOR_CONFIRM": ""}, "operator_confirmation_missing"),
+    ({"EXECUTION_ENABLED": "false"}, "live_execution_enabled_true_required"),
+])
+def test_live_configuration_fails_closed_with_actionable_control(overrides, failure):
+    out = validate_portfolio_config(_live_env(**overrides))
+    assert out.status == "V40_PORTFOLIO_WORKER_LIVE_AUTHORIZATION_CONFIG_HALT"
+    assert failure in out.diagnostics
+    assert out.release_config_verified is False
+    assert out.live_authorization is False
+
+
+@pytest.mark.asyncio
+async def test_disabled_monitor_exits_cleanly_in_oneshot_without_calling_cycle(capsys):
+    called = False
+
+    async def cycle(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("disabled worker must not connect")
+
+    code = await run_portfolio_monitor(
+        _env(T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED="false"),
+        max_cycles=1, cycle=cycle,
+    )
+    assert code == 0 and called is False
+    assert "V40_PORTFOLIO_WORKER_DISABLED" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -1105,7 +1157,7 @@ async def test_build_context_rejects_plan_at_other_than_configured_leverage():
 async def test_cycle_halts_before_network_when_unactivated():
     env = _env(T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED="false")
     out = await run_portfolio_cycle(env)
-    assert out.status == "V40_PORTFOLIO_WORKER_ACCOUNT_OR_KILL_ISOLATION_HALT"
+    assert out.status == "V40_PORTFOLIO_WORKER_DISABLED"
     assert out.order_post_may_have_occurred is False
 
 

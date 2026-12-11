@@ -6,7 +6,7 @@ and read back by the restricted signal-reader role; the logical ledger is
 written by the runtime role. All exchange I/O goes through the application's
 real MexcTradeClient signing into the isolated in-memory venue. Release
 statuses are monkeypatched in-process only (test permit provider); the
-production provider returns no permit and nothing is posted (first test).
+default no-evidence provider returns no permit and nothing is posted (first test).
 No decision method is mocked: Stage2 validation, VOL30, admission, lot
 quantization, child split, risk limits, CROSS plan, depth check, the exit
 policy and the executor all run for real.
@@ -166,14 +166,44 @@ async def world(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_production_permit_provider_never_posts(world):
+async def test_default_permit_provider_never_posts(world):
     venue, build, clock, conn, notices = world
     await add_stage2(conn, 41, "ALPHA_USDT")
     report = await build().run_cycle()             # default provider: no permit
-    assert report.status == "V40_APP_ENTRY_PERMIT_UNAVAILABLE"
+    assert report.status == "V40_APP_ENTRY_PERMIT_UNAVAILABLE", report.events
     assert report.account_identity_verified is True
     assert report.child_count == 3 and report.order_contracts == "50"
     assert venue.posts == [] and report.order_post_may_have_occurred is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_submitting_blocks_new_exposure_without_reset(world):
+    venue, build, clock, conn, notices = world
+    await add_stage2(conn, 41, "ALPHA_USDT")
+    await conn.execute("""
+        INSERT INTO public.t100_live_v40_slot_reservations
+          (signal_id,symbol,external_oid,modeled_notional_usdt,ledger_sha256,
+           inventory_sha256,snapshot_observed_at,holder_id,fencing_token,state)
+        VALUES (900,'LEGACY_USDT','legacy-submitting-900',1,$1,$1,now(),'legacy',1,
+                'SUBMITTING')
+    """, "0" * 64)
+    await conn.execute("""
+        INSERT INTO public.t100_live_order_intents
+          (signal_id,symbol,external_oid,reference_price,notional_usdt,
+           volume_contracts,stop_price,state)
+        VALUES (900,'LEGACY_USDT','legacy-submitting-900',100,1,1,75,'SUBMITTING')
+    """)
+    report = await build().run_cycle()
+    assert report.status == "V40_APP_LEGACY_RECOVERY_REQUIRED"
+    assert report.ordinary is True
+    assert venue.posts == []
+    assert await conn.fetchval(
+        "SELECT state FROM public.t100_live_order_intents WHERE signal_id=900"
+    ) == "SUBMITTING"
+    assert await conn.fetchval(
+        "SELECT state FROM public.t100_live_v40_slot_reservations WHERE signal_id=900"
+    ) == "SUBMITTING"
+    assert any("origins_checked=1" in event for event in report.events)
 
 
 @pytest.mark.asyncio
@@ -290,9 +320,17 @@ async def test_foreign_account_and_review_state_fail_closed(world, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_monitor_refuses_to_start_without_both_gates(capsys):
+async def test_disabled_monitor_is_clean_oneshot_and_invalid_enabled_config_halts(capsys):
     from app.t100_v40_portfolio_application import run_application_monitor
 
-    assert await run_application_monitor({}) == 2                  # config gate
-    assert await run_application_monitor(worker_env()) == 2        # app flag absent
-    assert "V40_APP_NOT_ENABLED" in capsys.readouterr().out
+    assert await run_application_monitor({}, max_cycles=1) == 0
+    assert await run_application_monitor(worker_env(), max_cycles=1) == 0
+    assert "V40_APP_DISABLED" in capsys.readouterr().out
+    enabled_bad_paper = worker_env(
+        T100_V40_PORTFOLIO_APPLICATION_ENABLED="true",
+        T100_LIVE_KILL_SWITCH="false",
+    )
+    assert await run_application_monitor(enabled_bad_paper, max_cycles=1) == 2
+    output = capsys.readouterr().out
+    assert "V40_PORTFOLIO_WORKER_PAPER_ISOLATION_HALT" in output
+    assert "paper_kill_switch_must_be_engaged" in output

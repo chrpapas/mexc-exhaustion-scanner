@@ -271,6 +271,10 @@ class V40LogicalPositionExecutor:
         price_tick: D, leverage: int,
     ) -> V40LogicalOutcome:
         checked = self._require_permit(permit, signal_id=signal_id, symbol=symbol)
+        if checked.management_only:
+            raise V40LogicalPositionExecutorHalted(
+                "V40_LOGICAL_MANAGEMENT_PERMIT_CANNOT_OPEN_NO_POST",
+            )
         await self._require_fence()             # before anything durable
         if checked.leverage != leverage:
             raise V40LogicalPositionExecutorHalted("V40_LOGICAL_LEVERAGE_NOT_PERMITTED")

@@ -27,12 +27,16 @@ Composition of existing components; no new strategy logic:
                   executor. Without a permit the decision ends at
                   V40_APP_ENTRY_PERMIT_UNAVAILABLE and nothing is posted.
 
-The application never issues or fabricates a permit. In this repository the
-portfolio release, adapter and native-stop statuses are uncertified, so the
-production permit provider returns none and no exchange mutation is possible.
+The application never fabricates a permit. Its production provider collects a
+digest-pinned independent artifact plus fresh guardian, key, recovery and
+exact-lot evidence, then calls the existing signal-specific issuer. In this
+repository the portfolio release, adapter and native-stop statuses remain
+uncertified, so every permit request still fails closed and no exchange
+mutation is authorized.
 """
 from __future__ import annotations
 
+import inspect
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -82,6 +86,7 @@ ORDINARY = frozenset({
     "V40_APP_FROZEN_ADMISSION_REJECTED", "V40_APP_ENTRY_PERMIT_UNAVAILABLE",
     "V40_APP_ENTRY_NOT_FILLED", "V40_APP_COMPLETED_CANDLE_PENDING",
     "V40_APP_LEADER_LEASE_HELD", "V40_APP_FROZEN_LOT_UNQUANTIZABLE_REJECTED",
+    "V40_APP_LEGACY_RECOVERY_REQUIRED",
 })
 
 
@@ -151,6 +156,8 @@ class V40PortfolioApplication:
         self.daily_loss = daily_loss or self._venue_daily_loss
         self.position_events = position_events
         self.frozen_rejections: dict[int, V40FrozenRejection] = {}
+        from app.t100_v40_legacy_recovery_guard import V40LegacyRecoveryGuard
+        self.legacy_recovery = V40LegacyRecoveryGuard(pool=runtime_pool, client=client)
 
     # ------------------------------------------------------------------
     async def _fence(self) -> None:
@@ -164,6 +171,35 @@ class V40PortfolioApplication:
                 await self.notifier(kind, payload)
             except Exception:  # noqa: BLE001 - notices never change state
                 pass
+
+    async def _permit(
+        self, signal_id: int, symbol: str, *, management: bool = True,
+        exchange_leverage_plan: Any = None,
+        projected_open_position_count_after_entry: int | None = None,
+        current_contract_lots_ticks_and_liquidity_verified: bool = False,
+    ) -> Any:
+        """Collect a permit without changing legacy two-argument test providers."""
+        if getattr(self.permit_provider, "contextual_permit_provider", False) is True:
+            result = self.permit_provider(
+                signal_id, symbol, management=management,
+                exchange_leverage_plan=exchange_leverage_plan,
+                projected_open_position_count_after_entry=(
+                    projected_open_position_count_after_entry
+                ),
+                # run_cycle's signed UID/hedge/full-ownership guard has already
+                # succeeded. Management also has the durable row and leader
+                # lease; entry additionally passes the legacy recovery gate.
+                account_ownership_verified=True,
+                legacy_recovery_verified=True,
+                current_contract_lots_ticks_and_liquidity_verified=(
+                    current_contract_lots_ticks_and_liquidity_verified
+                ),
+            )
+        else:
+            result = self.permit_provider(signal_id, symbol)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
 
     async def _venue_daily_loss(self) -> D:
         from app.t100_v40_canary_daily_loss import V40HistoryGetOnly, observe_daily_loss
@@ -384,7 +420,7 @@ class V40PortfolioApplication:
                 if row["state"] == "CLOSING":
                     free, _used = await self._quota(row["symbol"], bar_open)
                     out = await self.executor.reconcile(
-                        self.permit_provider(row["signal_id"], row["symbol"]),
+                        await self._permit(row["signal_id"], row["symbol"]),
                         row["logical_id"], reference_price=await self._fair(row["symbol"]),
                         quota_free_usdt=free,
                     )
@@ -431,7 +467,7 @@ class V40PortfolioApplication:
 
     async def _manage(self, row: dict[str, Any], report: V40AppCycleReport,
                       now_s: int, bar_open: int) -> str | None:
-        permit = self.permit_provider(row["signal_id"], row["symbol"])
+        permit = await self._permit(row["signal_id"], row["symbol"])
         if row["state"] in ("ENTERING", "OPEN"):
             async def quota() -> D:
                 return (await self._quota(row["symbol"], bar_open))[0]
@@ -517,7 +553,7 @@ class V40PortfolioApplication:
                 continue
             free, _used = await self._quota(row["symbol"], bar_open)
             out = await self.executor.trim(
-                self.permit_provider(row["signal_id"], row["symbol"]), row["logical_id"],
+                await self._permit(row["signal_id"], row["symbol"]), row["logical_id"],
                 fraction=fraction, price=await self._fair(row["symbol"]),
                 quota_free_usdt=free,
             )
@@ -752,9 +788,34 @@ class V40PortfolioApplication:
         if filled != intent.volume_contracts or slip > self.caps.max_slippage_bps:
             report.status = "V40_APP_DISPLAYED_DEPTH_OR_SLIPPAGE_INSUFFICIENT"
             return
-        permit = self.permit_provider(signal.signal_id, signal.symbol)
+        # Legacy REVIEW/SUBMITTING records are reconciled by exact SQL and
+        # signed venue evidence before any new exposure. Only the certified
+        # TAG756 nontrade may be retained; every other ambiguity stays blocked.
+        legacy = await self.legacy_recovery.inspect(
+            integrated_open_positions=report.slots_in_use,
+        )
+        if legacy.verified is not True:
+            report.status = "V40_APP_LEGACY_RECOVERY_REQUIRED"
+            report.events.append(
+                f"legacy:{legacy.status},unresolved={legacy.unresolved_intents},"
+                f"origins_checked={legacy.origin_rows_checked},"
+                f"stable={legacy.origin_observations_stable}"
+            )
+            return
+        permit = await self._permit(
+            signal.signal_id, signal.symbol, management=False,
+            exchange_leverage_plan=plan,
+            projected_open_position_count_after_entry=report.slots_in_use + 1,
+            current_contract_lots_ticks_and_liquidity_verified=True,
+        )
         if permit is None:
             report.status = "V40_APP_ENTRY_PERMIT_UNAVAILABLE"
+            diagnostic = getattr(self.permit_provider, "last_status", None)
+            if type(diagnostic) is str:
+                report.events.append(f"permit:{diagnostic}")
+            failures = getattr(self.permit_provider, "last_failures", ())
+            if failures:
+                report.events.append("permit_failures:" + ",".join(failures)[:900])
             return
         try:
             out = await self.executor.open_logical_position(
@@ -798,11 +859,19 @@ INTERVAL_SECONDS = 15
 APP_FLAG = "T100_V40_PORTFOLIO_APPLICATION_ENABLED"
 
 
-def production_permit_provider(signal_id: int, symbol: str) -> None:
-    """Permits are never created here. Issuance requires the operator release
-    workflow (issue_v40_four_slot_portfolio_permit with independent release
-    evidence and certified statuses), which this repository does not grant."""
-    return None
+def production_permit_provider(
+    env: dict[str, str], *, runtime_pool: Any, public_get: Any,
+) -> Any:
+    """Build the fail-closed evidence collector and signal-specific issuer.
+
+    No permit exists merely because this provider is constructed. Each request
+    needs a valid independent artifact, fresh guardian/key evidence, current
+    application evidence and the existing certified release statuses.
+    """
+    from app.t100_v40_production_permit_provider import V40ProductionPermitProvider
+    return V40ProductionPermitProvider(
+        env, runtime_pool=runtime_pool, public_get=public_get,
+    )
 
 
 async def run_application_monitor(
@@ -826,19 +895,43 @@ async def run_application_monitor(
         validate_portfolio_config,
     )
 
-    configured = validate_portfolio_config(env)
-    if not configured.release_config_verified or env.get(APP_FLAG) != "true":
-        print(json.dumps({"status": configured.status if not
-                          configured.release_config_verified else
-                          "V40_APP_NOT_ENABLED"}), flush=True)
+    if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 1):
         return 2
     pause = pause or asyncio.sleep
-    source = await asyncpg.create_pool(
-        dsn=env[SOURCE_DSN], ssl="require", min_size=1, max_size=1,
-        server_settings={"default_transaction_read_only": "on"},
-    )
-    runtime = await asyncpg.create_pool(dsn=env[WRITER_DSN], ssl="require",
-                                        min_size=1, max_size=2)
+    if env.get(APP_FLAG) != "true":
+        # Safe default: idle without SQL/network connections rather than
+        # returning a failure that makes Render restart an intentional disable.
+        print(json.dumps({
+            "status": "V40_APP_DISABLED", "live_authorization": False,
+            "order_post_may_have_occurred": False,
+        }, sort_keys=True), flush=True)
+        if max_cycles is not None:
+            return 0
+        while True:
+            await pause(3600.0)
+    configured = validate_portfolio_config(env)
+    if not configured.release_config_verified:
+        print(json.dumps(asdict(configured), sort_keys=True), flush=True)
+        return 2
+    source = runtime = None
+    try:
+        source = await asyncpg.create_pool(
+            dsn=env[SOURCE_DSN], ssl="require", min_size=1, max_size=1,
+            server_settings={"default_transaction_read_only": "on"},
+        )
+        runtime = await asyncpg.create_pool(dsn=env[WRITER_DSN], ssl="require",
+                                            min_size=1, max_size=2)
+    except Exception:
+        print(json.dumps({
+            "status": "V40_APP_STARTUP_SQL_CONNECTION_FAILED",
+            "diagnostics": ["check_separated_role_dsns_tls_and_role_grants"],
+            "live_authorization": False,
+        }, sort_keys=True), flush=True)
+        if runtime is not None:
+            await runtime.close()
+        if source is not None:
+            await source.close()
+        return 2
     client = MexcTradeClient("https://api.mexc.com", api_key=env["MEXC_API_KEY"],
                              api_secret=env["MEXC_API_SECRET"])
     public = httpx.AsyncClient(base_url="https://api.mexc.com", trust_env=False,
@@ -855,7 +948,10 @@ async def run_application_monitor(
     app = V40PortfolioApplication(
         env=env, source_pool=source, runtime_pool=runtime, client=client,
         public_get=public, caps=_caps_from_env(env),
-        permit_provider=production_permit_provider, notifier=notify,
+        permit_provider=production_permit_provider(
+            env, runtime_pool=runtime, public_get=public,
+        ),
+        notifier=notify,
         holder_id=env.get("RENDER_INSTANCE_ID", "v40-portfolio-application"),
         position_events=events,
     )
@@ -872,7 +968,10 @@ async def run_application_monitor(
                 )
             print(json.dumps(asdict(report), sort_keys=True, default=str), flush=True)
             if not report.ordinary:
-                await notify("halt", status=report.status)
+                try:
+                    await notify("halt", status=report.status)
+                except Exception:
+                    pass
                 return 2
             events.mark_rest_reconciled(int(app.clock_s() * 1000))
             count += 1
@@ -898,9 +997,29 @@ def main() -> int:
     import os
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", action="store_true", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--run", action="store_true")
+    mode.add_argument("--preflight", action="store_true")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--websocket", action="store_true")
     args = parser.parse_args()
+    if args.preflight:
+        import json
+        from dataclasses import asdict
+        from app.t100_v40_production_runtime_preflight import run_production_preflight
+        try:
+            report = asyncio.run(run_production_preflight(
+                dict(os.environ), check_websocket=args.websocket,
+            ))
+        except Exception:
+            print(json.dumps({
+                "status": "V40_PRODUCTION_PREFLIGHT_BLOCKED",
+                "blockers": ["unexpected_preflight_failure"],
+                "live_authorization": False,
+            }, sort_keys=True), flush=True)
+            return 2
+        print(json.dumps(asdict(report), sort_keys=True), flush=True)
+        return 0 if report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW") else 2
     return asyncio.run(run_application_monitor(
         dict(os.environ), max_cycles=1 if args.once else None,
     ))
