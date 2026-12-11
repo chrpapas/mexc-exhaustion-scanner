@@ -15,6 +15,7 @@ import pytest
 from app.db import Database
 from app.t100_v40_schema_reconciliation import (
     CATALOG_PATH,
+    OLDER_CREATE_ONLY_ADOPTION,
     apply,
     load_expected,
     ordered_steps,
@@ -24,7 +25,8 @@ from tests.v40_app_postgres import OWNER_DSN, _owner, reset_public_schema
 from tests.v40_schema_catalog import apply_steps, create_login_roles, generate
 
 UNRECORDED = [s for s in ordered_steps()
-              if s[:3].isdigit() and "031" <= s[:3] <= "047"]
+              if s in OLDER_CREATE_ONLY_ADOPTION
+              or (s[:3].isdigit() and "031" <= s[:3] <= "047")]
 ABSENT = [s for s in ordered_steps() if s[:3] in ("048", "049", "050")]
 
 
@@ -42,7 +44,7 @@ async def test_expected_catalog_is_current():
 
 
 async def _production_like(conn):
-    """Objects of 031..047 present but unrecorded; 048..050 absent."""
+    """Objects of reviewed 027..047 present but unrecorded; 048..050 absent."""
     await create_login_roles(conn)
     steps = ordered_steps()
     await apply_steps(conn, [s for s in steps if s not in ABSENT])
