@@ -47,17 +47,29 @@ Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
    grant options of the five V40 roles). Source hashes pin every migration and
    operator grant body. Production order includes the signal-reader baseline
    before 045 and runtime/journal grants last. Only complete, reviewed V40
-   DDL/grant migrations 031–047 are adoptable: unrecorded `PRESENT` -> **RECORD**
+   DDL/grant migrations 031–047 and the four explicitly SHA-pinned create-only
+   migrations 027–030 are adoptable: unrecorded `PRESENT` -> **RECORD**
    without re-running SQL. Wholly `ABSENT` -> **APPLY**. `PARTIAL`,
    `RECORDED_DRIFT`, unprovable DML-only steps, and `BLOCKED` -> **HALT**; the tool
    never replays a migration against populated data to attempt repair. Effective
    privilege checks reject runtime scanner reads, reader writes (including PUBLIC
    or inherited grants), unsafe role attributes, and reader CREATE privileges.
-2. Review the JSON plan. Expected for the reported production shape: RECORD for
-   the present-but-unrecorded steps, APPLY for `048`, `049`, `050`, NONE for the
-   already-present operator grant steps. Any `HALT`/`BLOCKED` (e.g. `036` if the
-   distinct guardian roles were never provisioned) stops here for an operator
-   decision; nothing after it is applied.
+2. Review the JSON plan. Read-only production inspection on 2026-12-11
+   found every attributed object of 027–030 identical to the pinned catalog,
+   but their registry rows absent; several 031–047 steps are also unrecorded.
+   Specifically, 033, 034, 041, 047 and 048–050 were absent. The two distinct
+   guardian roles were absent, blocking 036 and 040; the existing 040 table,
+   function, trigger and runtime grants matched, with only the guardian-reader
+   SELECT grant missing. All existing V40 role attributes and effective
+   reader/runtime isolation checks passed. These are observations, not a
+   substitute for a fresh owner-connection verification.
+   Before applying anything, the owner must provision the two distinct guardian
+   roles with the required restricted attributes and unique secrets. Review
+   the sole missing 040 grant against the pinned migration and the fresh
+   catalog; if still the only difference, apply only the original guardian
+   SELECT grant to the existing table, never rerun the create-only 040 SQL.
+   Re-verify the full plan. Any unexplained HALT, BLOCKED or isolation violation
+   must be resolved before deployment; do not mark partial objects as applied.
 3. `--apply --confirm "RECONCILE V40 SCHEMA AND GRANTS"` - takes the same advisory
    lock as `Database.migrate`, refuses on any isolation violation, executes and
    replans in order after every step, and stops before anything following a HALT
@@ -74,7 +86,7 @@ runtime role only).
 
 Tested on isolated PostgreSQL 16.2 (`tests/test_t100_v40_schema_reconciliation.py`):
 catalog regenerated from the migrations equals the pinned file; a production-like
-database (031-047 present but unrecorded, 048-050 absent, roles and grants present)
+database (reviewed 027-047 present but unrecorded, 048-050 absent, roles and grants present)
 is adopted/applied exactly once and is idempotent; partial/drifted and unprovable
 DML-only steps halt before later steps; direct and PUBLIC/inherited isolation
 breaches are refused; dropped defaults are detected; an empty database is built
