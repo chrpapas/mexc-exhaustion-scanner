@@ -73,6 +73,17 @@ class V40LogicalOutcome:
     live_authorization: bool = False
 
 
+def _order_fee(order: dict[str, Any]) -> D | None:
+    """Venue fee of one order (taker + maker), None when not reported."""
+    try:
+        fees = [D(str(order[k])) for k in ("takerFee", "makerFee") if order.get(k) is not None]
+    except Exception:
+        return None
+    if not fees or any(not f.is_finite() or f < 0 for f in fees):
+        return None
+    return sum(fees, D(0))
+
+
 def logical_id_for(signal_id: int) -> str:
     return f"v40l{int(signal_id)}"
 
@@ -349,13 +360,16 @@ class V40LogicalPositionExecutor:
             return None
         filled = D(str(order.get("dealVol") or 0))
         avg = D(str(order.get("dealAvgPrice") or 0))
+        fee = _order_fee(order)
         if filled < 0 or filled > planned:
             raise V40LogicalPositionExecutorHalted("V40_LOGICAL_CHILD_OVERFILLED")
+        if filled > 0 and (avg <= 0 or fee is None):
+            raise V40LogicalPositionExecutorHalted("V40_LOGICAL_FILL_ECONOMICS_UNVERIFIED")
         await self._execute(
             "UPDATE public.t100_v40_child_orders SET state='RECONCILED', "
             "exchange_order_id=$2, filled_contracts=$3, avg_price=$4, "
-            "updated_at=now() WHERE external_oid=$1",
-            oid, str(order["orderId"]), filled, avg if avg > 0 else None,
+            "fee_usdt=$5, updated_at=now() WHERE external_oid=$1",
+            oid, str(order["orderId"]), filled, avg if avg > 0 else None, fee,
         )
         return filled
 
@@ -427,7 +441,8 @@ class V40LogicalPositionExecutor:
     # ------------------------------------------------------------------
     async def process_completed_bar(
         self, permit: Any, logical_id: str, bar: V40CompletedBar, *,
-        price_tick: D, now_ts: int,
+        price_tick: D, now_ts: int, market_price: D | None = None,
+        quota_free_usdt: Any = None,
     ) -> V40LogicalOutcome:
         state = await self.load(logical_id)
         if state["state"] != "OPEN":
@@ -450,10 +465,17 @@ class V40LogicalPositionExecutor:
         )
         decision = propose_next_completed_bar(
             checkpoint, bar, price_tick=price_tick, now_ts=now_ts,
+            market_price=market_price,
         )
         if decision.requires_venue_exit_reconciliation:
             return await self.reconcile(permit, logical_id)
         proposal = decision.proposed_checkpoint
+        if decision.requires_market_exit:
+            return await self._crossed_trail_exit(
+                permit, state, position, protection, proposal,
+                price=D(market_price), quota_free_usdt=quota_free_usdt,
+                normal_exit_bar_ts=bar.open_ts + 1800,
+            )
         if decision.requires_exchange_stop_amendment:
             self._require_permit(permit, signal_id=state["signal_id"], symbol=symbol)
             new_stop = decision.proposed_native_stop_price
@@ -491,11 +513,171 @@ class V40LogicalPositionExecutor:
             order_post_may_have_occurred=decision.requires_exchange_stop_amendment,
         )
 
+    async def _crossed_trail_exit(
+        self, permit: Any, state: dict[str, Any], position: dict[str, Any],
+        protection: Any, proposal: V40ExitCheckpoint, *, price: D,
+        quota_free_usdt: Any, normal_exit_bar_ts: int,
+    ) -> V40LogicalOutcome:
+        """The tightened trailing level is already crossed by the market.
+
+        Frozen V39.1: the next bar's high reaches the trigger, so the position
+        exits at max(open, trigger) = the market now, as a normal exit sized by
+        the frozen model under the shared turnover quota (integer lots, dust
+        rule). An unfilled remainder is a pending (delayed) exit: CLOSING, with
+        the position's child stops cancelled exactly as the frozen pending
+        state carries no stop; it is covered at later opens."""
+        logical_id, symbol = state["logical_id"], state["symbol"]
+        self._require_permit(permit, signal_id=state["signal_id"], symbol=symbol)
+        free = quota_free_usdt
+        if callable(free):
+            free = await free()
+        take = await self.frozen_take(
+            state, hold=protection.hold_vol, price=price,
+            quota_free_usdt=None if free is None else D(free), kind="delayed_exit",
+        )
+        # The exit decision is durable before anything is sent.
+        await self._set_state(
+            logical_id, "CLOSING", None,
+            best_profit_pct=proposal.best_profit_pct, trail_armed=proposal.trail_armed,
+            last_completed_open_ts=proposal.last_completed_open_ts,
+            normal_exit_bar_ts=normal_exit_bar_ts,
+        )
+        posted, filled = 0, D(0)
+        if take > 0:
+            terms = await self._quantity_terms(symbol)
+            filled, posted = await self._close_children(
+                state, position, take, price=price, terms=terms, kind="normal_exit",
+            )
+            if filled is None:
+                return await self._review(
+                    logical_id, "V40_LOGICAL_CHILD_OUTCOME_UNKNOWN_NO_RETRY",
+                    children_posted=posted, order_post_may_have_occurred=True,
+                )
+        position, stops = await self._observe(symbol)
+        if position is None and any(s.get("state") == 1 for s in stops):
+            return await self._review(logical_id, "V40_LOGICAL_ORPHAN_STOPS_AFTER_CLOSE")
+        if position is None:
+            await self._set_state(logical_id, "CLOSED", None)
+            return V40LogicalOutcome(
+                "V40_LOGICAL_TRAIL_CROSSED_EXIT_CLOSED_SLOT_RELEASED", logical_id,
+                "CLOSED", filled_contracts=filled, children_posted=posted,
+                order_post_may_have_occurred=True, slot_released=True,
+            )
+        live = [s for s in stops if s.get("state") == 1
+                and str(s.get("positionId")) == state["position_id"]]
+        if live:
+            try:
+                await self._post("/api/v1/private/stoporder/cancel", {
+                    "orders": [{"stopPlanOrderId": int(s["id"])} for s in live],
+                })
+            except V40LogicalPositionExecutorHalted:
+                raise
+            except Exception:
+                pass                    # verified only by the signed GET below
+            position, stops = await self._observe(symbol)
+            if any(s.get("state") == 1 for s in stops):
+                return await self._review(
+                    logical_id, "V40_LOGICAL_TRAIL_EXIT_STOPS_NOT_CANCELLED",
+                    children_posted=posted, order_post_may_have_occurred=True,
+                )
+        if position is None:
+            await self._set_state(logical_id, "CLOSED", None)
+            return V40LogicalOutcome(
+                "V40_LOGICAL_TRAIL_CROSSED_EXIT_CLOSED_SLOT_RELEASED", logical_id,
+                "CLOSED", filled_contracts=filled, children_posted=posted,
+                order_post_may_have_occurred=True, slot_released=True,
+            )
+        return V40LogicalOutcome(
+            "V40_LOGICAL_TRAIL_CROSSED_EXIT_PARTIAL_DELAYED", logical_id, "CLOSING",
+            filled_contracts=filled, hold_contracts=D(str(position["holdVol"])),
+            children_posted=posted, order_post_may_have_occurred=True,
+        )
+
     # ------------------------------------------------------------------
     # Reconciliation, residual (delayed forced) exits, restart recovery
     # ------------------------------------------------------------------
+    async def _finished_stops(self) -> list[dict[str, Any]]:
+        """Read through an empty page; repeated pages are not stable evidence."""
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for page in range(1, 1001):
+            batch = await self.probe.raw_stop_page(page, 100, is_finished=1)
+            if not batch:
+                return rows
+            identities = [str(stop.get("id") or "") for stop in batch]
+            if any(not i.isdigit() or int(i) <= 0 for i in identities) or seen.intersection(identities):
+                raise V40LogicalPositionExecutorHalted("V40_LOGICAL_STOP_HISTORY_UNSTABLE")
+            seen.update(identities)
+            rows.extend(batch)
+        raise V40LogicalPositionExecutorHalted("V40_LOGICAL_STOP_HISTORY_NOT_COMPLETE")
+
+    async def journal_native_stop_fills(self, state: dict[str, Any]) -> int:
+        """Durably record every executed native stop of this position.
+
+        A stop fill is executed by the venue, not by a journaled child, but it
+        consumes the same frozen shared turnover quota of its (symbol, bar).
+        Each venue close order created by a stop trigger is read by exact
+        order id and recorded once (order id, fill, bar of the fill); a
+        conflicting re-read halts. Returns the number of new rows."""
+        position_id, symbol = state.get("position_id"), state["symbol"]
+        if not position_id:
+            return 0
+        rows = await self._finished_stops()
+        new = 0
+        for stop in rows:
+            if str(stop.get("positionId")) != position_id or stop.get("state") != 3:
+                continue
+            order_id = str(stop.get("placeOrderId") or "")
+            if not order_id.isdigit() or int(order_id) <= 0:
+                raise V40LogicalPositionExecutorHalted("V40_LOGICAL_STOP_FILL_ORDER_UNKNOWN")
+            order = await self.probe.raw_order_by_id(order_id)
+            try:
+                filled = D(str(order.get("dealVol") or 0))
+                avg = D(str(order.get("dealAvgPrice") or 0))
+                fee = _order_fee(order)
+                at_ms = int(order["updateTime"])
+                consistent = (
+                    str(order.get("orderId")) == order_id and order.get("symbol") == symbol
+                    and int(order.get("side", 0)) == 2
+                    and str(order.get("positionId")) == position_id
+                    and filled >= 0 and at_ms > 0
+                    and ((filled == 0 and avg == 0)
+                         or (filled > 0 and avg > 0 and fee is not None))
+                )
+            except Exception:
+                consistent = False
+            if not consistent:
+                raise V40LogicalPositionExecutorHalted("V40_LOGICAL_STOP_FILL_ORDER_MISMATCH")
+            values = (
+                order_id, str(stop["id"]), state["logical_id"], position_id, symbol,
+                filled, avg if avg > 0 else None,
+                fee if fee is not None else D(0), at_ms,
+                at_ms // 1000 // 1800 * 1800,
+            )
+            inserted = await self._execute(
+                "INSERT INTO public.t100_v40_native_stop_fills (order_id, stop_id, "
+                "logical_id, position_id, symbol, filled_contracts, avg_price, "
+                "fee_usdt, filled_at_ms, bar_open_ts) VALUES "
+                "($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) "
+                "ON CONFLICT (order_id) DO NOTHING RETURNING order_id", *values,
+            )
+            if inserted is not None:
+                new += 1
+                continue
+            async with self.pool.acquire() as conn:
+                existing = await conn.fetchrow(
+                    "SELECT order_id, stop_id, logical_id, position_id, symbol, "
+                    "filled_contracts, avg_price, fee_usdt, filled_at_ms, bar_open_ts FROM "
+                    "public.t100_v40_native_stop_fills WHERE order_id=$1", order_id,
+                )
+            if existing is None or tuple(existing.values()) != values:
+                raise V40LogicalPositionExecutorHalted(
+                    "V40_LOGICAL_STOP_FILL_IDENTITY_CONFLICT",
+                )
+        return new
+
     async def _stop_executed_for(self, position_id: str) -> bool:
-        rows = await self.probe.raw_stop_page(1, 100, is_finished=1)
+        rows = await self._finished_stops()
         return any(
             str(r.get("positionId")) == position_id and r.get("state") == 3
             for r in rows
@@ -512,6 +694,20 @@ class V40LogicalPositionExecutor:
         position, stops = await self._observe(symbol)
         if state["state"] == "ENTERING":
             return await self._recover_entry(logical_id, state)
+        exit_bar = None
+        if state["state"] in ("OPEN", "CLOSING"):
+            # Journal every native fill before protection/closure decisions,
+            # including a partial fill whose remaining stops still cover the
+            # reduced hold exactly and fills discovered while CLOSING.
+            await self.journal_native_stop_fills(state)
+            async with self.pool.acquire() as conn:
+                exit_bar = await conn.fetchval(
+                    "SELECT max(bar_open_ts) FROM public.t100_v40_native_stop_fills "
+                    "WHERE logical_id=$1", logical_id,
+                )
+            if exit_bar is not None and state["normal_exit_bar_ts"] != exit_bar:
+                await self._set_state(logical_id, state["state"], None,
+                                      normal_exit_bar_ts=int(exit_bar))
         if position is None:
             live = [s for s in stops if s.get("state") == 1]
             if live:
@@ -526,12 +722,12 @@ class V40LogicalPositionExecutor:
         protection = assess_protection(
             position=position, stops=stops, symbol=symbol, logical_stop_price=stop,
         )
-        if protection.status == PROTECTED and state["state"] == "OPEN":
+        executed = exit_bar is not None or await self._stop_executed_for(state["position_id"])
+        if protection.status == PROTECTED and state["state"] == "OPEN" and not executed:
             return V40LogicalOutcome(
                 "V40_LOGICAL_POSITION_PROTECTED", logical_id, "OPEN",
                 hold_contracts=protection.hold_vol, native_stop_price=stop,
             )
-        executed = await self._stop_executed_for(state["position_id"])
         if not (executed or state["state"] == "CLOSING") or (
             protection.status not in (UNDER_PROTECTED, PROTECTED)
         ):
@@ -545,6 +741,25 @@ class V40LogicalPositionExecutor:
         # (delayed forced exit), within this bar's cap when given.
         self._require_permit(permit, signal_id=state["signal_id"], symbol=symbol)
         await self._set_state(logical_id, "CLOSING", None)
+        live = [s for s in stops if s.get("state") == 1
+                and str(s.get("positionId")) == state["position_id"]]
+        if live:
+            try:
+                await self._post("/api/v1/private/stoporder/cancel", {
+                    "orders": [{"stopPlanOrderId": int(s["id"])} for s in live],
+                })
+            except V40LogicalPositionExecutorHalted:
+                raise
+            except Exception:
+                pass                    # verified by signed GET below
+            position, stops = await self._observe(symbol)
+            if position is not None and any(s.get("state") == 1 for s in stops):
+                return await self._review(
+                    logical_id, "V40_LOGICAL_NORMAL_EXIT_STOPS_NOT_CANCELLED",
+                )
+            protection = assess_protection(
+                position=position, stops=stops, symbol=symbol, logical_stop_price=stop,
+            )
         residual = protection.hold_vol
         terms = await self._contract_terms(symbol)
         price = reference_price or D(str(position["holdAvgPrice"]))
@@ -566,45 +781,26 @@ class V40LogicalPositionExecutor:
                 )
         if max_close_contracts is not None:
             residual = min(residual, D(max_close_contracts))
-        posted = 0
-        index = 1 + sum(1 for c in state["children"] if c["purpose"] == "EXIT")
         try:
-            chunks = plan_child_volumes(
+            plan_child_volumes(
                 residual, min_vol=terms["min"], max_vol=terms["max"],
                 vol_unit=terms["unit"],
             )
         except Exception:
             return await self._review(logical_id, "V40_LOGICAL_RESIDUAL_UNSPLITTABLE",
                                       hold_contracts=protection.hold_vol)
-        for volume in chunks:
-            oid = f"v40x{state['signal_id']}c{index}"
-            index += 1
-            await self._execute(
-                "INSERT INTO public.t100_v40_child_orders (external_oid, logical_id, "
-                "purpose, child_index, planned_contracts, state, bar_open_ts) "
-                "VALUES ($1,$2,'EXIT',$3,$4,'SUBMITTING',$5)",
-                oid, logical_id, index - 1, volume, self.bar_open_ts(),
+        exit_kind = (
+            "normal_exit" if int(exit_bar or state["normal_exit_bar_ts"] or -1)
+            == self.bar_open_ts() else "delayed_exit"
+        )
+        filled_total, posted = await self._close_children(
+            state, position, residual, price=price, terms=terms, kind=exit_kind,
+        )
+        if filled_total is None:
+            return await self._review(
+                logical_id, "V40_LOGICAL_CHILD_OUTCOME_UNKNOWN_NO_RETRY",
+                children_posted=posted, order_post_may_have_occurred=True,
             )
-            posted += 1
-            try:
-                await self._post(ORDER_PATH, {
-                    "symbol": symbol, "price": format(price, "f"),
-                    "vol": format(volume, "f"), "leverage": int(position["leverage"]),
-                    "side": 2, "type": 5, "openType": 2, "positionMode": 1,
-                    "positionId": int(position["positionId"]), "externalOid": oid,
-                })
-            except V40LogicalPositionExecutorHalted:
-                raise
-            except Exception:
-                pass
-            filled = await self._reconcile_child(symbol, oid, side=2, planned=volume)
-            if filled is None:
-                return await self._review(
-                    logical_id, "V40_LOGICAL_CHILD_OUTCOME_UNKNOWN_NO_RETRY",
-                    children_posted=posted, order_post_may_have_occurred=True,
-                )
-            if filled < volume:
-                break
         position, stops = await self._observe(symbol)
         if position is None:
             await self._set_state(logical_id, "CLOSED", None)
@@ -623,7 +819,7 @@ class V40LogicalPositionExecutor:
         self, permit: Any, logical_id: str, *, fraction: D, price: D,
         quota_free_usdt: D | None,
     ) -> V40LogicalOutcome:
-        """Frozen prior-close risk trim of one OPEN logical position (gated).
+        """Frozen prior-close risk trim of an OPEN or pending logical position.
 
         Quantity: the frozen model's own ``trim`` (integer lots, dust rule,
         shared quota). Protection: after the reduction, child stops whose
@@ -635,25 +831,34 @@ class V40LogicalPositionExecutor:
         from itertools import combinations
 
         state = await self.load(logical_id)
-        if state["state"] != "OPEN":
+        if state["state"] not in ("OPEN", "CLOSING"):
             raise V40LogicalPositionExecutorHalted("V40_LOGICAL_POSITION_NOT_OPEN")
         symbol, stop = state["symbol"], D(state["native_stop_price"])
         self._require_permit(permit, signal_id=state["signal_id"], symbol=symbol)
         await self._require_fence()
         position, stops = await self._observe(symbol)
+        if position is None:
+            return await self.reconcile(permit, logical_id)
         protection = assess_protection(
             position=position, stops=stops, symbol=symbol, logical_stop_price=stop,
         )
-        if not protection.protected:
+        live = [s for s in stops if s.get("state") == 1
+                and str(s.get("positionId")) == state["position_id"]]
+        pending_without_stops = (
+            state["state"] == "CLOSING" and not any(s.get("state") == 1 for s in stops)
+            and protection.status == UNDER_PROTECTED
+        )
+        if not protection.protected and not pending_without_stops:
             return await self.reconcile(permit, logical_id)
+        hold = D(str(position["holdVol"]))
         take = await self.frozen_take(
-            state, hold=protection.hold_vol, price=D(price),
+            state, hold=hold, price=D(price),
             quota_free_usdt=quota_free_usdt, kind="trim", fraction=D(fraction),
         )
         if take <= 0:
             return V40LogicalOutcome(
-                "V40_LOGICAL_TRIM_DEFERRED_NO_QUOTA", logical_id, "OPEN",
-                hold_contracts=protection.hold_vol, native_stop_price=stop,
+                "V40_LOGICAL_TRIM_DEFERRED_NO_QUOTA", logical_id, state["state"],
+                hold_contracts=hold, native_stop_price=stop,
             )
         vols = {
             str(s["id"]): D(str(s["vol"])) for s in stops
@@ -670,47 +875,21 @@ class V40LogicalPositionExecutor:
                         return combo
             return None
 
-        if exact_subset(take) is None:
+        if not pending_without_stops and exact_subset(take) is None:
             return await self._review(
                 logical_id, "V40_LOGICAL_TRIM_STOP_COVERAGE_NOT_RESTORABLE",
                 hold_contracts=protection.hold_vol,
             )
         terms = await self._quantity_terms(symbol)
-        index = 1 + sum(1 for c in state["children"] if c["purpose"] == "EXIT")
-        filled_total, posted = D(0), 0
-        for volume in plan_child_volumes(
-            take, min_vol=terms["min"], max_vol=terms["max"], vol_unit=terms["unit"],
-        ):
-            oid = f"v40x{state['signal_id']}c{index}"
-            index += 1
-            await self._execute(
-                "INSERT INTO public.t100_v40_child_orders (external_oid, logical_id, "
-                "purpose, child_index, planned_contracts, state, bar_open_ts) "
-                "VALUES ($1,$2,'EXIT',$3,$4,'SUBMITTING',$5)",
-                oid, logical_id, index - 1, volume, self.bar_open_ts(),
+        filled_total, posted = await self._close_children(
+            state, position, take, price=D(price), terms=terms, kind="trim",
+        )
+        if filled_total is None:
+            return await self._review(
+                logical_id, "V40_LOGICAL_CHILD_OUTCOME_UNKNOWN_NO_RETRY",
+                children_posted=posted, order_post_may_have_occurred=True,
             )
-            posted += 1
-            try:
-                await self._post(ORDER_PATH, {
-                    "symbol": symbol, "price": format(D(price), "f"),
-                    "vol": format(volume, "f"), "leverage": int(position["leverage"]),
-                    "side": 2, "type": 5, "openType": 2, "positionMode": 1,
-                    "positionId": int(position["positionId"]), "externalOid": oid,
-                })
-            except V40LogicalPositionExecutorHalted:
-                raise
-            except Exception:
-                pass
-            filled = await self._reconcile_child(symbol, oid, side=2, planned=volume)
-            if filled is None:
-                return await self._review(
-                    logical_id, "V40_LOGICAL_CHILD_OUTCOME_UNKNOWN_NO_RETRY",
-                    children_posted=posted, order_post_may_have_occurred=True,
-                )
-            filled_total += filled
-            if filled < volume:
-                break
-        cancel = exact_subset(filled_total) if filled_total > 0 else ()
+        cancel = exact_subset(filled_total) if filled_total > 0 and not pending_without_stops else ()
         if cancel is None:
             return await self._review(
                 logical_id, "V40_LOGICAL_TRIM_PARTIAL_FILL_COVERAGE_NOT_RESTORABLE",
@@ -736,6 +915,13 @@ class V40LogicalPositionExecutor:
                 filled_contracts=filled_total, children_posted=posted,
                 order_post_may_have_occurred=True, slot_released=True,
             )
+        if pending_without_stops:
+            return V40LogicalOutcome(
+                "V40_LOGICAL_RISK_TRIM_PARTIAL_DELAYED", logical_id, "CLOSING",
+                filled_contracts=filled_total, hold_contracts=D(str(position["holdVol"])),
+                native_stop_price=stop, children_posted=posted,
+                order_post_may_have_occurred=True,
+            )
         if position is None or not after.protected:
             return await self._review(
                 logical_id, after.status + "_AFTER_TRIM",
@@ -748,6 +934,49 @@ class V40LogicalPositionExecutor:
             native_stop_price=stop, children_posted=posted,
             order_post_may_have_occurred=True,
         )
+
+    async def _close_children(
+        self, state: dict[str, Any], position: dict[str, Any], quantity: D, *,
+        price: D, terms: dict[str, D], kind: str,
+    ) -> tuple[D | None, int]:
+        """Journal and POST close children for ``quantity`` (each durably
+        SUBMITTING before its POST, reconciled by exact externalOid).
+        Returns (filled, posted); filled is None when an outcome is unknown."""
+        if kind not in ("normal_exit", "delayed_exit", "trim"):
+            raise ValueError("V40_LOGICAL_EXIT_KIND_INVALID")
+        symbol, logical_id = state["symbol"], state["logical_id"]
+        index = 1 + sum(1 for c in state["children"] if c["purpose"] == "EXIT")
+        filled_total, posted = D(0), 0
+        for volume in plan_child_volumes(
+            quantity, min_vol=terms["min"], max_vol=terms["max"], vol_unit=terms["unit"],
+        ):
+            oid = f"v40x{state['signal_id']}c{index}"
+            index += 1
+            await self._execute(
+                "INSERT INTO public.t100_v40_child_orders (external_oid, logical_id, "
+                "purpose, child_index, planned_contracts, state, bar_open_ts, exit_kind) "
+                "VALUES ($1,$2,'EXIT',$3,$4,'SUBMITTING',$5,$6)",
+                oid, logical_id, index - 1, volume, self.bar_open_ts(), kind,
+            )
+            posted += 1
+            try:
+                await self._post(ORDER_PATH, {
+                    "symbol": symbol, "price": format(D(price), "f"),
+                    "vol": format(volume, "f"), "leverage": int(position["leverage"]),
+                    "side": 2, "type": 5, "openType": 2, "positionMode": 1,
+                    "positionId": int(position["positionId"]), "externalOid": oid,
+                })
+            except V40LogicalPositionExecutorHalted:
+                raise
+            except Exception:
+                pass                    # outcome unknown: resolved only by GET
+            filled = await self._reconcile_child(symbol, oid, side=2, planned=volume)
+            if filled is None:
+                return None, posted
+            filled_total += filled
+            if filled < volume:
+                break                   # depth exhausted: never chase
+        return filled_total, posted
 
     async def _contract_terms(self, symbol: str) -> dict[str, D]:
         row = await self.client._public_get("/api/v1/contract/detail", {"symbol": symbol})

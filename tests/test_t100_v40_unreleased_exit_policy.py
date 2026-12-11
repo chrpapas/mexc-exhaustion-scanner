@@ -145,3 +145,27 @@ def test_gap_up_past_active_trail_uses_open_worst():
 def test_stop_touch_without_gap_models_exact_trigger_not_low_profit():
     outcome = review(checkpoint(),bar(high="175",low="70",close="99",open_="100"))
     assert outcome.model_exit_price == D("175")
+
+
+def test_fresh_market_price_turns_a_crossed_level_into_a_frozen_market_exit():
+    candle = bar(low="86", close="87")                 # new level 86.50 <= close
+    crossed = propose_next_completed_bar(
+        checkpoint(), candle, price_tick=D("0.01"), now_ts=BAR_TS + 1800,
+        market_price=D("86.9"),
+    )
+    assert crossed.status == "FROZEN_V40_TRAIL_CROSSED_EXIT_AT_MARKET"
+    assert crossed.requires_market_exit and not crossed.requires_exchange_stop_amendment
+    assert crossed.proposed_checkpoint.trail_armed is True
+    assert crossed.model_exit_price == D("86.9")
+    # The market came back below the level: an ordinary amendment, no exit.
+    amend = propose_next_completed_bar(
+        checkpoint(), candle, price_tick=D("0.01"), now_ts=BAR_TS + 1800,
+        market_price=D("86.4"),
+    )
+    assert amend.requires_exchange_stop_amendment and not amend.requires_market_exit
+    assert amend.proposed_native_stop_price == D("86.50")
+    with pytest.raises(V40ExitPolicyHalted, match="MARKET_PRICE_INVALID"):
+        propose_next_completed_bar(
+            checkpoint(), candle, price_tick=D("0.01"), now_ts=BAR_TS + 1800,
+            market_price=D("0"),
+        )

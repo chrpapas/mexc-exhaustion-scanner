@@ -24,6 +24,7 @@ STATUS = Literal[
     "KEEP_VERIFIED_NATIVE_STOP",
     "NATIVE_STOP_TIGHTENING_PROPOSED_UNAUTHORIZED",
     "NATIVE_STOP_MAY_HAVE_TRIGGERED_RECONCILE_ONLY",
+    "FROZEN_V40_TRAIL_CROSSED_EXIT_AT_MARKET",
     "FROZEN_V40_BAR_OR_STOP_UNVERIFIED_HALT",
 ]
 
@@ -115,6 +116,7 @@ class V40ExitDecision:
     model_exit_price: D | None = None
     requires_venue_exit_reconciliation: bool = False
     requires_exchange_stop_amendment: bool = False
+    requires_market_exit: bool = False
     may_persist_without_verified_exchange_readback: bool = False
     exchange_orders_sent: int = 0
     live_authorization: bool = False
@@ -126,12 +128,20 @@ def propose_next_completed_bar(
     *,
     price_tick: D,
     now_ts: int,
+    market_price: D | None = None,
 ) -> V40ExitDecision:
     """Read-only V40 policy projection for one fully post-fill Min30 bar.
 
     A candidate is NOT a stop amendment permit or durable checkpoint.
     It must be reconciled with an actual native stop on MEXC, including exact
     ownership and full-volume protection, BEFORE the next bar is processed.
+
+    ``market_price`` (a fresh venue price observed after the bar closed)
+    resolves a tightened level that the market has already crossed: the
+    frozen model exits that bar's successor at max(open, trigger), i.e. at
+    the market now, so the decision is a market exit instead of an
+    amendment that the venue would reject. Without it the conservative
+    candle-close gate halts, as before.
     """
     if type(previous) is not V40ExitCheckpoint or type(bar) is not V40CompletedBar:
         raise V40ExitPolicyHalted("FROZEN_V40_CHECKPOINT_ORIGIN_INVALID")
@@ -189,7 +199,19 @@ def propose_next_completed_bar(
         # Never send a stop update already crossed by the current market.
         # Candle close is an additional conservative gate; a fresh signed
         # market price and spread check are still required at dispatch time.
-        if next_stop <= bar.close + price_tick:
+        if market_price is not None:
+            if not _positive(market_price):
+                raise V40ExitPolicyHalted("FROZEN_V40_MARKET_PRICE_INVALID")
+            if next_stop <= market_price:
+                return V40ExitDecision(
+                    status="FROZEN_V40_TRAIL_CROSSED_EXIT_AT_MARKET",
+                    proposed_checkpoint=proposal,
+                    proposed_native_stop_price=next_stop,
+                    observed_best_profit_pct=next_best,
+                    model_exit_price=market_price,
+                    requires_market_exit=True,
+                )
+        elif next_stop <= bar.close + price_tick:
             raise V40ExitPolicyHalted("FROZEN_V40_PROPOSED_STOP_ALREADY_CROSSED")
         return V40ExitDecision(
             status="NATIVE_STOP_TIGHTENING_PROPOSED_UNAUTHORIZED",

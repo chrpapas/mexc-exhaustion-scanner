@@ -60,6 +60,10 @@ async def reset_public_schema() -> None:
         await conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
         await conn.execute("CREATE SCHEMA public AUTHORIZATION pg_database_owner")
         await conn.execute("GRANT USAGE ON SCHEMA public TO PUBLIC")
+        for role in LOGIN_ROLES:
+            if await conn.fetchval("SELECT to_regrole($1) IS NOT NULL", role):
+                await conn.execute(f"REVOKE ALL ON DATABASE {DATABASE} FROM {role}")
+                await conn.execute(f"REVOKE ALL ON SCHEMA public FROM {role}")
     finally:
         await conn.close()
 

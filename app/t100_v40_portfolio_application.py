@@ -258,8 +258,9 @@ class V40PortfolioApplication:
         """Frozen shared 5% turnover quota for (symbol, bar): (free, used).
 
         Quota = 5% of the strictly-prior completed bar's turnover; usage is
-        the marked value of every child order already executed in this bar
-        (entries, delayed exits, trims), from the durable child journal."""
+        the value of every fill already executed in this bar: entry, delayed
+        exit, trim and trail-exit children (durable child journal) AND native
+        stop fills (durable stop-fill journal, migration 050)."""
         async with self.source_pool.acquire() as conn:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
                 amount = await conn.fetchval(
@@ -271,13 +272,33 @@ class V40PortfolioApplication:
             raise V40PortfolioApplicationHalted("V40_APP_PRIOR_TURNOVER_UNAVAILABLE")
         size = D(str((await self._contract(symbol))["contractSize"]))
         async with self.executor.pool.acquire() as conn:
+            invalid = await conn.fetchval(
+                "SELECT count(*) FROM public.t100_v40_child_orders c "
+                "JOIN public.t100_v40_logical_positions p USING (logical_id) "
+                "WHERE p.symbol=$1 AND c.bar_open_ts=$2 "
+                "AND c.state='RECONCILED' AND c.filled_contracts>0 AND "
+                "(c.avg_price IS NULL OR c.avg_price<=0 OR c.fee_usdt IS NULL)", symbol, bar_open,
+            ) + await conn.fetchval(
+                "SELECT count(*) FROM public.t100_v40_native_stop_fills WHERE symbol=$1 "
+                "AND bar_open_ts=$2 AND (filled_contracts<0 OR "
+                "(filled_contracts=0 AND avg_price IS NOT NULL) OR "
+                "(filled_contracts>0 AND (avg_price IS NULL OR avg_price<=0 "
+                "OR fee_usdt IS NULL)))", symbol, bar_open,
+            )
+            if invalid:
+                raise V40PortfolioApplicationHalted("V40_APP_FILL_ECONOMICS_UNVERIFIED")
             used = await conn.fetchval(
                 "SELECT coalesce(sum(c.filled_contracts * c.avg_price), 0) "
                 "FROM public.t100_v40_child_orders c JOIN public.t100_v40_logical_positions p "
                 "USING (logical_id) WHERE p.symbol=$1 AND c.bar_open_ts=$2 "
                 "AND c.state='RECONCILED'", symbol, bar_open,
             )
-        used = D(str(used)) * size
+            stopped = await conn.fetchval(
+                "SELECT coalesce(sum(filled_contracts * avg_price), 0) "
+                "FROM public.t100_v40_native_stop_fills WHERE symbol=$1 "
+                "AND bar_open_ts=$2", symbol, bar_open,
+            )
+        used = (D(str(used)) + D(str(stopped))) * size
         quota = D(str(amount)) * TURNOVER_FRACTION
         return max(D(0), quota - used), used
 
@@ -355,11 +376,10 @@ class V40PortfolioApplication:
             report.slots_in_use = len(await self._logicals())
             return report
 
-        # 3. Prior-close risk trim, 4. delayed exits, 5. admission.
+        # 3. Preserve the prior-close plan; 4. delayed exits, then its trims;
+        # 5. admission. This is replay_v12.risk_open's exact internal order.
         try:
-            trimmed = await self._risk_trim(report, bar_open)
-            if trimmed is not None:
-                return trimmed
+            trim_plans = await self._risk_trim_plan(report, bar_open)
             for row in await self._logicals():
                 if row["state"] == "CLOSING":
                     free, _used = await self._quota(row["symbol"], bar_open)
@@ -371,6 +391,9 @@ class V40PortfolioApplication:
                     await self._record(report, out)
                     if out.state == "REVIEW":
                         return report
+            trimmed = await self._execute_risk_trims(report, trim_plans, bar_open)
+            if trimmed is not None:
+                return trimmed
         except V40LogicalPositionExecutorHalted as error:
             return await self._halt(report, "V40_APP_MANAGEMENT_HALT", str(error))
         except V40PortfolioApplicationHalted as error:
@@ -379,11 +402,8 @@ class V40PortfolioApplication:
 
         logicals = await self._logicals()
         report.slots_in_use = len(logicals)
-        if report.slots_in_use >= MAX_POSITIONS:
-            report.status = "V40_APP_FOUR_SLOTS_OCCUPIED"
-        else:
-            await self._entry(report, owned={r["symbol"] for r in logicals},
-                              now_s=now_s, bar_open=bar_open)
+        await self._entry(report, owned={r["symbol"] for r in logicals},
+                          now_s=now_s, bar_open=bar_open)
         # Bookend 2: the same pinned account after everything above.
         if report.ordinary and not await self._bound():
             report.status = "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
@@ -429,25 +449,38 @@ class V40PortfolioApplication:
         state = await self.executor.load(row["logical_id"])
         bars, pending = await self._completed_bars(state, now_s)
         tick = D(str((await self._contract(row["symbol"]))["priceUnit"]))
+
+        async def quota_now() -> D:
+            return (await self._quota(row["symbol"], bar_open))[0]
+
         for bar in bars:
+            # A fresh venue price resolves a tightened level the market has
+            # already crossed (frozen exit at the open, never a halt).
             out = await self.executor.process_completed_bar(
                 permit, row["logical_id"], bar, price_tick=tick, now_ts=now_s,
+                market_price=await self._fair(row["symbol"]), quota_free_usdt=quota_now,
             )
             await self._record(report, out)
             if out.state != "OPEN" or report.status != "V40_APP_CYCLE_COMPLETE":
                 return None
         return "PENDING" if pending else None
 
-    async def _risk_trim(self, report: V40AppCycleReport, bar_open: int) -> V40AppCycleReport | None:
-        """Frozen prior-close shock-buffer trim, executed largest-first."""
-        logicals = [r for r in await self._logicals() if r["state"] == "OPEN"]
+    async def _risk_trim_plan(
+        self, report: V40AppCycleReport, bar_open: int,
+    ) -> list[tuple[dict[str, Any], D]]:
+        """Frozen prior-close plan over every held position, largest first."""
+        logicals = [r for r in await self._logicals() if r["state"] in ("OPEN", "CLOSING")]
         if not logicals:
-            return None
+            return []
         asset = await self._assets()
         positions = {p["symbol"]: p for p in await self.probe.raw_open_positions()}
         marks, equity, gross = {}, D(str(asset["cashBalance"])), D(0)
         for row in logicals:
-            position = positions[row["symbol"]]
+            position = positions.get(row["symbol"])
+            if position is None:
+                # Normal reconciliation ran first; a flat logical will be
+                # finalized and cannot receive an opening trim.
+                continue
             prior = await self._candles(row["symbol"], bar_open - BAR_SECONDS, bar_open - BAR_SECONDS)
             if not prior:
                 raise V40PortfolioApplicationHalted("V40_APP_PRIOR_CLOSE_UNAVAILABLE")
@@ -462,13 +495,26 @@ class V40PortfolioApplication:
         )
         report.trim_required_usdt = str(reduce)
         if reduce <= 0:
-            return None
+            return []
         await self._notify("trim_required", notional=str(reduce))
-        for row in sorted(logicals, key=lambda r: -marks[r["logical_id"]]):
-            if reduce <= 0:
-                break
-            marked = marks[row["logical_id"]]
+        plans = []
+        for row in sorted(logicals, key=lambda r: (-marks.get(r["logical_id"], D(0)), r["symbol"])):
+            marked = marks.get(row["logical_id"], D(0))
+            if reduce <= 0 or marked <= 0:
+                continue
             fraction = min(D(1), reduce / marked)
+            plans.append((row, fraction))
+            reduce -= marked * fraction
+        return plans
+
+    async def _execute_risk_trims(
+        self, report: V40AppCycleReport, plans: list[tuple[dict[str, Any], D]], bar_open: int,
+    ) -> V40AppCycleReport | None:
+        """Apply the preserved fractions to inventory left after delayed exits."""
+        for row, fraction in plans:
+            state = await self.executor.load(row["logical_id"])
+            if state["state"] == "CLOSED":
+                continue
             free, _used = await self._quota(row["symbol"], bar_open)
             out = await self.executor.trim(
                 self.permit_provider(row["signal_id"], row["symbol"]), row["logical_id"],
@@ -478,8 +524,23 @@ class V40PortfolioApplication:
             await self._record(report, out)
             if out.state == "REVIEW":
                 return report
-            reduce -= marked * fraction
         return None
+
+    async def _latch(self, signal: Any) -> None:
+        """Durably record one frozen duplicate/capacity/admission rejection."""
+        skip = signal.pre24_vol_pct >= VOL_SKIP_THRESHOLD
+        record = frozen_rejection_for(
+            signal, action="SKIP" if skip else "REJECT",
+            reason="vol_ge_30" if skip else FROZEN_ADMISSION_REJECT,
+        )
+        await self.executor._execute(
+            "INSERT INTO public.t100_v40_candidate_decisions (signal_id, symbol, "
+            "admission_open_ts, pre24_vol_pct, action, reason) VALUES "
+            "($1,$2,$3,$4,$5,$6) ON CONFLICT (signal_id) DO NOTHING",
+            record.signal_id, record.symbol, record.admission_open_ts,
+            record.pre24_vol_pct, record.action, record.reason,
+        )
+        self.frozen_rejections[record.signal_id] = record
 
     async def _entry(self, report: V40AppCycleReport, *, owned: set[str],
                      now_s: int, bar_open: int) -> None:
@@ -487,22 +548,75 @@ class V40PortfolioApplication:
             observed_at=datetime.fromtimestamp(now_s, timezone.utc),
         )
         async with self.executor.pool.acquire() as conn:
+            stored = await conn.fetch(
+                "SELECT * FROM public.t100_v40_candidate_decisions ORDER BY signal_id")
+            for row in stored:
+                record = V40FrozenRejection(
+                    signal_id=row["signal_id"], symbol=row["symbol"],
+                    admission_open_ts=row["admission_open_ts"],
+                    pre24_vol_pct=row["pre24_vol_pct"], action=row["action"],
+                    reason=row["reason"],
+                )
+                existing = self.frozen_rejections.get(record.signal_id)
+                if existing is not None and existing != record:
+                    report.status = "V40_APP_FROZEN_REJECTION_EVIDENCE_INVALID"
+                    return
+                self.frozen_rejections[record.signal_id] = record
             consumed = {r["signal_id"] for r in await conn.fetch(
                 "SELECT signal_id FROM public.t100_v40_logical_positions",
             )}
+            # Frozen order within a bar: admission precedes that bar's normal
+            # exits (native stop or crossed trail, both at the open here). A
+            # position so exited in THIS bar still holds its slot and symbol,
+            # and is valued at its exit fill (= the open), before exit costs.
+            exited = await conn.fetch(
+                "SELECT p.logical_id, p.symbol, p.state, "
+                "coalesce((SELECT sum(f.filled_contracts * coalesce(f.avg_price, 0)) "
+                "  FROM public.t100_v40_native_stop_fills f WHERE f.logical_id=p.logical_id "
+                "  AND f.bar_open_ts=$1), 0) + coalesce((SELECT sum(c.filled_contracts * "
+                "  coalesce(c.avg_price, 0)) FROM public.t100_v40_child_orders c WHERE "
+                "  c.logical_id=p.logical_id AND c.purpose='EXIT' "
+                "AND c.exit_kind='normal_exit' AND c.bar_open_ts=$1 "
+                "  AND c.state='RECONCILED'), 0) AS closed_value, "
+                "coalesce((SELECT sum(coalesce(f.fee_usdt, 0)) FROM "
+                "  public.t100_v40_native_stop_fills f WHERE f.logical_id=p.logical_id "
+                "  AND f.bar_open_ts=$1), 0) + coalesce((SELECT sum(coalesce(c.fee_usdt, 0)) "
+                "  FROM public.t100_v40_child_orders c WHERE c.logical_id=p.logical_id "
+                "  AND c.purpose='EXIT' AND c.exit_kind='normal_exit' "
+                "AND c.bar_open_ts=$1), 0) AS closed_fees "
+                "FROM public.t100_v40_logical_positions p WHERE p.normal_exit_bar_ts=$1",
+                bar_open,
+            )
+        exited_closed = [r for r in exited if r["state"] == "CLOSED"]
+        owned = owned | {r["symbol"] for r in exited_closed}
+        report.slots_in_use += len(exited_closed)
         # A signal that already produced a logical position is consumed:
         # never re-admitted after its position closes (exactly once).
-        unheld = tuple(sorted(
-            (c for c in batch.candidates
-             if c.symbol not in owned and c.signal_id not in consumed),
+        pending = tuple(sorted(
+            (c for c in batch.candidates if c.signal_id not in consumed),
             key=lambda c: (c.admission_open_ts, c.signal_id),
         ))
         try:
+            # Frozen decisions are made ONCE, when the signal is first
+            # evaluated (its admission open): a signal for a held symbol is
+            # a duplicate rejection and a signal meeting four occupied slots
+            # a capacity rejection. Both are latched, so a slot or symbol
+            # freed later in the bar (e.g. by a native stop) never admits it.
+            undecided, _ = frozen_eligible_queue(
+                pending, frozenset(self.frozen_rejections.values()),
+            )
+            full = report.slots_in_use >= MAX_POSITIONS
+            for c in undecided:
+                if full or c.symbol in owned:
+                    await self._latch(c)
             eligible, _ = frozen_eligible_queue(
-                unheld, frozenset(self.frozen_rejections.values()),
+                pending, frozenset(self.frozen_rejections.values()),
             )
         except V40CoordinatorHalted:
             report.status = "V40_APP_FROZEN_REJECTION_EVIDENCE_INVALID"
+            return
+        if full:
+            report.status = "V40_APP_FOUR_SLOTS_OCCUPIED"
             return
         if not eligible:
             report.status = "V40_APP_WAIT_GENUINE_STAGE2"
@@ -510,15 +624,17 @@ class V40PortfolioApplication:
         signal = eligible[0]
         report.signal_id, report.symbol = signal.signal_id, signal.symbol
         if signal.pre24_vol_pct >= VOL_SKIP_THRESHOLD:
-            self.frozen_rejections[signal.signal_id] = frozen_rejection_for(
-                signal, action="SKIP", reason="vol_ge_30",
-            )
+            await self._latch(signal)
             report.status = "V40_APP_VOL30_SKIP"
             return
         first_assets = await self._assets()
         equity = D(str(first_assets["equity"]))
         positions = await self.probe.raw_open_positions()
         gross = D(0)
+        for row in exited:
+            size = D(str((await self._contract(row["symbol"]))["contractSize"]))
+            gross += D(str(row["closed_value"])) * size
+            equity += D(str(row["closed_fees"]))
         for position in positions:
             size = D(str((await self._contract(position["symbol"]))["contractSize"]))
             gross += D(str(position["holdVol"])) * size * await self._fair(position["symbol"])
@@ -531,9 +647,7 @@ class V40PortfolioApplication:
             cost_bps=self.cost_bps,
         )
         if decision.action != "ADMIT":
-            self.frozen_rejections[signal.signal_id] = frozen_rejection_for(
-                signal, action="REJECT", reason=FROZEN_ADMISSION_REJECT,
-            )
+            await self._latch(signal)
             report.status = "V40_APP_FROZEN_ADMISSION_REJECTED"
             return
         report.modeled_notional_usdt = decision.modeled_notional_usdt
@@ -556,9 +670,7 @@ class V40PortfolioApplication:
             )
         except (ValueError, ArithmeticError):
             # Frozen V39.1: a lot that cannot be quantized is not entered.
-            self.frozen_rejections[signal.signal_id] = frozen_rejection_for(
-                signal, action="REJECT", reason=FROZEN_ADMISSION_REJECT,
-            )
+            await self._latch(signal)
             report.status = "V40_APP_FROZEN_LOT_UNQUANTIZABLE_REJECTED"
             return
         report.order_contracts = str(intent.volume_contracts)

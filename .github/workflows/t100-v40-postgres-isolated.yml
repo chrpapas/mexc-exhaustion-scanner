@@ -24,6 +24,18 @@ on:
       - 'tests/test_t100_live_v40_postgres_integration.py'
       - 'tests/test_t100_live_shared_postgres_integration.py'
       - 'tests/test_t100_v40_paper_runtime_postgres.py'
+      - 'app/t100_v40_portfolio_application.py'
+      - 'app/t100_v40_unreleased_exit_policy.py'
+      - 'app/t100_v40_logical_position*.py'
+      - 'app/t100_v40_schema_reconciliation.py'
+      - 'app/t100_v40_signal_reader_role_provision.py'
+      - 'app/t100_v40_journal_runtime_grants.py'
+      - 'sql/t100_live_runtime_privileges_template.sql'
+      - 'migrations/*.sql'
+      - 'deploy/v40_schema_expected_catalog.json'
+      - 'tests/test_t100_v40_application*.py'
+      - 'tests/test_t100_v40_schema_reconciliation.py'
+      - 'tests/v40_*.py'
       - 'app/t100_v40_paper_adapters.py'
       - 'app/t100_v40_paper_runtime.py'
       - 'app/t100_live_shared_account_reservation_scope.py'
@@ -87,3 +99,7 @@ jobs:
           tests/test_t100_v40_application_defects.py
           tests/test_t100_v40_application_accounting_quota.py
           tests/test_t100_v40_position_events.py
+          tests/test_t100_v40_application_replay_defects.py
+          tests/test_t100_v40_schema_reconciliation.py
+          tests/test_t100_v40_application_historical_replay.py
+          tests/test_t100_v40_unreleased_exit_policy.py
