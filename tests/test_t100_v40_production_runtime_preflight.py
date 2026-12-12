@@ -52,3 +52,41 @@ async def test_separated_role_logins_and_effective_writer_privileges_on_real_pos
         await ledger.close()
         await writer.close()
         await reset_public_schema()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changes,expected", [
+    ({}, True),
+    ({"verified": False}, False),
+    ({"claim_and_guardian_archives_intact": False}, False),
+    ({"epoch_current": False}, False),
+    ({"mexc_posts": 1}, False),
+    ({"database_writes": 1}, False),
+    ({"live_authorization": True}, False),
+    ({"entry_allowed": True}, False),
+])
+async def test_retirement_diagnostic_is_separate_nonauthorizing_readback(
+    monkeypatch, changes, expected,
+):
+    import app.t100_v40_legacy_retirement as retirement
+    from app.t100_v40_production_runtime_preflight import (
+        _retirement_diagnostic, V40ProductionPreflightReport,
+    )
+
+    async def readback(pool):
+        return dict(
+            verified=True, claim_and_guardian_archives_intact=True,
+            epoch_current=True, database_writes=0, mexc_posts=0,
+            entry_allowed=False, live_authorization=False,
+        ) | changes
+
+    monkeypatch.setattr(retirement, "read_eul789_retirement_consistency", readback)
+    verified, status = await _retirement_diagnostic(object())
+    assert verified is expected
+    report = V40ProductionPreflightReport(
+        retirement_consistency_verified_by_runtime_reader=verified,
+        retirement_consistency_status=status,
+    )
+    assert report.guardian_ready is False
+    assert report.retirement_consistency_is_independent_guardian_evidence is False
+    assert report.live_authorization is False

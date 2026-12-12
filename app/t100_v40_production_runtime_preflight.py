@@ -43,7 +43,11 @@ class V40ProductionPreflightReport:
     account_uid_binding_verified: bool = False
     api_key_permissions_verified: bool = False
     guardian_ready: bool = False
+    guardian_gate_status: str = "NOT_OBSERVED"
     legacy_recovery_verified: bool = False
+    retirement_consistency_verified_by_runtime_reader: bool = False
+    retirement_consistency_status: str = "NOT_OBSERVED"
+    retirement_consistency_is_independent_guardian_evidence: bool = False
     integrated_application_wired: bool = False
     websocket_checked: bool = False
     websocket_verified: bool = False
@@ -145,6 +149,33 @@ async def _open_logical_count(pool: Any) -> int:
         return 0
 
 
+async def _retirement_diagnostic(pool: Any) -> tuple[bool, str]:
+    """Read-only archive verification with the existing runtime-role reader.
+
+    This is intentionally NOT independent guardian evidence or a substitute
+    for native close accounting. It never changes readiness or the latch.
+    """
+    from app.t100_v40_legacy_retirement import read_eul789_retirement_consistency
+    try:
+        result = await read_eul789_retirement_consistency(pool)
+        verified = all((
+            result.get("verified") is True,
+            result.get("claim_and_guardian_archives_intact") is True,
+            result.get("epoch_current") is True,
+            result.get("database_writes") == 0,
+            result.get("mexc_posts") == 0,
+            result.get("entry_allowed") is False,
+            result.get("live_authorization") is False,
+        ))
+    except Exception:
+        verified = False
+    return (
+        verified,
+        "V40_RETIREMENT_RUNTIME_READBACK_VERIFIED_NONAUTHORIZING"
+        if verified else "V40_RETIREMENT_RUNTIME_READBACK_UNVERIFIED",
+    )
+
+
 async def run_production_preflight(
     env: Mapping[str, str], *, check_websocket: bool = False,
 ) -> V40ProductionPreflightReport:
@@ -172,6 +203,9 @@ async def run_production_preflight(
     source_ok = ledger_ok = writer_ok = writer_privileges = False
     uid_ok = key_ok = guardian_ok = legacy_ok = wired = ws_ok = False
     legacy_diagnostics = ()
+    guardian_gate_status = "NOT_OBSERVED"
+    retirement_verified = False
+    retirement_status = "NOT_OBSERVED"
     try:
         for name, dsn in (
             ("source", env[SOURCE_DSN]), ("ledger", env[LEDGER_DSN]),
@@ -216,6 +250,10 @@ async def run_production_preflight(
         except Exception:
             pass
         guardian = await PostgresV40GuardianPostGate(pools["ledger"]).verify()
+        guardian_gate_status = guardian.status
+        retirement_verified, retirement_status = await _retirement_diagnostic(
+            pools["ledger"],
+        )
         guardian_ok = all((
             guardian.state_verified is True, guardian.outbox_verified is True,
             guardian.guardian_fresh is True, guardian.critical_latch_absent is True,
@@ -282,6 +320,9 @@ async def run_production_preflight(
         writer_role_verified=writer_ok, writer_privileges_verified=writer_privileges,
         account_uid_binding_verified=uid_ok, api_key_permissions_verified=key_ok,
         guardian_ready=guardian_ok, legacy_recovery_verified=legacy_ok,
+        guardian_gate_status=guardian_gate_status,
+        retirement_consistency_verified_by_runtime_reader=retirement_verified,
+        retirement_consistency_status=retirement_status,
         integrated_application_wired=wired,
         websocket_checked=check_websocket, websocket_verified=ws_ok,
         release_artifact_schema_verified=artifact.verified,

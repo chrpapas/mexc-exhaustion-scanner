@@ -553,3 +553,23 @@ def test_unverified_fenced_claim_still_generates_durable_critical():
     assert report.status=="OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
     assert report.critical_latched is True
     assert report.entry_allowed is False
+
+
+@pytest.mark.parametrize("snapshot_status", [
+    "FLAT_HISTORY_ARCHIVED_AUDIT_UNAVAILABLE",
+    "FLAT_HISTORY_ARCHIVED_CLOSE_FINALITY_UNVERIFIED",
+    "FLAT_RETAINED_NONTRADE_ARCHIVE_UNVERIFIED",
+    "FLAT_REVIEWED_ABORT_NOT_CERTIFIED_NO_AUTHORIZATION",
+    "FLAT_TAG756_RETAINED_NONTRADE_WITH_STAGED_UNVERIFIED",
+])
+def test_archival_diagnostic_details_do_not_clear_guardian_halt(snapshot_status):
+    inner = V40CanaryGuardianHeartbeat(
+        "V40_GUARDIAN_SNAPSHOT_" + snapshot_status + "_HALT"
+    )
+    assert m._safe_observer_detail(inner) == inner.status
+    result, _, _, logs = asyncio.run(run_one([inner]))
+    assert result.status == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert result.observer_detail == inner.status
+    assert result.critical_latched is True
+    assert result.entry_allowed is False and result.live_authorization is False
+    assert json.loads(logs[0])["observer_detail"] == inner.status
