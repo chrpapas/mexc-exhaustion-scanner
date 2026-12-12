@@ -396,3 +396,67 @@ async def test_monitor_halt_notice_reaches_mocked_discord_transport(monkeypatch)
     notice = delivered[0][1]
     assert notice.severity == "error"
     assert "status=V40_APP_TEST_HALT_DELIVERY" in notice.description
+
+
+@pytest.mark.asyncio
+async def test_fresh_start_new_guardian_and_default_application_no_orders(world):
+    """Disposable PostgreSQL + in-memory venue, never production credentials."""
+    from app.t100_live_guardian_readonly_once import GetOnlyMexcTransport
+    from app.t100_v40_guardian_account_and_owned import observe_v40_account_and_owned
+    from app.t100_v40_guardian_ledger_reader import PostgresV40GuardianLedgerReader
+
+    venue, build, clock, conn, notices = world
+    for table in (
+        "t100_guardian_incident_state",
+        "t100_guardian_incident_outbox",
+        "t100_v40_execution_epochs",
+        "t100_v40_legacy_retirements",
+        "t100_live_order_intents",
+        "t100_live_v40_slot_reservations",
+        "t100_live_v40_dispatch_claims",
+        "t100_v40_logical_positions",
+        "t100_v40_child_orders",
+    ):
+        assert await conn.fetchval("SELECT count(*) FROM public." + table) == 0
+
+    guardian_pool = await role_pool("t100_v40_guardian_reader", readonly=True)
+    try:
+        ledger = PostgresV40GuardianLedgerReader(guardian_pool)
+        async with venue.client(timeout=httpx.Timeout(5.0)) as http:
+            signed_get = GetOnlyMexcTransport(http, api_key=KEY, api_secret=SECRET)
+            # All requests are handled by httpx.MockTransport in this fixture.
+            assert not hasattr(signed_get, "_private_post")
+
+            async def observe():
+                return await observe_v40_account_and_owned(
+                    ledger=ledger, signed_get=signed_get,
+                )
+
+            heartbeat = await observe()
+            assert heartbeat.status == (
+                "V40_GUARDIAN_FLAT_ACCOUNT_DOUBLE_GET_STANDBY_NONAUTHORIZING"
+            ), heartbeat
+            assert heartbeat.monitored_account_flat is True
+            assert heartbeat.inventory_two_signed_get_bookends is True
+            assert heartbeat.ledger_provenance_verified is True
+            assert heartbeat.incident_alert is False
+            assert heartbeat.legacy_retirement_archive_verified is False
+            assert heartbeat.entry_allowed is heartbeat.live_authorization is False
+
+            # Genuine scanner-shaped signal; real default permit provider.
+            await add_stage2(conn, 41, "ALPHA_USDT")
+            outcome = await build().run_cycle()
+            assert outcome.status == "V40_APP_ENTRY_PERMIT_UNAVAILABLE", outcome.events
+            assert outcome.order_post_may_have_occurred is False
+            assert venue.posts == []
+            assert (await observe()).monitored_account_flat is True
+
+            # Fresh history does not make an invalid venue account healthy.
+            venue.position_mode = 2
+            halted = await observe()
+            assert halted.status == "V40_GUARDIAN_ACCOUNT_HEDGE_MODE_UNVERIFIED_HALT"
+            assert halted.incident_alert is True
+            assert halted.entry_allowed is halted.live_authorization is False
+            assert venue.posts == []
+    finally:
+        await guardian_pool.close()
