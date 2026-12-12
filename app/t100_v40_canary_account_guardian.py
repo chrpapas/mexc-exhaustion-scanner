@@ -56,6 +56,8 @@ class V40CanaryGuardianHeartbeat:
     # Nonauthorizing proof that the account is FLAT and exactly one
     # fresh, fenced, SQL-staged own entry is in flight; not a new-entry pass.
     fenced_staged_guardian_verified: bool=False
+    # Venue-only historical retirement readback, never a readiness assertion.
+    legacy_retirement_archive_verified: bool=False
 
 
 class AccountProbe(Protocol):

@@ -404,3 +404,22 @@ and the fresh preflight remain operator actions; no successful production result
 is claimed here. Before activation, run the fresh read-only preflight and verify the new service's
 Render settings and dedicated account binding. No production infrastructure or
 real order mutation is part of the replay, preflight implementation or tests.
+
+
+### Independent retirement diagnostic (not a release gate)
+
+The dedicated guardian can independently verify the immutable EUL789 retirement
+through its own SELECT-only role. On the existing historical close-finality
+halt, the observer reports `legacy_retirement_archive_verified` separately.
+This value is NOT final close/funding accounting, a healthy flat heartbeat,
+a latch recovery, or release evidence. A positive value leaves the historical
+close-finality halt and alert intact.
+
+Migration 052 does not grant the guardian all proof-table privileges. Until
+separately reviewed and provisioned by the database owner, the diagnostic
+fails closed. The exact list of required SELECT-only tables is
+`_RETIREMENT_GUARDIAN_TABLES` in `app/t100_v40_legacy_retirement.py`.
+Do not give the guardian executor credentials or any mutation privilege.
+The diagnostic uses the existing repeatable-read read-only transaction and
+verifies effective privileges before reading archive contents. No production
+grant is included in this code change.

@@ -129,6 +129,38 @@ async def _hedge_mode_bounded_get(
         return await probe.raw_position_mode()
 
 
+async def _historical_finality_halt(ledger: Any) -> V40CanaryGuardianHeartbeat:
+    """Report independently verified retirement separately from final accounting.
+
+    Even a genuine retirement is venue-only evidence. The historical-close
+    halt, alert and live-entry prohibition remain unchanged. Do not expose
+    archive contents, account identifiers or exception strings.
+    """
+    code = "V40_GUARDIAN_SNAPSHOT_FLAT_HISTORY_ARCHIVED_CLOSE_FINALITY_UNVERIFIED_HALT"
+    verified = False
+    if type(ledger) is PostgresV40GuardianLedgerReader:
+        try:
+            proof = await ledger.audit_eul789_retirement_consistency()
+            verified = (
+                type(proof) is dict
+                and proof.get("status") ==
+                    "V40_EUL789_RETIREMENT_CONSISTENCY_VERIFIED_NONAUTHORIZING"
+                and proof.get("verified") is True
+                and proof.get("claim_and_guardian_archives_intact") is True
+                and proof.get("epoch_current") is True
+                and proof.get("live_execution_activated") is False
+                and proof.get("entry_allowed") is False
+                and proof.get("live_authorization") is False
+                and proof.get("mexc_posts") == 0
+                and proof.get("database_writes") == 0
+            )
+        except Exception:
+            pass
+    return V40CanaryGuardianHeartbeat(
+        code, legacy_retirement_archive_verified=verified,
+    )
+
+
 async def observe_v40_account_and_owned(
     *,ledger:PostgresV40GuardianLedgerReader|PostgresFourSlotLedgerReader,
     signed_get:GetOnlyMexcTransport,
@@ -183,6 +215,8 @@ async def observe_v40_account_and_owned(
             incident_alert=False,
             ledger_provenance_verified=True,
         )
+    if snapshot.status == "FLAT_HISTORY_ARCHIVED_CLOSE_FINALITY_UNVERIFIED":
+        return await _historical_finality_halt(ledger)
     # The executor's own SUBMITTING intent must not be mistaken for a
     # historical CLOSED trade. A special noncritical heartbeat is possible
     # ONLY while a fully stable signed-GET wallet is FLAT, the immutable

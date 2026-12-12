@@ -573,3 +573,55 @@ def test_archival_diagnostic_details_do_not_clear_guardian_halt(snapshot_status)
     assert result.critical_latched is True
     assert result.entry_allowed is False and result.live_authorization is False
     assert json.loads(logs[0])["observer_detail"] == inner.status
+
+
+@pytest.mark.parametrize("changes,expected", [
+    ({}, True),
+    ({"verified": False}, False),
+    ({"claim_and_guardian_archives_intact": False}, False),
+    ({"epoch_current": False}, False),
+    ({"live_execution_activated": True}, False),
+    ({"live_authorization": True}, False),
+    ({"entry_allowed": True}, False),
+    ({"mexc_posts": 1}, False),
+    ({"database_writes": 1}, False),
+])
+def test_independent_retirement_diagnostic_preserves_historical_halt(
+    monkeypatch, changes, expected,
+):
+    from app.t100_v40_guardian_account_and_owned import _historical_finality_halt
+    from app.t100_v40_guardian_ledger_reader import PostgresV40GuardianLedgerReader
+
+    async def proof(self):
+        return dict(
+            status="V40_EUL789_RETIREMENT_CONSISTENCY_VERIFIED_NONAUTHORIZING",
+            verified=True, claim_and_guardian_archives_intact=True,
+            epoch_current=True, live_execution_activated=False,
+            entry_allowed=False, live_authorization=False,
+            mexc_posts=0, database_writes=0,
+        ) | changes
+
+    monkeypatch.setattr(
+        PostgresV40GuardianLedgerReader, "audit_eul789_retirement_consistency", proof,
+    )
+    heartbeat = asyncio.run(
+        _historical_finality_halt(PostgresV40GuardianLedgerReader(object()))
+    )
+    assert heartbeat.legacy_retirement_archive_verified is expected
+    assert heartbeat.incident_alert is True
+    assert heartbeat.ledger_provenance_verified is False
+    assert heartbeat.monitored_account_flat is False
+    assert heartbeat.entry_allowed is heartbeat.live_authorization is False
+    result, _, _, logs = asyncio.run(run_one([heartbeat]))
+    assert result.status == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert result.critical_latched is True
+    assert result.account_flat_two_get is False
+    assert result.legacy_retirement_archive_verified is expected
+    assert json.loads(logs[0])["legacy_retirement_archive_verified"] is expected
+
+
+def test_retirement_diagnostic_reader_substitution_is_rejected():
+    from app.t100_v40_guardian_account_and_owned import _historical_finality_halt
+    heartbeat = asyncio.run(_historical_finality_halt(object()))
+    assert heartbeat.legacy_retirement_archive_verified is False
+    assert heartbeat.incident_alert is True

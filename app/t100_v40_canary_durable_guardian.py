@@ -65,6 +65,7 @@ class V40DurableGuardianStatus:
     live_authorization: bool=False
     mexc_posts: int=0
     trading_database_writes: int=0
+    legacy_retirement_archive_verified: bool=False
 
 
 class V40DurableGuardianHalted(RuntimeError):
@@ -674,6 +675,12 @@ async def run(
             report=V40DurableGuardianStatus(
                 status=code,
                 observer_detail=_safe_observer_detail(heartbeat),
+                legacy_retirement_archive_verified=(
+                    type(heartbeat) is V40CanaryGuardianHeartbeat
+                    and heartbeat.legacy_retirement_archive_verified is True
+                    and heartbeat.status ==
+                        "V40_GUARDIAN_SNAPSHOT_FLAT_HISTORY_ARCHIVED_CLOSE_FINALITY_UNVERIFIED_HALT"
+                ),
                 critical_latched=state.critical_latched,
                 incident_pending=pending_count,
                 discord_delivered=delivered,
