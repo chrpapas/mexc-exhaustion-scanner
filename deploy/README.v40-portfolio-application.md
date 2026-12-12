@@ -415,11 +415,15 @@ This value is NOT final close/funding accounting, a healthy flat heartbeat,
 a latch recovery, or release evidence. A positive value leaves the historical
 close-finality halt and alert intact.
 
-Migration 052 does not grant the guardian all proof-table privileges. Until
-separately reviewed and provisioned by the database owner, the diagnostic
-fails closed. The exact list of required SELECT-only tables is
+Migration 053 supplies the eight missing SELECT-only table grants to the
+existing dedicated guardian reader, with no grant option. The ninth table
+(order intents) already has SELECT from migration 036. The pinned schema
+reconciliation catalog covers migration 053 and disposable PostgreSQL tests
+verify the full migration chain. Until the database owner applies the reviewed
+migration, the diagnostic fails closed. The exact proof-table list is
 `_RETIREMENT_GUARDIAN_TABLES` in `app/t100_v40_legacy_retirement.py`.
 Do not give the guardian executor credentials or any mutation privilege.
 The diagnostic uses the existing repeatable-read read-only transaction and
-verifies effective privileges before reading archive contents. No production
-grant is included in this code change.
+verifies effective privileges before reading archive contents. The migration
+does not modify historical records, final accounting, incident latches or
+execution controls.

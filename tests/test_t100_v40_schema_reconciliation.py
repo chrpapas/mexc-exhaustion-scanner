@@ -27,7 +27,7 @@ from tests.v40_schema_catalog import apply_steps, create_login_roles, generate
 UNRECORDED = [s for s in ordered_steps()
               if s in OLDER_CREATE_ONLY_ADOPTION
               or (s[:3].isdigit() and "031" <= s[:3] <= "047")]
-ABSENT = [s for s in ordered_steps() if s[:3] in ("048", "049", "050", "051", "052")]
+ABSENT = [s for s in ordered_steps() if s[:3] in ("048", "049", "050", "051", "052", "053")]
 
 
 @pytest.mark.asyncio
@@ -42,6 +42,13 @@ async def test_expected_catalog_is_current():
     assert any(k.endswith("recorded_at") and "now()" in v
                for k, v in expected["steps"]["050_v40_native_stop_fills.sql"]["items"].items())
     assert expected["steps"]["051_v40_guardian_logical_position_grants.sql"]["items"]
+    grants = expected["steps"]["053_v40_guardian_retirement_readonly_grants.sql"]["items"]
+    assert len(grants) == 8
+    assert all(
+        key.endswith("|t100_v40_guardian_reader|SELECT")
+        and value == "grantable=false"
+        for key, value in grants.items()
+    )
 
 
 async def _production_like(conn):

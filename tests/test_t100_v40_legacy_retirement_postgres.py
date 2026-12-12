@@ -252,8 +252,6 @@ async def test_independent_guardian_retirement_readback_is_select_only(pools):
     from app.t100_v40_guardian_ledger_reader import (
         PostgresV40GuardianLedgerReader, V40_GUARDIAN_READER_ROLE,
     )
-    from app.t100_v40_legacy_retirement import _RETIREMENT_GUARDIAN_TABLES
-
     runtime, _, owner = pools
     await seed(runtime)
     result = await apply_eul789_retirement(
@@ -261,17 +259,11 @@ async def test_independent_guardian_retirement_readback_is_select_only(pools):
         confirmation=CONFIRM_COMPLETED,
     )
     assert result["status"] == STATUS_APPLIED, result
-    # The existing migration does not grant the complete independent proof.
+    # The full migration chain grants precisely the independent proof
+    # privileges. No test-only GRANT is needed for successful verification.
     guardian = await role_pool(V40_GUARDIAN_READER_ROLE, readonly=True)
     try:
         audit = PostgresV40GuardianLedgerReader(guardian)
-        assert (await audit.audit_eul789_retirement_consistency())["verified"] is False
-        # Only in this disposable database: give the exact read-only proof
-        # privileges. Production grants require a separately reviewed migration.
-        tables = ", ".join("public." + name for name in _RETIREMENT_GUARDIAN_TABLES)
-        await owner.execute(
-            "GRANT SELECT ON TABLE " + tables + " TO " + V40_GUARDIAN_READER_ROLE
-        )
         proof = await audit.audit_eul789_retirement_consistency()
         assert proof["verified"] is True, proof
         assert proof["claim_and_guardian_archives_intact"] is True

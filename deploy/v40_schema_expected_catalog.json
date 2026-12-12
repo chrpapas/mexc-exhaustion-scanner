@@ -1672,6 +1672,19 @@
    },
    "source_sha256": "d15eef2b882240212d24f298b357b26ba994142ba97bd97f3151b8c4c05bc27c"
   },
+  "053_v40_guardian_retirement_readonly_grants.sql": {
+   "items": {
+    "grant:t100_guardian_incident_outbox|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_guardian_incident_state|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_live_v40_dispatch_claims|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_live_v40_slot_reservations|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_v40_execution_epochs|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_v40_legacy_completed_trade_reconciliations|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_v40_legacy_retirement_archives|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_v40_legacy_retirements|t100_v40_guardian_reader|SELECT": "grantable=false"
+   },
+   "source_sha256": "8b4f76e28e3ddc1a0dbc8026d0822398497db5bbb95ec0a764cfb39af70a0ac5"
+  },
   "20261009_t100_allow_high_225.sql": {
    "items": {
     "constraint:t100_stage_state.t100_stage_state_t100_tier_check": "CHECK (((t100_tier IS NULL) OR (t100_tier = ANY (ARRAY['LOW_100'::text, 'HIGH_200'::text])) OR (t100_tier = 'HIGH_225'::text)))"
@@ -1836,6 +1849,7 @@
   "050_v40_native_stop_fills.sql",
   "051_v40_guardian_logical_position_grants.sql",
   "052_t100_v40_legacy_retirement_epoch.sql",
+  "053_v40_guardian_retirement_readonly_grants.sql",
   "20261009_t100_allow_high_225.sql",
   "20261009_z_t100_p2_allow_high_225.sql",
   "zz_20261011_allow_high225_positions.sql",
