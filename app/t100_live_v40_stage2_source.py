@@ -54,6 +54,32 @@ ORDER BY p2_at,id
 LIMIT $3
 """
 
+# After an operator-approved legacy retirement activates the first V40
+# execution epoch, no Stage2 signal at or before that boundary may ever be
+# replayed as a new entry. The epoch lower bound is a strict inequality.
+EPOCH_BOUND_SIGNALS_SQL = """
+SELECT id,strategy_id,symbol,p2_at,feature_at,entry_price,
+       physical_episode_seq,stage_no,stage1_return_24h,
+       stage1_atr7_pct,stage1_strict365,stage1_eligible,
+       t100_tier,eligible_stage2,created_at,trade_decision
+FROM public.t100_p2_signals
+WHERE eligible_stage2=true
+  AND p2_at >= $1
+  AND p2_at <= $2
+  AND p2_at > $4
+ORDER BY p2_at,id
+LIMIT $3
+"""
+
+EXECUTION_EPOCH_PRESENT_SQL = (
+    "SELECT to_regclass('public.t100_v40_execution_epochs') IS NOT NULL"
+)
+CURRENT_EXECUTION_EPOCH_SQL = """
+SELECT epoch_id,activated_at
+FROM public.t100_v40_execution_epochs
+WHERE status='CURRENT'
+"""
+
 HISTORY_SQL = """
 SELECT open_time,high,close,amount
 FROM public.candles
@@ -96,6 +122,8 @@ class V40SourceBatch:
     candidates: tuple[V40SourceCandidate, ...]
     read_only_repeatable_read: bool = True
     history_complete: bool = True
+    epoch_activated_at: datetime | None = None
+    replay_boundary_applied: bool = False
     # No POST authorization is conferred by this data source.
     entry_allowed: bool = False
     live_authorization: bool = False
@@ -260,6 +288,7 @@ class PostgresV40Stage2Source:
             raise V40SignalIntakeHalted("SOURCE_INTAKE_ARGS_INVALID")
         observed_at = observed_at.astimezone(timezone.utc)
         boundary = observed_at - timedelta(seconds=max_age_seconds)
+        epoch_activated_at: datetime | None = None
         try:
             async with self.pool.acquire() as conn:
                 async with conn.transaction(
@@ -280,9 +309,41 @@ class PostgresV40Stage2Source:
                         raise V40SignalIntakeHalted(
                             "SOURCE_RESTRICTED_REPEATABLE_READ_CONTEXT_REQUIRED"
                         )
-                    signal_rows = await conn.fetch(
-                        SIGNALS_SQL,boundary,observed_at,limit+1,
+                    epoch_present = await conn.fetchval(
+                        EXECUTION_EPOCH_PRESENT_SQL
                     )
+                    if type(epoch_present) is not bool:
+                        raise V40SignalIntakeHalted(
+                            "SOURCE_EXECUTION_EPOCH_SCHEMA_UNVERIFIED"
+                        )
+                    epoch_activated_at = None
+                    if epoch_present:
+                        epoch = await conn.fetchrow(
+                            CURRENT_EXECUTION_EPOCH_SQL
+                        )
+                        if epoch is not None:
+                            activated = epoch["activated_at"]
+                            identifier = epoch["epoch_id"]
+                            if (
+                                type(identifier) is not int or identifier <= 0
+                                or type(activated) is not datetime
+                                or activated.tzinfo is None
+                                or activated.utcoffset() is None
+                                or activated > observed_at
+                            ):
+                                raise V40SignalIntakeHalted(
+                                    "SOURCE_EXECUTION_EPOCH_INVALID"
+                                )
+                            epoch_activated_at = activated
+                    if epoch_activated_at is None:
+                        signal_rows = await conn.fetch(
+                            SIGNALS_SQL,boundary,observed_at,limit+1,
+                        )
+                    else:
+                        signal_rows = await conn.fetch(
+                            EPOCH_BOUND_SIGNALS_SQL,boundary,observed_at,
+                            limit+1,epoch_activated_at,
+                        )
                     if not isinstance(signal_rows,(list,tuple)):
                         raise V40SignalIntakeHalted(
                             "SOURCE_SIGNAL_QUERY_SHAPE_INVALID"
@@ -325,6 +386,8 @@ class PostgresV40Stage2Source:
                 status="FROZEN_V40_STAGE2_SOURCE_VALIDATED_NONAUTHORIZING",
                 observed_at=observed_at,
                 candidates=tuple(candidates),
+                epoch_activated_at=epoch_activated_at,
+                replay_boundary_applied=epoch_activated_at is not None,
             )
         except V40SignalIntakeHalted:
             raise

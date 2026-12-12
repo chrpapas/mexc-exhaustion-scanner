@@ -161,7 +161,9 @@ def _child_fill(child: dict[str, Any], orders: dict[str, Any]) -> D:
             return D(0)
         if type(order) is not dict:
             raise V40LogicalGuardianHalted("child_origin")
-        expected_side = 3 if child.get("purpose") == "ENTRY" else 4
+        # MEXC futures: 3=OPEN_SHORT and 2=CLOSE_SHORT for this frozen
+        # short-only strategy. Side 4 is CLOSE_LONG and is never valid here.
+        expected_side = 3 if child.get("purpose") == "ENTRY" else 2
         if order.get("side") != expected_side:
             raise V40LogicalGuardianHalted("child_origin")
         filled = _decimal(order.get("dealVol") or 0)

@@ -20,7 +20,8 @@ from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_readonly_probe import ReadOnlyMexcProbe
 from app.t100_live_role_preflight import TARGET_ROLE
 from app.t100_live_v40_state_gate import BLOCKERS as DISPATCH_BLOCKERS
-from app.t100_live_v40_state_gate import COUNTS_SQL as DISPATCH_COUNTS_SQL
+from app.t100_live_v40_state_gate import SCHEMA_SQL as DISPATCH_SCHEMA_SQL
+from app.t100_live_v40_state_gate import counts_sql as dispatch_counts_sql
 
 
 _STATE_SQL = """
@@ -57,6 +58,22 @@ _ORIGINS_SQL = """
 SELECT symbol,external_oid,state FROM public.t100_live_order_intents
 WHERE state IN ('PREPARED','SUBMITTING','UNKNOWN','REVIEW')
 ORDER BY id LIMIT 9
+"""
+
+_RETIREMENT_COUNT_SQL = """
+SELECT count(*)::int FROM public.t100_v40_legacy_retirements
+WHERE signal_id=789
+"""
+_RETIRED_REVIEW_SQL = """
+SELECT count(*)::int
+FROM public.t100_live_order_intents AS i
+JOIN public.t100_v40_legacy_retirements AS r
+  ON r.signal_id=i.signal_id AND r.external_oid=i.external_oid
+JOIN public.t100_live_v40_slot_reservations AS s
+  ON s.signal_id=i.signal_id AND s.external_oid=i.external_oid
+WHERE i.state='REVIEW' AND s.state='RELEASED'
+  AND r.classification='PROVEN_NONTRADE'
+  AND i.failure_reason LIKE 'V40_LEGACY_RETIRED_NONTRADE_%'
 """
 
 _STATE_BLOCKERS = (
@@ -120,25 +137,68 @@ class V40LegacyRecoveryGuard:
                         != "repeatable read"
                     ):
                         return V40LegacyRecoveryEvidence("V40_LEGACY_RESTRICTED_SQL_CONTEXT_INVALID")
+                    schema = await conn.fetchrow(DISPATCH_SCHEMA_SQL)
+                    if schema is None:
+                        return V40LegacyRecoveryEvidence(
+                            "V40_LEGACY_SQL_RECOVERY_SHAPE_INVALID"
+                        )
+                    retirements_present = (
+                        schema["retirements_present"] is True
+                    )
                     state = await conn.fetchrow(_STATE_SQL)
-                    dispatch = await conn.fetchrow(DISPATCH_COUNTS_SQL)
+                    dispatch = await conn.fetchrow(dispatch_counts_sql(
+                        retirements_present=retirements_present,
+                    ))
                     origins = await conn.fetch(_ORIGINS_SQL)
+                    retirement_count = (
+                        await conn.fetchval(_RETIREMENT_COUNT_SQL)
+                        if retirements_present else 0
+                    )
+                    retired_review = (
+                        await conn.fetchval(_RETIRED_REVIEW_SQL)
+                        if retirements_present else 0
+                    )
         except Exception:
             return V40LegacyRecoveryEvidence("V40_LEGACY_SQL_RECOVERY_SNAPSHOT_UNAVAILABLE")
-        if state is None or dispatch is None or type(origins) not in (list, tuple):
+        if (
+            state is None or dispatch is None
+            or type(origins) not in (list, tuple)
+            or type(retirement_count) is not int or retirement_count < 0
+            or type(retired_review) is not int or retired_review < 0
+        ):
             return V40LegacyRecoveryEvidence("V40_LEGACY_SQL_RECOVERY_SHAPE_INVALID")
         names = _STATE_BLOCKERS + ("review_order_intents",) + DISPATCH_BLOCKERS
         values = {**dict(state), **dict(dispatch)}
         if any(type(values.get(name)) is not int or values[name] < 0 for name in names):
             return V40LegacyRecoveryEvidence("V40_LEGACY_SQL_RECOVERY_COUNTS_INVALID")
+        if retired_review > values["review_order_intents"]:
+            return V40LegacyRecoveryEvidence(
+                "V40_LEGACY_RETIRED_REVIEW_COUNTS_INCONSISTENT"
+            )
+        if retirement_count:
+            from app.t100_v40_legacy_retirement import (
+                read_eul789_retirement_consistency,
+            )
+            consistency = await read_eul789_retirement_consistency(self.pool)
+            if consistency.get("verified") is not True:
+                return V40LegacyRecoveryEvidence(
+                    "V40_LEGACY_RETIREMENT_CONSISTENCY_UNVERIFIED",
+                    operator_action="review_applied_legacy_retirement_archives",
+                )
         blockers = tuple(name for name in _STATE_BLOCKERS if values[name])
         blockers += tuple(name for name in DISPATCH_BLOCKERS if values[name])
-        review = values["review_order_intents"]
+        review = values["review_order_intents"] - retired_review
         unresolved = sum(values[name] for name in (
             "prepared_order_intents", "submitting_order_intents",
             "unknown_order_intents", "review_order_intents",
-        ))
+        )) - retired_review
         if not blockers and review == 0:
+            if retirement_count:
+                return V40LegacyRecoveryEvidence(
+                    "V40_LEGACY_RETIRED_ORIGINS_RECONCILED_NONAUTHORIZING",
+                    verified=True, origin_observations_stable=True,
+                    database_writes=0, mexc_posts=0,
+                )
             return V40LegacyRecoveryEvidence(
                 "V40_LEGACY_RECOVERY_CLEAR_NONAUTHORIZING", verified=True,
                 origin_observations_stable=True,

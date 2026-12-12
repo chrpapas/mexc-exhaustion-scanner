@@ -30,7 +30,10 @@ class RecordLike:
 
 class ReadPool:
     def __init__(self):
-        self.schema = RecordLike(dict(slots_present=True, claims_present=True))
+        self.schema = RecordLike(dict(
+            slots_present=True, claims_present=True,
+            retirements_present=False,
+        ))
         self.counts = RecordLike(dict(COUNTS))
         self.calls = []
         self.fail = False
@@ -64,7 +67,10 @@ class V40StateGateTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(field=field):
                 p = ReadPool()
                 p.schema = RecordLike({
-                    **dict(slots_present=True, claims_present=True),
+                    **dict(
+                        slots_present=True, claims_present=True,
+                        retirements_present=False,
+                    ),
                     field: False,
                 })
                 r = await assess_v40_unresolved_dispatch_state(p)
@@ -92,6 +98,18 @@ class V40StateGateTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertFalse(r["v40_unresolved_dispatch_state_absent"])
                 self.assertFalse(r["live_authorization"])
+
+    async def test_retirement_table_selects_the_reviewed_aware_query(self):
+        p = ReadPool()
+        p.schema = RecordLike(dict(
+            slots_present=True, claims_present=True,
+            retirements_present=True,
+        ))
+        r = await assess_v40_unresolved_dispatch_state(p)
+        self.assertEqual(r["status"], "V40_DB_STATE_CLEAR_NONAUTHORIZING")
+        self.assertTrue(r["v40_legacy_retirements_observed"])
+        self.assertEqual(len(p.calls), 2)
+        self.assertIn("t100_v40_legacy_retirements", p.calls[1])
 
     async def test_invalid_counts_fail_closed(self):
         for bad in (None, "0", True, -1, 0.0):

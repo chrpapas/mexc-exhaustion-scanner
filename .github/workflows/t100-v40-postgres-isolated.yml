@@ -28,7 +28,13 @@ on:
       - 'app/t100_v40_production_permit_provider.py'
       - 'app/t100_v40_production_runtime_preflight.py'
       - 'app/t100_v40_legacy_recovery_guard.py'
+      - 'app/t100_v40_legacy_retirement*.py'
+      - 'app/t100_v40_eul789_forensic_readonly.py'
+      - 'app/t100_live_guardian_readonly_once.py'
+      - 'app/t100_live_v40_stage2_source.py'
+      - 'app/t100_live_v40_state_gate.py'
       - 'app/t100_v40_logical_guardian.py'
+      - 'app/t100_v40_logical_accounting.py'
       - 'app/t100_v40_guardian_account_and_owned.py'
       - 'app/t100_v40_guardian_post_gate.py'
       - 'app/t100_v40_canary_durable_guardian.py'
@@ -46,6 +52,13 @@ on:
       - 'tests/test_t100_v40_application*.py'
       - 'tests/test_t100_v40_production_*.py'
       - 'tests/test_t100_v40_logical_guardian.py'
+      - 'tests/test_t100_v40_logical_accounting.py'
+      - 'tests/test_t100_v40_legacy_retirement*.py'
+      - 'tests/test_t100_v40_eul789*.py'
+      - 'tests/test_t100_v40_signed_get_missing_origin.py'
+      - 'tests/test_t100_live_v40_stage2_source.py'
+      - 'tests/test_t100_live_v40_state_gate.py'
+      - 'tests/test_t100_live_readiness_bundle.py'
       - 'tests/test_t100_v40_guardian_post_gate.py'
       - 'tests/test_t100_v40_canary_durable_guardian.py'
       - 'tests/test_t100_v40_render_four_slot_portfolio_worker.py'
@@ -126,5 +139,12 @@ jobs:
           tests/test_t100_v40_production_runtime_preflight.py
           tests/test_t100_v40_tag756_venue_history_readonly.py
           tests/test_t100_v40_logical_guardian.py
+          tests/test_t100_v40_logical_accounting.py
+          tests/test_t100_v40_legacy_retirement_postgres.py
+          tests/test_t100_v40_eul789_forensic_readonly.py
+          tests/test_t100_v40_signed_get_missing_origin.py
+          tests/test_t100_live_v40_stage2_source.py
+          tests/test_t100_live_v40_state_gate.py
+          tests/test_t100_live_readiness_bundle.py
           tests/test_t100_v40_guardian_post_gate.py
           tests/test_t100_v40_canary_durable_guardian.py

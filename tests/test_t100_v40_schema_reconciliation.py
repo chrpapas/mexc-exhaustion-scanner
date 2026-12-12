@@ -3,7 +3,7 @@
 Reproduces the production shape reported for the live database: roles,
 signal-reader column grants and executor journal/lease grants already exist,
 objects of several numbered migrations exist WITHOUT schema_migrations rows,
-and the logical-position/child-order tables are absent.
+and the logical-position/child-order/retirement-epoch objects are absent.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from tests.v40_schema_catalog import apply_steps, create_login_roles, generate
 UNRECORDED = [s for s in ordered_steps()
               if s in OLDER_CREATE_ONLY_ADOPTION
               or (s[:3].isdigit() and "031" <= s[:3] <= "047")]
-ABSENT = [s for s in ordered_steps() if s[:3] in ("048", "049", "050", "051")]
+ABSENT = [s for s in ordered_steps() if s[:3] in ("048", "049", "050", "051", "052")]
 
 
 @pytest.mark.asyncio

@@ -31,12 +31,14 @@ Production operator evidence reported on 2026-12-11: PostgreSQL 17.12,
 database `mexc_exhaustion`, owner `mexc_scanner`, with migrations and grants
 through `050_v40_native_stop_fills.sql` applied and the reconciliation verifier
 returning `"verified": true`. This is operator-supplied production evidence,
-not an action performed by the offline tests. This change adds
-`051_v40_guardian_logical_position_grants.sql` (SELECT-only logical-ledger grants
-to the existing guardian reader), which must be reviewed/applied before the
-logical guardian can use its dedicated role. Always take a fresh `--verify`
-before deployment; do not rerun adopted create-only migrations or let the
-scanner reach an unreconciled `Database.migrate()` state.
+not an action performed by the offline tests. Migration
+`051_v40_guardian_logical_position_grants.sql` supplies the guardian reader's
+SELECT-only logical-ledger grants. The current change additionally introduces
+`052_t100_v40_legacy_retirement_epoch.sql` for evidence-preserving EUL789
+retirement and the Stage2 replay boundary. Neither migration authorizes orders.
+Always take a fresh `--verify` before deployment; do not rerun adopted
+create-only migrations or let the scanner reach an unreconciled
+`Database.migrate()` state.
 
 Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
 (owner DSN only from `T100_V40_SCHEMA_OWNER_DSN`, never a flag):
@@ -57,8 +59,9 @@ Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
    privilege checks reject runtime scanner reads, reader writes (including PUBLIC
    or inherited grants), unsafe role attributes, and reader CREATE privileges.
 2. Review the JSON plan. After the reported commissioning through 050, the
-   only new action should be APPLY for 051, followed by `"verified": true`.
-   Any new HALT, BLOCKED, PARTIAL, drift or isolation violation stops the
+   expected new actions are APPLY for 051 (if not already applied) and APPLY for
+   052, followed by `"verified": true`. If 051 is already recorded, only 052 is
+   new. Any new HALT, BLOCKED, PARTIAL, drift or isolation violation stops the
    deployment for an owner decision; do not mark partial objects as applied,
    replay create-only SQL, or repair a populated table by rerunning a migration.
 3. `--apply --confirm "RECONCILE V40 SCHEMA AND GRANTS"` - takes the same advisory
@@ -75,11 +78,28 @@ the shared quota, `normal_exit_bar_ts` on logical positions, `fee_usdt` and
 `t100_v40_candidate_decisions` for restart-safe frozen rejections; grants to the
 runtime role only). Migration 051 adds no runtime/trading permission: it grants
 only SELECT on the five logical position/child/native-fill/accounting/funding
-tables to `t100_v40_guardian_reader`.
+tables to `t100_v40_guardian_reader`. Migration 052 creates the execution-epoch,
+immutable retirement/evidence-archive and completed-trade-venue-reconciliation
+tables. The executor receives SELECT/INSERT only on those tables (plus identity
+sequence usage); the signal reader receives SELECT only on the epoch. It does
+not grant DELETE, UPDATE, scanner reads or exchange permissions.
+
+For the one-time owner migration from the portfolio worker's Render Shell,
+provide the existing owner DSN only through a hidden prompt (do not put it in
+the command history or a Render environment variable), then run:
+
+```sh
+read -rs T100_V40_SCHEMA_OWNER_DSN; export T100_V40_SCHEMA_OWNER_DSN; echo
+python -m app.t100_v40_schema_reconciliation --verify
+python -m app.t100_v40_schema_reconciliation --apply \
+  --confirm "RECONCILE V40 SCHEMA AND GRANTS"
+python -m app.t100_v40_schema_reconciliation --verify
+unset T100_V40_SCHEMA_OWNER_DSN
+```
 
 Tested on isolated PostgreSQL 16.2 (`tests/test_t100_v40_schema_reconciliation.py`):
 catalog regenerated from the migrations equals the pinned file; a production-like
-database (reviewed 027-047 present but unrecorded, 048-050 absent, roles and grants present)
+database (reviewed 027-047 present but unrecorded, 048-052 absent, roles and grants present)
 is adopted/applied exactly once and is idempotent; partial/drifted and unprovable
 DML-only steps halt before later steps; direct and PUBLIC/inherited isolation
 breaches are refused; dropped defaults are detected; an empty database is built
@@ -139,16 +159,83 @@ the disabled idle state.
    private-WebSocket connectivity. SQL sessions are READ ONLY, no lease is
    acquired, and the exchange wrapper rejects POST. Individual booleans remain
    useful when an expected missing release artifact makes the aggregate BLOCKED.
-2. **Resolve legacy evidence, never erase it.** Any non-TAG PREPARED/SUBMITTING/
-   UNKNOWN/REVIEW intent produces `V40_APP_LEGACY_RECOVERY_REQUIRED`; new exposure
-   stays blocked. Use the existing exact-origin GET/recovery procedures and keep
-   every original row. For the exact TAG756 pre-dispatch case only, use the
-   separately approved no-dispatch abort in `deploy/README.v40-real-canary.md`;
-   it requires two empty signed history/account passes and preserves a REVIEW
-   record. The application accepts that retained record only after its exact SQL
-   certificate and fresh signed venue recheck. A missing origin remains UNKNOWN,
-   never proof that no POST occurred. General unresolved SUBMITTING recovery is
-   still an operator prerequisite, not an automatic reset performed by this app.
+2. **Resolve legacy evidence, never erase it.** Any unreconciled PREPARED/
+   SUBMITTING/UNKNOWN/REVIEW intent produces
+   `V40_APP_LEGACY_RECOVERY_REQUIRED`; new exposure stays blocked. For TAG756,
+   retain the separately reviewed no-dispatch procedure in
+   `deploy/README.v40-real-canary.md` and its exact SQL certificate plus fresh
+   signed venue recheck. EUL789 has a dispatch claim, so it MUST NOT use the
+   TAG756 pre-dispatch abort or infer nontrade merely from an empty SQL row.
+
+   **EUL789 forensic preview (read-only).** After migration 052 is verified,
+   disable every executor writer and let an existing lease expire naturally;
+   do not edit the lease or stop the independent guardian. From the portfolio
+   worker's Render Shell, using its existing dedicated-account credentials and
+   restricted runtime DSN, run:
+
+   ```sh
+   T100_V40_EUL789_FORENSIC_READONLY=true \
+     python -m app.t100_v40_legacy_retirement_cli --preview
+   ```
+
+   The command pins the dedicated UID, reads one SELECT-only REPEATABLE READ
+   snapshot and makes two equal signed-GET passes over the exact original
+   externalOid, complete EUL all-state order history, deals, position/stop
+   history, account-wide open inventory and hedge mode. Only MEXC code 2040 on
+   that exact external-order lookup (and `success=true,data=null`) is explicit
+   origin-absence evidence; every other rejection is insufficient evidence.
+   Review `classification`, `reason`, `evidence_sha256`, both pass digests and
+   `retirement_preview.eligible_for_apply`. `INSUFFICIENT_EVIDENCE`, unequal
+   passes, non-flat inventory, incomplete history, a live lease or missing
+   migration means STOP. No EUL789 production classification is asserted by this
+   repository or its tests.
+
+   **One-time operator apply (only after reviewing a proven preview).** Choose
+   exactly one confirmation matching the preview; do not run both:
+
+   ```sh
+   # Only for classification=PROVEN_NONTRADE:
+   T100_V40_EUL789_FORENSIC_READONLY=true \
+   T100_V40_LEGACY_RETIREMENT_APPLY_APPROVED=yes \
+     python -m app.t100_v40_legacy_retirement_cli --apply \
+     --confirm "RETIRE EUL789 PROVEN_NONTRADE"
+
+   # Only for classification=PROVEN_COMPLETED_TRADE:
+   T100_V40_EUL789_FORENSIC_READONLY=true \
+   T100_V40_LEGACY_RETIREMENT_APPLY_APPROVED=yes \
+     python -m app.t100_v40_legacy_retirement_cli --apply \
+     --confirm "RETIRE EUL789 PROVEN_COMPLETED_TRADE"
+   ```
+
+   Apply repeats the complete forensics and uses the existing portfolio writer
+   DSN for one transaction. It locks and compares the exact journal, requires
+   the expired lease, inserts the retirement parent before its FK archives,
+   preserves original slot/intent/claim/lease/guardian rows in immutable
+   archives, releases only the reservation, moves the intent to REVIEW
+   (nontrade) or CLOSED (completed trade), and inserts one CURRENT epoch. The
+   immutable dispatch claim is never updated/deleted; completed-trade evidence
+   is explicitly `VENUE_EVIDENCE_ONLY_NOT_ACCOUNTING`, not fabricated fills or
+   P&L. Any changed evidence, active lease, existing epoch or failed write
+   aborts without partial archival. A post-commit uncertainty requires readback,
+   not another blind apply. Then run:
+
+   ```sh
+   T100_V40_EUL789_FORENSIC_READONLY=true \
+     python -m app.t100_v40_legacy_retirement_cli --verify
+   T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED=true \
+     python -m app.t100_v40_portfolio_application --preflight --once --websocket
+   ```
+
+   `retirement.applied_at` is the archival time. `epoch_activated_at` is only
+   the Stage2 replay boundary (`p2_at` must be strictly greater); historical
+   signals at/before it cannot become entries. `live_execution_activated_at`
+   remains NULL and `live_execution_authorized=false`: neither timestamp is a
+   production activation or release attestation. Archival also never clears a
+   guardian latch. A stale/latched active incident still blocks the last-moment
+   guardian gate and preflight even when legacy recovery is verified. Restore a
+   fresh, healthy, unlatched guardian/outbox only through the existing reviewed
+   guardian recovery procedure; never delete incident history or reset a latch
+   to make preflight pass.
 3. **Obtain genuine independent venue/release evidence.** Complete the MEXC
    behaviour checks in §6, strategy/release review and current margin/SL75 review.
    Store the resulting attestation as a Render secret file
@@ -229,7 +316,20 @@ The delayed-exit-then-planned-trim path also has a positive exact-quantity test;
 a pending trim is refused while any live stop exists for the symbol (a foreign
 stop can never authorize a POST), and a flat crossed-trail close with a live or
 orphaned stop enters REVIEW instead of releasing the slot. The 100 bps HYBRID
-history itself correctly has zero trims.
+history itself correctly has zero trims. Final accounting accepts an exact
+closed-position ID from either the paginated-object or observed bare-array
+history shape, requires two identical reads, and verifies any conflicting
+final-row identity. The logical guardian validates EXIT children as MEXC
+CLOSE_SHORT side 2 (never CLOSE_LONG side 4).
+
+**EUL789 retirement implemented and offline/disposable-PG tested:** exact-origin
+2040 scoping, all other GET failures closed, two-pass nontrade/completed/
+insufficient classification, pagination/contradiction failures, transactional
+parent/archive ordering, both terminal classifications, idempotent readback,
+unexpired-lease rollback, immutable dispatch/evidence triggers, guardian-latch
+preservation, recovery/state-gate consistency, and Stage2 epoch filtering. These
+are mocked venue and isolated database tests, not a production EUL789 finding,
+not an archival performed by the assistant, and not live activation.
 
 **Production runtime integration implemented but not activated:** explicit
 paper/live configuration validation with existing execution controls; redacted
@@ -298,7 +398,9 @@ absent, while all its defect regressions still run.
 versions, production guardian freshness/WebSocket connectivity, or real MEXC
 behaviour. The production PostgreSQL 17 catalog/grants through 050 are
 operator-supplied verified findings (§2), not changes made by this implementation;
-051 is a new owner-applied prerequisite introduced here.
-Before activation, run the fresh read-only preflight and verify the new service's
+051 (if still pending) and 052 are owner-applied prerequisites introduced by the
+respective reviewed changes. EUL789 preview/retirement, fresh guardian recovery,
+and the fresh preflight remain operator actions; no successful production result
+is claimed here. Before activation, run the fresh read-only preflight and verify the new service's
 Render settings and dedicated account binding. No production infrastructure or
 real order mutation is part of the replay, preflight implementation or tests.

@@ -94,7 +94,10 @@ async def _role(pool: Any, expected: str, *, writer: bool = False) -> tuple[bool
                         "SELECT has_column_privilege(current_user,'public.t100_p2_signals','id','SELECT') "
                         "AND has_column_privilege(current_user,'public.t100_p2_signals','symbol','SELECT') "
                         "AND has_column_privilege(current_user,'public.candles','amount','SELECT') "
-                        "AND NOT has_table_privilege(current_user,'public.candles','INSERT')"
+                        "AND NOT has_table_privilege(current_user,'public.candles','INSERT') "
+                        "AND (to_regclass('public.t100_v40_execution_epochs') IS NULL "
+                        "OR has_table_privilege(current_user,"
+                        "'public.t100_v40_execution_epochs','SELECT'))"
                     ) if expected == RESTRICTED_V40_SIGNAL_READER_ROLE else True
                     return source_ok is True, True
                 checks = await conn.fetchrow("""

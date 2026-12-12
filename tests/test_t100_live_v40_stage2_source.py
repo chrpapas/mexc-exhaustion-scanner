@@ -10,7 +10,9 @@ import pytest
 from app.t100_200_strategy import STRATEGY_ID
 from app.t100_live_role_preflight import TARGET_ROLE
 from app.t100_live_v40_stage2_source import (
-    HISTORY_SQL,SIGNALS_SQL,MAX_SIGNAL_AGE_SECONDS,MAX_BATCH,
+    EPOCH_BOUND_SIGNALS_SQL,EXECUTION_EPOCH_PRESENT_SQL,
+    CURRENT_EXECUTION_EPOCH_SQL,HISTORY_SQL,SIGNALS_SQL,
+    MAX_SIGNAL_AGE_SECONDS,MAX_BATCH,
     PostgresV40Stage2Source,V40SignalIntakeHalted,
     MANUAL_SCANNER_READONLY_OWNER_ROLE,
     RESTRICTED_V40_SIGNAL_READER_ROLE,
@@ -135,12 +137,15 @@ class Tx:
 
 class FakeConn:
     def __init__(self, signals, history, *, readonly_role=True,
-                 fail_query=False,actual_role=None):
+                 fail_query=False,actual_role=None,
+                 epoch_present=False,epoch=None):
         self.signals=signals
         self.history=history
         self.readonly_role=readonly_role
         self.actual_role=actual_role
         self.fail_query=fail_query
+        self.epoch_present=epoch_present
+        self.epoch=epoch
         self.queries=[]
     def transaction(self, *, isolation, readonly):
         assert isolation=="repeatable_read" and readonly is True
@@ -158,13 +163,26 @@ class FakeConn:
                 self.actual_role if self.actual_role is not None
                 else TARGET_ROLE if self.readonly_role else "mexc_scanner"
             )
+        if sql == EXECUTION_EPOCH_PRESENT_SQL:
+            return self.epoch_present
+        raise AssertionError("unexpected SQL")
+    async def fetchrow(self, sql):
+        self.queries.append(sql)
+        if sql == CURRENT_EXECUTION_EPOCH_SQL:
+            return self.epoch
         raise AssertionError("unexpected SQL")
     async def fetch(self, sql,*args):
         self.queries.append(sql)
         if self.fail_query:
             raise RuntimeError("secret: DB host and token must not be shown")
-        if sql == SIGNALS_SQL:
+        if sql == SIGNALS_SQL or sql == EPOCH_BOUND_SIGNALS_SQL:
             assert args[2] <= MAX_BATCH+1
+            if sql == EPOCH_BOUND_SIGNALS_SQL:
+                assert type(args[3]) is datetime
+                return [
+                    row for row in self.signals
+                    if row["p2_at"] > args[3]
+                ]
             return self.signals
         if sql == HISTORY_SQL:
             return self.history
@@ -203,11 +221,59 @@ def test_reader_single_readonly_snapshot_and_paper_decision_is_ignored():
     assert x.read_only_repeatable_read
     assert not x.entry_allowed
     assert not x.live_authorization
+    assert x.epoch_activated_at is None
+    assert x.replay_boundary_applied is False
     assert "trade_decision IS NULL" not in SIGNALS_SQL
     assert not any(
         sql.lstrip().upper().startswith(("INSERT","UPDATE","DELETE","ALTER"))
         for sql in conn.queries
     )
+
+
+def test_epoch_boundary_is_strict_and_excludes_boundary_signal():
+    sig,history=fixtures()
+    conn=FakeConn(
+        [sig],history,epoch_present=True,
+        epoch={"epoch_id":1,"activated_at":T},
+    )
+    x=read(conn)
+    assert x.replay_boundary_applied is True
+    assert x.epoch_activated_at==T
+    assert x.candidates==()
+    assert EPOCH_BOUND_SIGNALS_SQL in conn.queries
+
+
+def test_epoch_before_signal_still_admits_the_signal():
+    sig,history=fixtures()
+    conn=FakeConn(
+        [sig],history,epoch_present=True,
+        epoch={"epoch_id":1,"activated_at":T-timedelta(seconds=1)},
+    )
+    x=read(conn)
+    assert len(x.candidates)==1
+    assert EPOCH_BOUND_SIGNALS_SQL in conn.queries
+
+
+def test_epoch_table_without_current_row_uses_legacy_boundary():
+    sig,history=fixtures()
+    conn=FakeConn([sig],history,epoch_present=True,epoch=None)
+    x=read(conn)
+    assert len(x.candidates)==1
+    assert x.replay_boundary_applied is False
+    assert SIGNALS_SQL in conn.queries
+
+
+def test_naive_or_future_epoch_fails_closed():
+    for epoch in (
+        {"epoch_id":1,"activated_at":T.replace(tzinfo=None)},
+        {"epoch_id":1,"activated_at":T+timedelta(minutes=1)},
+        {"epoch_id":0,"activated_at":T-timedelta(seconds=1)},
+    ):
+        sig,history=fixtures()
+        conn=FakeConn([sig],history,epoch_present=True,epoch=epoch)
+        with pytest.raises(V40SignalIntakeHalted) as error:
+            read(conn)
+        assert str(error.value)=="SOURCE_EXECUTION_EPOCH_INVALID"
 
 
 def test_reader_refuses_unbounded_batch_instead_of_silently_dropping():

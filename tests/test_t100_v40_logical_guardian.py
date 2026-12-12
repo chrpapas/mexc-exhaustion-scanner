@@ -8,13 +8,29 @@ import pytest
 from app.t100_live_guardian_readonly_once import GetOnlyMexcTransport
 from app.t100_v40_guardian_ledger_reader import V40_GUARDIAN_READER_ROLE
 from app.t100_v40_logical_guardian import (
-    V40LogicalGuardianReader, observe_v40_logical_guardian,
+    V40LogicalGuardianHalted, V40LogicalGuardianReader,
+    _child_fill, observe_v40_logical_guardian,
 )
 from tests.test_t100_v40_application_replay_defects import _open_alpha
 from tests.test_t100_v40_portfolio_application import (  # noqa: F401
     KEY, SECRET, T0, add_bar, certify_in_test_only, issue_test_permit, world,
 )
 from tests.v40_app_postgres import role_pool
+
+
+def test_submitting_exit_requires_close_short_side_not_close_long():
+    child = {
+        "state": "SUBMITTING", "purpose": "EXIT",
+        "planned_contracts": D("10"), "recent_submitting": False,
+        "external_oid": "v40x41c1",
+    }
+    assert _child_fill(child, {
+        "v40x41c1": {"side": 2, "dealVol": "4"},
+    }) == D("4")
+    with pytest.raises(V40LogicalGuardianHalted, match="child_origin"):
+        _child_fill(child, {
+            "v40x41c1": {"side": 4, "dealVol": "4"},
+        })
 
 
 async def _observe(venue, pool):

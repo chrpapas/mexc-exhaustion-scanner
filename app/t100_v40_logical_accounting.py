@@ -52,6 +52,8 @@ class V40LogicalAccounting:
             if (
                 any(type(v) is not int for v in meta)
                 or raw["pageSize"] != PAGE or raw["currentPage"] != page
+                or raw["totalCount"] < 0 or raw["totalPage"] < 0
+                or raw["totalPage"] != (raw["totalCount"] + PAGE - 1) // PAGE
                 or (total_pages is not None and
                     (raw["totalPage"], raw["totalCount"]) != (total_pages, total_count))
                 or len(raw["resultList"]) > PAGE
@@ -117,20 +119,44 @@ class V40LogicalAccounting:
             raise V40LogicalAccountingHalted("V40_FUNDING_PERSISTED_NOT_ON_VENUE")
         return inserted, sum((r["amount_usdt"] for r in stored.values()), D(0))
 
-    async def _closed_record(self, logical: dict[str, Any]) -> dict[str, Any]:
-        page = 1
-        while True:
+    async def _closed_record_once(self, logical: dict[str, Any]) -> dict[str, Any]:
+        """Find the exact closed position ID in either documented response shape.
+
+        The observed account can return a bare array without page metadata.
+        Such a row is positive exact-ID evidence only; absence from that array
+        is never treated as proof that the position does not exist.
+        """
+        for page in range(1, 1001):
             raw = await self.probe.raw_history_positions_page(
                 logical["symbol"], page=page, size=PAGE,
             )
-            if type(raw) is not dict:
+            if type(raw) is dict:
+                rows = raw["resultList"]
+                exhausted = page >= raw["totalPage"]
+            elif type(raw) is list:
+                rows = raw
+                exhausted = len(raw) < PAGE
+            else:
                 raise V40LogicalAccountingHalted("V40_HISTORY_PAGINATION_UNVERIFIED")
-            for row in raw["resultList"]:
-                if str(row.get("positionId")) == logical["position_id"]:
-                    return row
-            if page >= raw["totalPage"]:
-                raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_RECORD_NOT_FOUND")
-            page += 1
+            matches = [
+                row for row in rows
+                if str(row.get("positionId")) == logical["position_id"]
+            ]
+            if len(matches) > 1:
+                raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_IDENTITY_AMBIGUOUS")
+            if len(matches) == 1:
+                return matches[0]
+            if exhausted:
+                break
+        raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_RECORD_NOT_FOUND")
+
+    async def _closed_record(self, logical: dict[str, Any]) -> dict[str, Any]:
+        first = await self._closed_record_once(logical)
+        second = await self._closed_record_once(logical)
+        encode = lambda row: json.dumps(row, sort_keys=True, default=str)
+        if encode(first) != encode(second):
+            raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_RECORD_UNSTABLE")
+        return first
 
     async def finalize(self, logical: dict[str, Any]) -> str:
         """Write the final accounting row once for a CLOSED logical position."""
@@ -146,7 +172,7 @@ class V40LogicalAccounting:
         entry = D(logical["filled_contracts"])
         if record.get("state") != 3 or _money(record.get("closeVol")) != entry:
             raise V40LogicalAccountingHalted("V40_CLOSED_RECORD_QUANTITY_MISMATCH")
-        records, funding = await self.sync_funding(logical)
+        _records, funding = await self.sync_funding(logical)
         if abs(funding - _money(record.get("holdFee"))) > D("0.00000001"):
             raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
         async with self.executor.pool.acquire() as conn:
@@ -154,16 +180,29 @@ class V40LogicalAccounting:
                 "SELECT count(*) FROM public.t100_v40_funding_settlements "
                 "WHERE position_id=$1", logical["position_id"],
             )
-        await self.executor._execute(
-            "INSERT INTO public.t100_v40_logical_accounting (logical_id, position_id, "
-            "symbol, entry_contracts, entry_price, closed_contracts, close_avg_price, "
-            "realised_usdt, fees_usdt, funding_usdt, funding_records, closed_at_ms) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) "
-            "ON CONFLICT (logical_id) DO NOTHING",
+        values = (
             logical["logical_id"], logical["position_id"], logical["symbol"], entry,
             D(logical["entry_price"]), _money(record["closeVol"]),
             _money(record["closeAvgPrice"]), _money(record["realised"]),
             _money(record["totalFee"]), funding, int(count),
             int(record["updateTime"]),
         )
+        inserted = await self.executor._execute(
+            "INSERT INTO public.t100_v40_logical_accounting (logical_id, position_id, "
+            "symbol, entry_contracts, entry_price, closed_contracts, close_avg_price, "
+            "realised_usdt, fees_usdt, funding_usdt, funding_records, closed_at_ms) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) "
+            "ON CONFLICT (logical_id) DO NOTHING RETURNING logical_id", *values,
+        )
+        if inserted is None:
+            async with self.executor.pool.acquire() as conn:
+                existing = await conn.fetchrow(
+                    "SELECT logical_id,position_id,symbol,entry_contracts,entry_price,"
+                    "closed_contracts,close_avg_price,realised_usdt,fees_usdt,"
+                    "funding_usdt,funding_records,closed_at_ms "
+                    "FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+                    logical["logical_id"],
+                )
+            if existing is None or tuple(existing.values()) != values:
+                raise V40LogicalAccountingHalted("V40_ACCOUNTING_IDENTITY_CONFLICT")
         return "V40_ACCOUNTING_FINAL_RECORDED"

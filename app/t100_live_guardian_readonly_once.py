@@ -24,7 +24,7 @@ from typing import Any, Mapping
 from urllib.parse import urlencode
 
 from app.t100_live_guardian_checkpoint_reader import (
-    load_pinned_owned_checkpoint, GuardianCheckpointHalted,
+    load_pinned_owned_checkpoint,
 )
 from app.t100_live_guardian_observer import observe_owned_read_only
 from app.t100_live_readonly_probe import ReadOnlyMexcProbe
@@ -110,6 +110,30 @@ class GetOnlyMexcTransport:
     async def _private_get(
         self, path: str, params: dict[str, Any] | None = None,
     ) -> Any:
+        payload = await self._signed_get_payload(path, params)
+        return payload.get("data")
+
+    async def _signed_get_payload(
+        self, path: str, params: dict[str, Any] | None = None, *,
+        allow_missing_codes: frozenset[int] = frozenset(),
+    ) -> dict[str, Any] | None:
+        """Signed GET returning the validated envelope, or ``None`` only for
+        the explicitly allowlisted exact-origin "does not exist" rejection.
+
+        ``allow_missing_codes`` exists for the one documented external-order
+        lookup code (2040). It can never apply to another endpoint or another
+        code, so a generic signed rejection still halts. ``None`` means the
+        venue positively reported that the exact origin does not exist; it is
+        NOT proof that no POST was attempted and never authorizes a retry.
+        """
+        if type(allow_missing_codes) is not frozenset or any(
+                type(code) is not int or code <= 0
+                for code in allow_missing_codes):
+            raise GuardianOnceHalted("SIGNED_GET_MISSING_CODE_POLICY_INVALID")
+        if allow_missing_codes and (
+                allow_missing_codes != frozenset({2040})
+                or self._EXTERNAL.fullmatch(path) is None):
+            raise GuardianOnceHalted("SIGNED_GET_MISSING_CODE_SCOPE_INVALID")
         if not self._allowed(path):
             raise GuardianOnceHalted("MEXC_GET_ENDPOINT_NOT_ALLOWLISTED")
         if params is not None and (
@@ -195,6 +219,15 @@ class GetOnlyMexcTransport:
                 payload.get("success") is not True or
                 type(payload.get("code")) is not int or
                 payload["code"] != 0):
+            if (
+                type(payload) is dict
+                and payload.get("success") is False
+                and type(payload.get("code")) is int
+                and payload["code"] in allow_missing_codes
+            ):
+                # Documented exact-origin absence only. It is a positive
+                # venue observation, never a POST/retry/release permit.
+                return None
             if path == "/api/v1/private/position/position_mode":
                 from app.t100_v40_guardian_get_failure_codes import (
                     classify_mode_api_rejection,
@@ -210,7 +243,7 @@ class GetOnlyMexcTransport:
                     classify_inventory_get_api_rejection(payload)
                 ) from None
             raise GuardianOnceHalted("MEXC_SIGNED_GET_EXPLICITLY_REJECTED")
-        return payload.get("data")
+        return payload
 
 
 def validate_once_config(env: Mapping[str, str]) -> dict[str, str]:
