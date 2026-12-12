@@ -388,21 +388,35 @@ def _exact_matches(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def _order_history(
     reader: Eul789ForensicReader,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
-    """(validated rows, complete, metadata_available)."""
+    """Read bounded pages; a short bare array is not an end marker."""
     rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    bare = False
     expected: tuple[int, int] | None = None
     for page in range(1, MAX_HISTORY_PAGES + 1):
         raw = await reader.order_history_page(
             SYMBOL, page=page, size=HISTORY_PAGE_SIZE,
         )
         if type(raw) is list:
-            if page != 1:
+            if expected is not None:
                 raise ForensicHalted("EUL789_HISTORY_SHAPE_CHANGED")
-            rows = _order_rows(raw, field="HISTORY")
-            # The venue has been observed to omit pagination metadata. An
-            # empty bare list is a positive no-orders observation; a non-empty
-            # one cannot prove that no further rows exist.
-            return rows, len(rows) == 0, False
+            bare = True
+            if len(raw) > HISTORY_PAGE_SIZE:
+                raise ForensicHalted("EUL789_HISTORY_PAGE_SIZE_INVALID")
+            page_rows = _order_rows(raw, field="HISTORY")
+            for row in page_rows:
+                identity = _order_id(row)
+                if identity is None or identity in seen:
+                    raise ForensicHalted("EUL789_HISTORY_ORDER_ID_REPEATED")
+                seen.add(identity)
+            rows.extend(page_rows)
+            # Explicit empty page, not short-page length, terminates an
+            # array response. Metadata remains unavailable in the report.
+            if not page_rows:
+                return rows, True, False
+            continue
+        if bare:
+            raise ForensicHalted("EUL789_HISTORY_SHAPE_CHANGED")
         if type(raw) is not dict:
             raise ForensicHalted("EUL789_HISTORY_RESPONSE_INVALID")
         records = raw.get("resultList")
@@ -423,7 +437,13 @@ async def _order_history(
         if expected is not None and expected != (raw["totalCount"], raw["totalPage"]):
             raise ForensicHalted("EUL789_HISTORY_METADATA_DRIFT")
         expected = (raw["totalCount"], raw["totalPage"])
-        rows.extend(_order_rows(records, field="HISTORY"))
+        page_rows = _order_rows(records, field="HISTORY")
+        for row in page_rows:
+            identity = _order_id(row)
+            if identity is None or identity in seen:
+                raise ForensicHalted("EUL789_HISTORY_ORDER_ID_REPEATED")
+            seen.add(identity)
+        rows.extend(page_rows)
         if page >= max(needed, 1):
             if len(rows) != raw["totalCount"]:
                 raise ForensicHalted("EUL789_HISTORY_TOTAL_MISMATCH")
@@ -435,20 +455,34 @@ async def _history_positions(
     reader: Eul789ForensicReader,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    bare = False
     expected: tuple[int, int] | None = None
     for page in range(1, MAX_POSITION_PAGES + 1):
         raw = await reader.history_positions_page(
             SYMBOL, page=page, size=POSITION_PAGE_SIZE,
         )
         if type(raw) is list:
-            if page != 1:
+            if expected is not None:
                 raise ForensicHalted("EUL789_POSITION_HISTORY_SHAPE_CHANGED")
+            bare = True
             if len(raw) > POSITION_PAGE_SIZE or any(
                 type(row) is not dict for row in raw
             ):
                 raise ForensicHalted("EUL789_POSITION_HISTORY_ROW_INVALID")
-            rows = [dict(row) for row in raw]
-            return rows, len(rows) == 0, False
+            for row in raw:
+                identity = _position_id(row)
+                if identity is None or identity in seen:
+                    raise ForensicHalted("EUL789_POSITION_HISTORY_ID_REPEATED")
+                if row.get("symbol") != SYMBOL:
+                    raise ForensicHalted("EUL789_POSITION_HISTORY_SYMBOL_MISMATCH")
+                seen.add(identity)
+                rows.append(dict(row))
+            if not raw:
+                return rows, True, False
+            continue
+        if bare:
+            raise ForensicHalted("EUL789_POSITION_HISTORY_SHAPE_CHANGED")
         if type(raw) is not dict:
             raise ForensicHalted("EUL789_POSITION_HISTORY_RESPONSE_INVALID")
         records = raw.get("resultList")
@@ -471,7 +505,14 @@ async def _history_positions(
         expected = (raw["totalCount"], raw["totalPage"])
         if any(type(row) is not dict for row in records):
             raise ForensicHalted("EUL789_POSITION_HISTORY_ROW_INVALID")
-        rows.extend(dict(row) for row in records)
+        for row in records:
+            identity = _position_id(row)
+            if identity is None or identity in seen:
+                raise ForensicHalted("EUL789_POSITION_HISTORY_ID_REPEATED")
+            if row.get("symbol") != SYMBOL:
+                raise ForensicHalted("EUL789_POSITION_HISTORY_SYMBOL_MISMATCH")
+            seen.add(identity)
+            rows.append(dict(row))
         if page >= max(needed, 1):
             if len(rows) != raw["totalCount"]:
                 raise ForensicHalted("EUL789_POSITION_HISTORY_TOTAL_MISMATCH")
@@ -915,6 +956,10 @@ async def _classify(
         and _order_id(row) != identity["order_id"]
     ] if identity["position_id"] is not None else []
     if identity["state"] in (ORDER_CANCELED, ORDER_INVALID):
+        # The new array pagination path is for positive completed-trade
+        # evidence only. Do not broaden the existing nontrade proof.
+        if first.get("order_history_metadata") is not True:
+            return INSUFFICIENT_EVIDENCE, "ORDER_HISTORY_METADATA_REQUIRED_FOR_NONTRADE", {}
         if identity["side"] != SIDE_OPEN_SHORT:
             return INSUFFICIENT_EVIDENCE, "CANCELED_ORDER_NOT_AN_ENTRY_SHORT", {}
         if identity["deal_volume"] != 0 or first["deals"]:

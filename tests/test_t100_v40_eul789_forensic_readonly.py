@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from app.t100_v40_eul789_forensic_readonly import (
     INSUFFICIENT_EVIDENCE,
     OID,
@@ -14,6 +16,7 @@ from app.t100_v40_eul789_forensic_readonly import (
     PROVEN_NONTRADE,
     SYMBOL,
     ExactOrderObservation,
+    ForensicHalted,
     _classify,
     _collect_pass,
 )
@@ -382,3 +385,105 @@ def test_two_venue_passes_must_be_equal(monkeypatch):
     assert passes[0]["digest"] != passes[1]["digest"]
     assert classification == INSUFFICIENT_EVIDENCE
     assert reason == "TWO_VENUE_PASSES_NOT_EQUAL"
+
+
+class BareArrayReader(Reader):
+    """Model the real venue response without pretending it has metadata."""
+
+    def __init__(self, *, order_pages, position_pages, **kwargs):
+        super().__init__(**kwargs)
+        self.order_pages = order_pages
+        self.position_pages = position_pages
+        self.order_requests = []
+        self.position_requests = []
+
+    async def order_history_page(self, symbol, *, page, size):
+        assert symbol == SYMBOL and size == 100
+        self.order_requests.append(page)
+        return self.order_pages[page - 1]
+
+    async def history_positions_page(self, symbol, *, page, size):
+        assert symbol == SYMBOL and size == 100
+        self.position_requests.append(page)
+        return self.position_pages[page - 1]
+
+
+def bare_completed_reader(**overrides):
+    entry = order(5001, deal_vol="125", external_oid=OID)
+    close = order(5002, side=2, deal_vol="125")
+    args = dict(
+        exact=ExactOrderObservation("FOUND", entry),
+        order_pages=[[close, entry], []],
+        position_pages=[[closed_position("125")], []],
+        deals={5001: [deal(5001, 1, "125")],
+               5002: [deal(5002, 2, "125")]},
+    )
+    args.update(overrides)
+    return BareArrayReader(**args)
+
+
+def test_bare_array_completed_trade_requires_explicit_empty_pages():
+    reader = bare_completed_reader()
+    passes, classification, reason, details = run(reader)
+    assert classification == PROVEN_COMPLETED_TRADE
+    assert reason == "EXACT_ENTRY_FILLED_AND_POSITION_CLOSED"
+    assert details["opened_contracts"] == details["closed_contracts"] == "125"
+    assert reader.order_requests == reader.position_requests == [1, 2, 1, 2]
+    assert all(p["order_history_complete"] and p["positions_complete"] for p in passes)
+    assert all(not p["order_history_metadata"] and not p["positions_metadata"] for p in passes)
+
+
+def test_bare_array_short_page_is_not_exhaustion():
+    entry = order(5001, deal_vol="125", external_oid=OID)
+    close = order(5002, side=2, deal_vol="125")
+    reader = bare_completed_reader(order_pages=[[entry], [close], []])
+    _, classification, _, _ = run(reader)
+    assert classification == PROVEN_COMPLETED_TRADE
+    assert reader.order_requests == [1, 2, 3, 1, 2, 3]
+
+
+def test_bare_array_repeated_order_page_fails_closed():
+    entry = order(5001, deal_vol="125", external_oid=OID)
+    reader = bare_completed_reader(order_pages=[[entry], [entry], []])
+    with pytest.raises(ForensicHalted, match="HISTORY_ORDER_ID_REPEATED"):
+        asyncio.run(_collect_pass(reader))
+
+
+def test_bare_array_repeated_position_page_fails_closed():
+    row = closed_position("125")
+    reader = bare_completed_reader(position_pages=[[row], [row], []])
+    with pytest.raises(ForensicHalted, match="POSITION_HISTORY_ID_REPEATED"):
+        asyncio.run(_collect_pass(reader))
+
+
+def test_bare_array_format_switch_fails_closed():
+    entry = order(5001, deal_vol="125", external_oid=OID)
+    reader = bare_completed_reader(order_pages=[[entry], history([])])
+    with pytest.raises(ForensicHalted, match="HISTORY_SHAPE_CHANGED"):
+        asyncio.run(_collect_pass(reader))
+
+
+def test_bare_array_without_end_marker_fails_closed():
+    reader = bare_completed_reader(
+        order_pages=[[order(6000 + i)] for i in range(20)]
+    )
+    with pytest.raises(ForensicHalted, match="HISTORY_PAGE_LIMIT"):
+        asyncio.run(_collect_pass(reader))
+
+
+def test_bare_array_completed_trade_still_requires_exact_close_deals():
+    reader = bare_completed_reader(deals={5001: [deal(5001, 1, "125")]})
+    _, classification, reason, _ = run(reader)
+    assert classification == INSUFFICIENT_EVIDENCE
+    assert reason == "CLOSE_ORDER_DEALS_NOT_RECONCILED"
+
+
+def test_bare_array_does_not_broaden_canceled_nontrade_proof():
+    entry = order(5001, state=4, deal_vol="0", external_oid=OID)
+    reader = BareArrayReader(
+        exact=ExactOrderObservation("FOUND", entry),
+        order_pages=[[entry], []], position_pages=[[]],
+    )
+    _, classification, reason, _ = run(reader)
+    assert classification == INSUFFICIENT_EVIDENCE
+    assert reason == "ORDER_HISTORY_METADATA_REQUIRED_FOR_NONTRADE"
