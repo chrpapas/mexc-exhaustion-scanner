@@ -66,6 +66,20 @@ class PostgresV40GuardianLedgerReader:
             self.pool,guardian_role=True,
         )
 
+    async def audit_eul789_retirement_consistency(self) -> dict[str, Any]:
+        """Independently verify the immutable retirement, not live readiness.
+
+        Missing privileges or any evidence discrepancy fail closed. This
+        method never substitutes a venue-only reconciliation for accounting
+        or modifies the existing historical-close/guardian decision gates.
+        """
+        from app.t100_v40_legacy_retirement import (
+            read_eul789_retirement_consistency,
+        )
+        return await read_eul789_retirement_consistency(
+            self.pool, guardian_role=True,
+        )
+
     async def read_snapshot(self)->LedgerSnapshot:
         try:
             async with self.pool.acquire() as conn:

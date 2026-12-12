@@ -792,8 +792,39 @@ def _json_object(value: Any) -> dict[str, Any] | None:
     return value if type(value) is dict else None
 
 
-async def read_eul789_retirement_consistency(pool: Any) -> dict[str, Any]:
-    """Verify evidence hashes, source preservation and epoch separation."""
+# Independent verification requires SELECT only across every table read by
+# the consistency proof, including the original claim and incident archive.
+_RETIREMENT_GUARDIAN_TABLES = (
+    "t100_v40_execution_epochs",
+    "t100_v40_legacy_retirements",
+    "t100_v40_legacy_retirement_archives",
+    "t100_v40_legacy_completed_trade_reconciliations",
+    "t100_live_v40_slot_reservations",
+    "t100_live_order_intents",
+    "t100_live_v40_dispatch_claims",
+    "t100_guardian_incident_state",
+    "t100_guardian_incident_outbox",
+)
+_RETIREMENT_GUARDIAN_PRIV_SQL = """
+SELECT has_table_privilege(current_user, 'public.' || name, 'SELECT')
+           AS can_select,
+       has_table_privilege(current_user, 'public.' || name,
+           'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+           AS can_mutate
+FROM unnest($1::text[]) AS name
+"""
+
+
+async def read_eul789_retirement_consistency(
+    pool: Any, *, guardian_role: bool = False,
+) -> dict[str, Any]:
+    """Verify evidence hashes, source preservation and epoch separation.
+
+    The optional independent guardian reader must have its exact dedicated
+    role and SELECT-only privileges on all proof tables. This archive check
+    does not certify final accounting, current inventory, guardian readiness
+    or a live permit. Existing runtime callers retain their original role check.
+    """
     result: dict[str, Any] = {
         "status": STATUS_VERIFY_FAILED,
         "verified": False,
@@ -806,13 +837,17 @@ async def read_eul789_retirement_consistency(pool: Any) -> dict[str, Any]:
         "mexc_posts": 0,
         "database_writes": 0,
     }
+    if type(guardian_role) is not bool:
+        return result
+    from app.t100_v40_guardian_ledger_reader import V40_GUARDIAN_READER_ROLE
+    expected_role = V40_GUARDIAN_READER_ROLE if guardian_role else TARGET_ROLE
     try:
         async with pool.acquire() as conn:
             async with conn.transaction(
                 isolation="repeatable_read", readonly=True,
             ):
                 if (
-                    await conn.fetchval("SELECT current_user") != TARGET_ROLE
+                    await conn.fetchval("SELECT current_user") != expected_role
                     or await conn.fetchval("SELECT current_database()")
                     != EXPECTED_DATABASE
                     or await conn.fetchval(
@@ -828,6 +863,20 @@ async def read_eul789_retirement_consistency(pool: Any) -> dict[str, Any]:
                     " IS NOT NULL"
                 ) is not True:
                     return result
+                if guardian_role:
+                    grants = await conn.fetch(
+                        _RETIREMENT_GUARDIAN_PRIV_SQL,
+                        list(_RETIREMENT_GUARDIAN_TABLES),
+                    )
+                    if (
+                        len(grants) != len(_RETIREMENT_GUARDIAN_TABLES)
+                        or any(
+                            row["can_select"] is not True
+                            or row["can_mutate"] is not False
+                            for row in grants
+                        )
+                    ):
+                        return result
                 rows = await conn.fetch(_CONSISTENCY_SQL)
                 result["retirements"] = len(rows)
                 if len(rows) != 1:

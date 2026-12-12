@@ -245,3 +245,58 @@ async def test_unexpired_lease_rolls_back_every_write(pools):
         SIGNAL_ID,
     ) == "SUBMITTING"
     assert (await read_eul789_retirement_consistency(runtime))["verified"] is False
+
+
+@pytest.mark.asyncio
+async def test_independent_guardian_retirement_readback_is_select_only(pools):
+    from app.t100_v40_guardian_ledger_reader import (
+        PostgresV40GuardianLedgerReader, V40_GUARDIAN_READER_ROLE,
+    )
+    from app.t100_v40_legacy_retirement import _RETIREMENT_GUARDIAN_TABLES
+
+    runtime, _, owner = pools
+    await seed(runtime)
+    result = await apply_eul789_retirement(
+        pool=runtime, reader=completed(), apply_approved=True,
+        confirmation=CONFIRM_COMPLETED,
+    )
+    assert result["status"] == STATUS_APPLIED, result
+    # The existing migration does not grant the complete independent proof.
+    guardian = await role_pool(V40_GUARDIAN_READER_ROLE, readonly=True)
+    try:
+        audit = PostgresV40GuardianLedgerReader(guardian)
+        assert (await audit.audit_eul789_retirement_consistency())["verified"] is False
+        # Only in this disposable database: give the exact read-only proof
+        # privileges. Production grants require a separately reviewed migration.
+        tables = ", ".join("public." + name for name in _RETIREMENT_GUARDIAN_TABLES)
+        await owner.execute(
+            "GRANT SELECT ON TABLE " + tables + " TO " + V40_GUARDIAN_READER_ROLE
+        )
+        proof = await audit.audit_eul789_retirement_consistency()
+        assert proof["verified"] is True, proof
+        assert proof["claim_and_guardian_archives_intact"] is True
+        assert proof["live_execution_activated"] is False
+        assert proof["entry_allowed"] is proof["live_authorization"] is False
+        assert proof["database_writes"] == proof["mexc_posts"] == 0
+        assert (await PostgresV40GuardianPostGate(runtime).verify()).state_verified is False
+        # Role substitution and any mutation privilege must be rejected.
+        assert (await read_eul789_retirement_consistency(
+            runtime, guardian_role=True,
+        ))["verified"] is False
+        assert (await read_eul789_retirement_consistency(guardian))["verified"] is False
+        await owner.execute(
+            "GRANT UPDATE ON public.t100_v40_legacy_retirements TO "
+            + V40_GUARDIAN_READER_ROLE
+        )
+        assert (await audit.audit_eul789_retirement_consistency())["verified"] is False
+        await owner.execute(
+            "REVOKE UPDATE ON public.t100_v40_legacy_retirements FROM "
+            + V40_GUARDIAN_READER_ROLE
+        )
+        await owner.execute(
+            "REVOKE SELECT ON public.t100_v40_legacy_retirement_archives FROM "
+            + V40_GUARDIAN_READER_ROLE
+        )
+        assert (await audit.audit_eul789_retirement_consistency())["verified"] is False
+    finally:
+        await guardian.close()
