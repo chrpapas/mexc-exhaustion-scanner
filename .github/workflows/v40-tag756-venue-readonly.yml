@@ -1,0 +1,33 @@
+name: V40 TAG 756 signed MEXC GET-only forensic
+
+on:
+  pull_request:
+    paths:
+      - "app/t100_v40_tag756_venue_history_readonly.py"
+      - "app/t100_v40_render_real_canary_worker.py"
+      - "tests/test_t100_v40_tag756_venue_history_readonly.py"
+      - ".github/workflows/v40-tag756-venue-readonly.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signed-history-and-no-post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev]"
+      - name: Offline signed history, no mutation, existing execution safety
+        run: |
+          python -m compileall -q app/t100_v40_tag756_venue_history_readonly.py
+          python -m pytest -q \
+            tests/test_t100_v40_tag756_venue_history_readonly.py \
+            tests/test_t100_v40_incident_756_forensic_readonly.py \
+            tests/test_t100_v40_render_real_canary_worker.py \
+            tests/test_t100_live_v40_entry_coordinator.py \
+            tests/test_t100_live_mexc_v40_canary_final_post.py

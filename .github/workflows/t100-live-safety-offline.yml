@@ -46,7 +46,24 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install '.[dev]'
       - name: Full offline suite (PostgreSQL runs in isolated workflow)
-        run: python -m pytest -q --ignore=tests/test_t100_live_shared_postgres_integration.py --ignore=tests/test_t100_live_v40_postgres_integration.py
+        # Every excluded module is explicitly executed in t100-v40-postgres-isolated.yml.
+        # Do not relax the real-PG isolation guard to run these without a database.
+        run: >-
+          python -m pytest -q
+          --ignore=tests/test_t100_live_shared_postgres_integration.py
+          --ignore=tests/test_t100_live_v40_postgres_integration.py
+          --ignore=tests/test_t100_v40_application_postgres_harness.py
+          --ignore=tests/test_t100_v40_paper_runtime_postgres.py
+          --ignore=tests/test_t100_v40_production_runtime_preflight.py
+          --ignore=tests/test_t100_v40_schema_reconciliation.py
+          --ignore=tests/test_t100_v40_application_accounting_quota.py
+          --ignore=tests/test_t100_v40_application_defects.py
+          --ignore=tests/test_t100_v40_application_replay_defects.py
+          --ignore=tests/test_t100_v40_legacy_retirement_postgres.py
+          --ignore=tests/test_t100_v40_logical_guardian.py
+          --ignore=tests/test_t100_v40_logical_position_execution.py
+          --ignore=tests/test_t100_v40_portfolio_application.py
+          --ignore=tests/test_t100_v40_position_events.py
   pure-python-offline:
     runs-on: ubuntu-latest
     timeout-minutes: 8

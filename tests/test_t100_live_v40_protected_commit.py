@@ -7,8 +7,8 @@ A fake DB is NOT real PostgreSQL transaction/crash certification.
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict
-from datetime import datetime, timezone
+from dataclasses import asdict, replace
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal as D
 import unittest
 from unittest.mock import patch
@@ -16,10 +16,14 @@ from unittest.mock import patch
 from app.t100_live_v40_protected_commit import (
     ACK_INTENT_SQL, CURRENT_INTENT_SQL, INSERT_CHECKPOINT_SQL, INSERT_FILL_SQL,
     INSERT_FILL_SET_SQL, INSERT_REVISION_SQL, SLOT_ACK_SQL,
-    SLOT_PROTECTED_SQL, UNRESOLVED_IDENTITIES_SQL,
+    SLOT_PROTECTED_SQL, UNRESOLVED_IDENTITIES_SQL, CLAIMS_FOR_COMMIT_SQL,
     PostgresProtectedV40Commit, ProtectedCommitHalted,
 )
-from app.t100_live_four_slot_attempt_journal import SLOT_ROW_SQL
+from app.t100_live_four_slot_attempt_journal import SLOT_ROW_SQL, DurableAttemptStage
+from app.t100_live_execution import deterministic_t100_entry_oid
+from app.t100_live_four_slot_snapshot_coordinator import LedgerSnapshot, FourSlotSnapshotResult, _ledger_digest, _venue_digest
+from app.t100_live_role_preflight import TARGET_ROLE
+from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID, _TAG756_RETAINED_HISTORY_SQL
 from app.t100_live_four_slot_reservations import (
     CHECKPOINT_IDS_SQL, RESERVATIONS_SQL,
 )
@@ -69,6 +73,9 @@ class CommitConn(AttemptConn):
                 for row in self.pg.new_intents
                 if row["state"] in {"PREPARED", "SUBMITTING", "UNKNOWN", "REVIEW"}
             ]
+        if query==CLAIMS_FOR_COMMIT_SQL:
+            self._require_lock()
+            return [r for r in self.pg.claims if r["signal_id"] in args[0]]
         return await super().fetch(query, *args)
 
     async def fetchrow(self, query, *args):
@@ -78,10 +85,20 @@ class CommitConn(AttemptConn):
                 copy.deepcopy(row) for row in self.pg.new_intents
                 if row["external_oid"] == args[0]
             ), None)
+        if query==_TAG756_RETAINED_HISTORY_SQL:
+            self._require_lock()
+            return self.pg.tag_proof
+        if "AS fill_sets" in query and "AS claims" in query:
+            self._require_lock()
+            return self.pg.incident_counts
         return await super().fetchrow(query, *args)
 
     async def fetchval(self, query, *args):
         self._require_lock()
+        if query=="SELECT current_user":
+            return TARGET_ROLE
+        if "SELECT critical_latched FROM public.t100_guardian_incident_state" in query:
+            return self.pg.incident_latched
         if query == ACK_INTENT_SQL:
             oid, sid, orderid = args
             row = next((
@@ -209,6 +226,63 @@ class ProtectedCommitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.pg.committed_fills), 1)
         self.assertEqual(len(self.pg.committed_checkpoints), 1)
         self.assertEqual(len(self.pg.committed_revisions), 1)
+
+    async def test_eul789_exact_expired_claim_recovers_existing_position_sql_only(self):
+        # Fixture already passed the real protected outcome and fill preparation.
+        # Rebind its immutable identities to the incident and flat historical ledger.
+        x=self.batch.entries[0]
+        oid=deterministic_t100_entry_oid(789,"EUL_USDT")
+        i=replace(x.intent,signal_id=789,symbol="EUL_USDT",external_oid=oid)
+        cp=replace(x.checkpoint,symbol=i.symbol,external_oid=oid)
+        fs=replace(x.fill_set,symbol=i.symbol)
+        batch=replace(self.batch,entries=(replace(x,intent=i,stage=DurableAttemptStage(789,oid),checkpoint=cp,fill_set=fs),))
+        tag=dict(symbol="TAG_USDT",external_oid=EXACT_OID,exchange_order_id=None,
+                 volume_contracts=D("1"),stop_price=D("1"),state="REVIEW")
+        eul=dict(symbol=i.symbol,external_oid=oid,exchange_order_id=None,
+                 volume_contracts=i.volume_contracts,stop_price=i.stop_price,state="SUBMITTING")
+        pre=FourSlotSnapshotResult("FLAT_OBSERVED_NONAUTHORIZING",
+                 ledger_hash=_ledger_digest(LedgerSnapshot([],[],[tag],[],True)),
+                 critical_inventory_hash=_venue_digest([],[]))
+        now=datetime.now(timezone.utc)
+        old=now-timedelta(hours=1)
+        reservation=dict(self.pg.reserved[0],signal_id=789,symbol=i.symbol,external_oid=oid,
+                         ledger_sha256=pre.ledger_hash,inventory_sha256=pre.critical_inventory_hash,
+                         snapshot_observed_at=old)
+        self.pg.snapshot=LedgerSnapshot([],[],[tag,eul],[],True)
+        self.pg.reserved=[dict(signal_id=756,symbol="TAG_USDT",external_oid=EXACT_OID,state="RELEASED"),reservation]
+        self.pg.new_intents=[dict(tag,id=1,signal_id=756),
+              dict(eul,id=2,signal_id=789,reference_price=i.reference_price,notional_usdt=i.notional_usdt)]
+        self.pg.claims=[dict(signal_id=789,external_oid=oid,holder_id=lease().holder_id,
+                            fencing_token=lease().fencing_token,state="POST_POSSIBLE_UNRESOLVED")]
+        self.pg.tag_proof=dict(tag_intent_total=1,tag_slot_total=1,tag_claim_total=0,
+                               tag_checkpoint_total=0,tag_revision_total=0,exact_retained_abort=1)
+        self.pg.incident_counts=dict(slots=2,intents=2,claims=1,checkpoints=0,revisions=0,fill_sets=0,fills=0)
+        self.pg.incident_latched=True
+        args=dict(batch=batch,pre_attempt_witness=pre,original_claim_lease=lease(),
+                  reservation_observed_at=old,protection_observed_at=now)
+        # Active lease, changed reservation hash, malformed TAG proof, and
+        # unrelated journal rows must never create any durable checkpoint.
+        before=self.snapshot()
+        with self.assertRaisesRegex(ProtectedCommitHalted,"ACTIVE_OR_UNVERIFIED_LEASE"):
+            await self.store.persist_eul789_recovery(**args)
+        self.assertEqual(self.snapshot(),before)
+        self.pg.lease_unexpired=False
+        self.pg.tag_proof["tag_claim_total"]=1
+        with self.assertRaisesRegex(ProtectedCommitHalted,"RETAINED_TAG756_ABORT_UNVERIFIED"):
+            await self.store.persist_eul789_recovery(**args)
+        self.assertEqual(self.snapshot(),before)
+        self.pg.tag_proof["tag_claim_total"]=0
+        result=await self.store.persist_eul789_recovery(**args)
+        self.assertTrue(result.db_atomic_commit_observed)
+        self.assertEqual(result.entries_committed,1)
+        self.assertEqual(self.pg.new_intents[0]["state"],"REVIEW")
+        self.assertEqual(self.pg.new_intents[1]["state"],"ACK")
+        self.assertEqual(self.pg.reserved[1]["state"],"PROTECTED")
+        self.assertEqual(len(self.pg.committed_checkpoints),1)
+        self.assertEqual(len(self.pg.committed_fills),1)
+        self.assertEqual(self.pg.claims[0]["state"],"POST_POSSIBLE_UNRESOLVED")
+        self.assertTrue(self.pg.incident_latched)
+        self.assertFalse(result.live_authorization)
 
     async def test_failure_in_any_atomic_step_rolls_everything_back(self):
         for failure in ("ACK", "FILL_SET", "FILL", "CHECKPOINT",

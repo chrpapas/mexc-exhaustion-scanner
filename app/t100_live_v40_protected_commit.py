@@ -360,6 +360,7 @@ class PostgresProtectedV40Commit:
         pre_attempt_witness: FourSlotSnapshotResult,
         lease: LeaderLease,
         observed_at: datetime,
+        protection_observed_at: datetime | None = None,
         shared_pre_positions: list[dict[str, Any]] | None = None,
         shared_pre_stops: list[dict[str, Any]] | None = None,
     ) -> ProtectedCommitResult:
@@ -372,9 +373,44 @@ class PostgresProtectedV40Commit:
         return await self._persist(
             batch=batch, pre_attempt_witness=pre_attempt_witness,
             lease=lease, observed_at=observed_at,
+            protection_observed_at=protection_observed_at,
             shared_pre_positions=shared_pre_positions,
             shared_pre_stops=shared_pre_stops,
             _require_dispatch_claims=True,
+        )
+
+    async def persist_eul789_recovery(
+        self, *, batch: PreparedProtectedBatch,
+        pre_attempt_witness: FourSlotSnapshotResult,
+        original_claim_lease: LeaderLease,
+        reservation_observed_at: datetime,
+        protection_observed_at: datetime,
+    ) -> ProtectedCommitResult:
+        """Incident #789 only. Finalize the existing exchange fill in SQL.
+        
+        An expired original claim is immutable evidence, not an execution
+        lease. Never renew it or submit an exchange request. New entry
+        workers must remain disabled; all current account state is rechecked.
+        """
+        from app.t100_live_execution import deterministic_t100_entry_oid
+        if (
+            type(batch) is not PreparedProtectedBatch
+            or len(batch.entries)!=1
+            or batch.entries[0].intent.signal_id!=789
+            or batch.entries[0].intent.symbol!="EUL_USDT"
+            or batch.entries[0].intent.external_oid!=deterministic_t100_entry_oid(789,"EUL_USDT")
+            or pre_attempt_witness.status!="FLAT_OBSERVED_NONAUTHORIZING"
+            or pre_attempt_witness.occupied_slots!=0
+            or pre_attempt_witness.recovery is not None
+            or pre_attempt_witness.critical_inventory_hash!=_venue_digest([],[])
+            or type(protection_observed_at) is not datetime
+        ):
+            raise ProtectedCommitHalted("EUL789_RECOVERY_EXACT_SCOPE_REQUIRED")
+        return await self._persist(
+            batch=batch,pre_attempt_witness=pre_attempt_witness,
+            lease=original_claim_lease,observed_at=reservation_observed_at,
+            protection_observed_at=protection_observed_at,
+            _require_dispatch_claims=True,_eul789_recovery=True,
         )
 
     async def persist(self, **_kwargs: Any) -> ProtectedCommitResult:
@@ -428,14 +464,24 @@ class PostgresProtectedV40Commit:
         pre_attempt_witness: FourSlotSnapshotResult,
         lease: LeaderLease,
         observed_at: datetime,
+        protection_observed_at: datetime | None = None,
         shared_pre_positions: list[dict[str, Any]] | None = None,
         shared_pre_stops: list[dict[str, Any]] | None = None,
         _require_dispatch_claims: bool = False,
+        _eul789_recovery: bool = False,
     ) -> ProtectedCommitResult:
         # Legacy offline fixture path is not a live release-approved API.
         # The claim-bound variant must be used for any future integration.
         if type(_require_dispatch_claims) is not bool:
             raise ProtectedCommitHalted("PROTECTED_CLAIM_REQUIREMENT_INVALID")
+        if type(_eul789_recovery) is not bool or (_eul789_recovery and not _require_dispatch_claims):
+            raise ProtectedCommitHalted("PROTECTED_RECOVERY_MODE_INVALID")
+        fresh_at=protection_observed_at if protection_observed_at is not None else observed_at
+        if (type(observed_at) is not datetime or observed_at.tzinfo is None
+            or observed_at.utcoffset() is None or type(fresh_at) is not datetime
+            or fresh_at.tzinfo is None or fresh_at.utcoffset() is None
+            or fresh_at<observed_at):
+            raise ProtectedCommitHalted("PROTECTED_COMMIT_FRESHNESS_CLOCK_INVALID")
         mixed = (
             shared_pre_positions is not None or shared_pre_stops is not None
         )
@@ -472,7 +518,58 @@ class PostgresProtectedV40Commit:
                     if await conn.fetchval("SELECT current_database()") != EXPECTED_DATABASE:
                         raise ProtectedCommitHalted("PROTECTED_COMMIT_WRONG_DATABASE")
                     current_leader = await conn.fetchrow(LEASE_SQL)
-                    if (
+                    if _eul789_recovery:
+                        from app.t100_live_role_preflight import TARGET_ROLE
+                        if (
+                            await conn.fetchval("SELECT current_user")!=TARGET_ROLE
+                            or not current_leader
+                            or current_leader["unexpired"] is not False
+                            or type(current_leader["fencing_token"]) is not int
+                            or current_leader["fencing_token"]<lease.fencing_token
+                        ):
+                            raise ProtectedCommitHalted("EUL789_RECOVERY_ACTIVE_OR_UNVERIFIED_LEASE")
+                        from app.t100_v40_guardian_recovery_010 import RECOVERY_SCOPE_010
+                        if await conn.fetchval(
+                            "SELECT critical_latched FROM public.t100_guardian_incident_state WHERE scope_sha256=$1",
+                            RECOVERY_SCOPE_010,
+                        ) is not True:
+                            raise ProtectedCommitHalted("EUL789_RECOVERY_LATCH_NOT_ACTIVE")
+                        counts=await conn.fetchrow("""
+                            SELECT
+                              (SELECT count(*)::int FROM public.t100_live_v40_slot_reservations) AS slots,
+                              (SELECT count(*)::int FROM public.t100_live_order_intents) AS intents,
+                              (SELECT count(*)::int FROM public.t100_live_v40_dispatch_claims) AS claims,
+                              (SELECT count(*)::int FROM public.t100_live_position_checkpoints) AS checkpoints,
+                              (SELECT count(*)::int FROM public.t100_live_position_checkpoint_revisions) AS revisions,
+                              (SELECT count(*)::int FROM public.t100_live_order_fill_sets) AS fill_sets,
+                              (SELECT count(*)::int FROM public.t100_live_order_fills) AS fills
+                        """)
+                        if counts is None or dict(counts)!={"slots":2,"intents":2,"claims":1,
+                            "checkpoints":0,"revisions":0,"fill_sets":0,"fills":0}:
+                            raise ProtectedCommitHalted("EUL789_RECOVERY_FULL_JOURNAL_TOPOLOGY_DRIFT")
+                        # The historical ledger is reconstructed from the exact
+                        # stored reservation, not invented from a current flat
+                        # account. Recompute its hash under the account lock.
+                        from app.t100_live_four_slot_ledger_reader import (
+                            CHECKPOINTS_SQL,REVISIONS_SQL,INTENTS_SQL,AMENDMENTS_SQL,
+                        )
+                        from app.t100_live_four_slot_snapshot_coordinator import (
+                            LedgerSnapshot,_ledger_digest,
+                        )
+                        cp_rows=[dict(x) for x in await conn.fetch(CHECKPOINTS_SQL)]
+                        rev_rows=[dict(x) for x in await conn.fetch(REVISIONS_SQL)]
+                        intents_rows=[dict(x) for x in await conn.fetch(INTENTS_SQL)]
+                        amend_rows=[dict(x) for x in await conn.fetch(AMENDMENTS_SQL)]
+                        orig=[x for x in intents_rows if x["external_oid"] not in expected_oids]
+                        if (
+                            cp_rows or rev_rows or amend_rows
+                            or len(intents_rows)!=2 or len(orig)!=1
+                            or orig[0].get("symbol")!="TAG_USDT"
+                            or orig[0].get("state")!="REVIEW"
+                            or _ledger_digest(LedgerSnapshot([],[],orig,[],True))!=pre_attempt_witness.ledger_hash
+                        ):
+                            raise ProtectedCommitHalted("EUL789_RECOVERY_HISTORICAL_LEDGER_MISMATCH")
+                    elif (
                         not current_leader
                         or current_leader["holder_id"] != lease.holder_id
                         or current_leader["fencing_token"] != lease.fencing_token
@@ -481,7 +578,7 @@ class PostgresProtectedV40Commit:
                         raise ProtectedCommitHalted("PROTECTED_COMMIT_LEASE_INVALID")
                     try:
                         age = Decimal(str(await conn.fetchval(
-                            SNAPSHOT_AGE_SQL, observed_at.astimezone(timezone.utc),
+                            SNAPSHOT_AGE_SQL, fresh_at.astimezone(timezone.utc),
                         )))
                     except (InvalidOperation, ValueError, TypeError):
                         raise ProtectedCommitHalted("PROTECTED_COMMIT_SNAPSHOT_TIME_INVALID") from None
@@ -520,6 +617,24 @@ class PostgresProtectedV40Commit:
                                   for x in batch.entries}:
                         raise ProtectedCommitHalted("STAGED_SLOT_SET_DRIFT")
                     unresolved = await conn.fetch(UNRESOLVED_IDENTITIES_SQL)
+                    # Only the exact independently certified TAG756 no-dispatch
+                    # history may be excluded. A REVIEW state alone is not safe.
+                    from app.t100_v40_tag756_no_dispatch_abort import (
+                        EXACT_OID,ABORT_REASON,_TAG756_RETAINED_HISTORY_SQL,
+                    )
+                    prior=[x for x in unresolved if x["external_oid"]==EXACT_OID]
+                    if prior:
+                        proof=await conn.fetchrow(_TAG756_RETAINED_HISTORY_SQL,EXACT_OID,ABORT_REASON)
+                        expected={"tag_intent_total":1,"tag_slot_total":1,
+                            "tag_claim_total":0,"tag_checkpoint_total":0,
+                            "tag_revision_total":0,"exact_retained_abort":1}
+                        if (
+                            len(prior)!=1 or prior[0]["state"]!="REVIEW"
+                            or proof is None
+                            or any(type(proof[k]) is not int or proof[k]!=v for k,v in expected.items())
+                        ):
+                            raise ProtectedCommitHalted("RETAINED_TAG756_ABORT_UNVERIFIED")
+                        unresolved=[x for x in unresolved if x["external_oid"]!=EXACT_OID]
                     if (
                         len(unresolved) != len(expected_oids)
                         or {x["external_oid"] for x in unresolved} != expected_oids

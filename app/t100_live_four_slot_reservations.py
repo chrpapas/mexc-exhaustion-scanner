@@ -10,7 +10,6 @@ not proof of a fresh live account. No live connector calls this yet.
 """
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,6 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.t100_live_db_inspect import EXPECTED_DATABASE
+from app.t100_live_execution import deterministic_t100_entry_oid
 from app.t100_live_four_slot_planner import FourSlotPlan
 from app.t100_live_four_slot_snapshot_coordinator import (
     FourSlotSnapshotResult, LedgerSnapshot, _ledger_digest,
@@ -52,8 +52,24 @@ WHERE state <> 'RELEASED'
 ORDER BY signal_id FOR UPDATE
 """
 UNRESOLVED_INTENTS_SQL = """
-SELECT count(*) FROM public.t100_live_order_intents
-WHERE state IN ('PREPARED','SUBMITTING','UNKNOWN','REVIEW')
+SELECT count(*) FROM public.t100_live_order_intents AS i
+WHERE i.state IN ('PREPARED','SUBMITTING','UNKNOWN','REVIEW')
+AND NOT (
+    i.signal_id=756 AND i.symbol='TAG_USDT'
+    AND i.state='REVIEW'
+    AND i.failure_reason='V40_ABORTED_BEFORE_DISPATCH_TAG756_NO_MEXC_ORDER_HISTORY'
+    AND i.exchange_order_id IS NULL
+    AND EXISTS(
+       SELECT 1 FROM public.t100_live_v40_slot_reservations AS s
+       WHERE s.signal_id=i.signal_id
+         AND s.external_oid=i.external_oid
+         AND s.symbol=i.symbol AND s.state='RELEASED'
+    )
+    AND NOT EXISTS(
+       SELECT 1 FROM public.t100_live_v40_dispatch_claims AS c
+       WHERE c.signal_id=i.signal_id
+    )
+)
 """
 UNRESOLVED_STOPS_SQL = """
 SELECT count(*) FROM public.t100_live_stop_amendments
@@ -216,9 +232,7 @@ class PostgresFourSlotReservations:
             lease=lease, signal_id=signal_id, symbol=symbol,
             shared_account_symbols=(scope.all_symbols if scope else None),
         )
-        oid = "t100v40r" + hashlib.sha256(
-            f"{signal_id}:{symbol}:FROZEN_V40".encode("utf-8")
-        ).hexdigest()[:20]
+        oid = deterministic_t100_entry_oid(signal_id, symbol)
         try:
             async with self.pool.acquire() as conn:
                 # READ COMMITTED: next SELECT sees changes committed while

@@ -181,15 +181,30 @@ class FourSlotSnapshotCoordinator:
         except Exception:
             return FourSlotSnapshotResult("LEDGER_READ_OR_CONTRACT_FAILED")
 
+        # Record only a finite probe stage and an allowlisted reason. Never
+        # preserve an exception string, URL, response body or account detail.
+        inventory_stage="FIRST_POSITIONS"
         try:
             before_positions = await self.venue.open_positions()
+            inventory_stage="FIRST_STOPS"
             before_stops = await self.venue.open_stop_orders()
+            inventory_stage="FIRST_DIGEST"
             before_hash = _venue_digest(before_positions, before_stops)
             if len(before_positions) > MAX_SLOTS:
                 return FourSlotSnapshotResult("ACCOUNT_EXCEEDS_FOUR_SLOTS")
+            inventory_stage="COMPLETENESS"
             report = await self.completeness.inspect()
-        except Exception:
-            return FourSlotSnapshotResult("INVENTORY_READ_OR_FORMAT_FAILED")
+        except Exception as error:
+            from app.t100_v40_guardian_get_failure_codes import (
+                safe_inventory_exception_category,
+            )
+            return FourSlotSnapshotResult(
+                "INVENTORY_READ_OR_FORMAT_FAILED",
+                mismatch_diagnostic={
+                    "stage": inventory_stage,
+                    "category": safe_inventory_exception_category(error),
+                },
+            )
 
         # Fetch the exact order origins from durable checkpoint identities.
         # A non-flat account without a checkpoint cannot be adopted.
@@ -218,7 +233,11 @@ class FourSlotSnapshotCoordinator:
         if before_hash != after_hash:
             return FourSlotSnapshotResult("VENUE_CRITICAL_INVENTORY_CHANGED")
         if not _valid_counts(report, len(after_positions), len(after_stops)):
-            return FourSlotSnapshotResult("INVENTORY_COMPLETENESS_UNVERIFIED")
+            # Retain bounded GET-only completeness evidence for independent
+            # guardian diagnostics. No account identifiers are logged here.
+            return FourSlotSnapshotResult(
+                "INVENTORY_COMPLETENESS_UNVERIFIED", inventory=report,
+            )
         if shared_manual_observation:
             # Full-account counts, critical hashes and read-only ledger
             # equality are already proven above. Partition by durable
@@ -293,21 +312,244 @@ class FourSlotSnapshotCoordinator:
         if n != len(checkpoints):
             return FourSlotSnapshotResult("UNOWNED_OR_MISSING_CHECKPOINTS")
         if n == 0:
-            # Historical ACKs can exist after completed trades. This
-            # coordinator has not yet certified the CLOSED lifecycle,
-            # so it must not declare a dirty historical ledger safe/flat.
+            # A reviewed NONTRADE abort is not a CLOSED position. Its one
+            # historical REVIEW intent and RELEASED slot are acceptable for
+            # a flat wallet ONLY with an independent exact SQL no-claim,
+            # no-position, no-other-intent certificate. The two signed
+            # account bookends and identical ledger digest were already
+            # proven above. No fabricated fill/accounting is created.
+            if (
+                not first.checkpoints
+                and not first.revisions
+                and not first.stop_amendments
+                and len(first.intents)==1
+                and type(first.intents[0]) is dict
+                and first.intents[0].get("state")=="REVIEW"
+                and first.intents[0].get("symbol")=="TAG_USDT"
+                and first.intents[0].get("exchange_order_id") in (None,"")
+            ):
+                try:
+                    auditor=getattr(
+                        self.ledger,
+                        "audit_verified_tag756_no_dispatch_abort",None,
+                    )
+                    proof=await auditor() if callable(auditor) else None
+                    if (
+                        proof is not None
+                        and proof.status==
+                            "V40_TAG756_SINGLE_REVIEWED_ABORT_NO_DISPATCH_CERTIFIED_READONLY"
+                        and proof.verified is True
+                        and proof.live_authorization is False
+                        and proof.entry_allowed is False
+                        and proof.mexc_posts==proof.database_writes==0
+                    ):
+                        return FourSlotSnapshotResult(
+                            "FLAT_OBSERVED_NONAUTHORIZING",
+                            inventory=report,ledger_hash=first_hash,
+                            critical_inventory_hash=after_hash,
+                        )
+                except Exception:
+                    pass
+                return FourSlotSnapshotResult(
+                    "FLAT_REVIEWED_ABORT_NOT_CERTIFIED_NO_AUTHORIZATION"
+                )
+            # The next genuine signal may stage exactly one new entry
+            # alongside TAG756's single immutable reviewed NONTRADE.
+            # This snapshot is not an authorization. An independent fenced
+            # pending proof (including the exact old no-claim certificate)
+            # must succeed before the guardian or POST gate accepts it.
+            if (
+                not first.checkpoints and not first.revisions
+                and not first.stop_amendments
+                and len(first.intents)==2
+            ):
+                from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID
+                prior=[i for i in first.intents if (
+                    type(i) is dict
+                    and i.get("symbol")=="TAG_USDT"
+                    and i.get("external_oid")==EXACT_OID
+                    and i.get("state")=="REVIEW"
+                    and i.get("exchange_order_id") in (None,"")
+                )]
+                pending=[i for i in first.intents if (
+                    type(i) is dict
+                    and i.get("state")=="SUBMITTING"
+                    and i.get("exchange_order_id") in (None,"")
+                    and type(i.get("symbol")) is str
+                    and type(i.get("external_oid")) is str
+                    and len(i["external_oid"])>=8
+                    and i.get("external_oid")!=EXACT_OID
+                )]
+                if len(prior)==1 and len(pending)==1:
+                    auditor=getattr(
+                        self.ledger,"audit_tag756_retained_nontrade_history",
+                        None,
+                    )
+                    try:
+                        proof=await auditor() if callable(auditor) else None
+                    except Exception:
+                        proof=None
+                    if (
+                        proof is not None
+                        and proof.status==
+                            "V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY"
+                        and proof.verified is True
+                        and proof.entry_allowed is False
+                        and proof.live_authorization is False
+                        and proof.mexc_posts==proof.database_writes==0
+                    ):
+                        return FourSlotSnapshotResult(
+                            "FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING",
+                            occupied_slots=0,inventory=report,
+                            ledger_hash=first_hash,
+                            critical_inventory_hash=after_hash,
+                        )
+                    return FourSlotSnapshotResult(
+                        "FLAT_TAG756_RETAINED_NONTRADE_WITH_STAGED_UNVERIFIED"
+                    )
+            # A single freshly staged intent is NOT a closed trade, and
+            # must never be put through the historical CLOSE archive gate.
+            # This is strictly a read-only, double-GET FLAT observation:
+            # external fencing/lease/claim provenance is checked separately
+            # by the independent guardian. No entry permission here.
+            if (
+                not first.checkpoints
+                and not first.revisions
+                and not first.stop_amendments
+                and len(first.intents)==1
+                and type(first.intents[0]) is dict
+                and first.intents[0].get("state")=="SUBMITTING"
+                and first.intents[0].get("exchange_order_id") in (None,"")
+                and type(first.intents[0].get("symbol")) is str
+                and type(first.intents[0].get("external_oid")) is str
+                and len(first.intents[0]["external_oid"])>=8
+            ):
+                return FourSlotSnapshotResult(
+                    "FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING",
+                    occupied_slots=0,
+                    inventory=report,ledger_hash=first_hash,
+                    critical_inventory_hash=after_hash,
+                )
+            # Closed histories remain immutable forever. A flat wallet
+            # with old trade history is allowed only after a second,
+            # independently READ-ONLY, full archive/finality audit.
             if first.revisions or first.intents or first.stop_amendments:
-                return FourSlotSnapshotResult("FLAT_HISTORY_REQUIRES_CLOSED_LEDGER_AUDIT")
+                try:
+                    from app.t100_v40_unreleased_closed_history_audit import (
+                        V40ArchivedHistoryAudit,
+                    )
+                    audit_method=getattr(
+                        self.ledger,"audit_archived_close_history",None,
+                    )
+                    if not callable(audit_method):
+                        return FourSlotSnapshotResult(
+                            "FLAT_HISTORY_REQUIRES_CLOSED_LEDGER_AUDIT"
+                        )
+                    retained_verified=False
+                    archive_intents=first.intents
+                    from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID
+                    prior_reviewed=[i for i in first.intents if (
+                        type(i) is dict and i.get("state")=="REVIEW"
+                        and i.get("symbol")=="TAG_USDT"
+                        and i.get("external_oid")==EXACT_OID
+                        and i.get("exchange_order_id") in (None,"")
+                    )]
+                    if prior_reviewed:
+                        retained_auditor=getattr(
+                            self.ledger,
+                            "audit_tag756_retained_nontrade_history",None,
+                        )
+                        proof=(await retained_auditor()
+                               if callable(retained_auditor) else None)
+                        if not (
+                            len(prior_reviewed)==1 and proof is not None
+                            and proof.status==
+                                "V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY"
+                            and proof.verified is True
+                            and proof.live_authorization is False
+                            and proof.entry_allowed is False
+                            and proof.mexc_posts==proof.database_writes==0
+                        ):
+                            return FourSlotSnapshotResult(
+                                "FLAT_RETAINED_NONTRADE_ARCHIVE_UNVERIFIED"
+                            )
+                        retained_verified=True
+                        archive_intents=[
+                            i for i in first.intents
+                            if i is not prior_reviewed[0]
+                        ]
+                    if retained_verified:
+                        archived=await audit_method(
+                            expected_intents=archive_intents,
+                            retained_nontrade_verified=True,
+                        )
+                    else:
+                        archived=await audit_method(
+                            expected_intents=archive_intents,
+                        )
+                except Exception:
+                    return FourSlotSnapshotResult(
+                        "FLAT_HISTORY_ARCHIVED_AUDIT_UNAVAILABLE"
+                    )
+                if not (
+                    type(archived) is V40ArchivedHistoryAudit
+                    and archived.status==
+                        "V40_ALL_ARCHIVED_NATIVE_CLOSES_ACCOUNTED_NONAUTHORIZING"
+                    and archived.every_archived_intent_accounted is True
+                    and archived.every_immutable_close_and_release_verified is True
+                    and archived.journal_unresolved_absent is True
+                    and archived.verified_closed_positions==len(archive_intents)
+                    and archived.account_flat_signed_get_verified is False
+                    and archived.new_entry_allowed is False
+                    and archived.live_authorization is False
+                    and archived.database_writes==archived.mexc_posts==0
+                ):
+                    return FourSlotSnapshotResult(
+                        "FLAT_HISTORY_ARCHIVED_CLOSE_FINALITY_UNVERIFIED"
+                    )
             return FourSlotSnapshotResult(
                 status="FLAT_OBSERVED_NONAUTHORIZING",
                 inventory=report, ledger_hash=first_hash,
                 critical_inventory_hash=after_hash,
             )
+        # A proved TAG756 reviewed nontrade is neither an OPEN position
+        # nor an unresolved live order. All other intents remain subject
+        # to the exact durable/venue recovery validator.
+        recovery_intents=first.intents
+        from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID
+        prior_reviewed=[i for i in first.intents if (
+            type(i) is dict and i.get("state")=="REVIEW"
+            and i.get("symbol")=="TAG_USDT"
+            and i.get("external_oid")==EXACT_OID
+            and i.get("exchange_order_id") in (None,"")
+        )]
+        if prior_reviewed:
+            auditor=getattr(
+                self.ledger,"audit_tag756_retained_nontrade_history",None,
+            )
+            try:
+                proof=await auditor() if callable(auditor) else None
+            except Exception:
+                proof=None
+            if not (
+                len(prior_reviewed)==1 and proof is not None
+                and proof.status==
+                    "V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY"
+                and proof.verified is True and proof.entry_allowed is False
+                and proof.live_authorization is False
+                and proof.mexc_posts==proof.database_writes==0
+            ):
+                return FourSlotSnapshotResult(
+                    "NONFLAT_RETAINED_NONTRADE_NOT_CERTIFIED"
+                )
+            recovery_intents=[
+                i for i in first.intents if i is not prior_reviewed[0]
+            ]
         try:
             recovery = recover_nonflat(
                 checkpoint_rows=first.checkpoints,
                 revision_rows=first.revisions,
-                intent_rows=first.intents,
+                intent_rows=recovery_intents,
                 stop_amendment_rows=first.stop_amendments,
                 orders=orders,
                 positions=after_positions,

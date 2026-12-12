@@ -1,0 +1,82 @@
+# DRAFT ONLY — do not sync/deploy until the operator independently approves
+# the first real V40 single-position canary trial.
+#
+# Real MEXC execution worker for the FIRST V40 single-position canary.
+# This is a non-autonomous, opt-in, tiny-pilot execution path: at most one
+# SHORT, CROSS 1x, notional capped at 12.50 USDT, with a native SL75 stop and
+# a separately routed CLOSE-ONLY emergency watch. It never touches BOXWAVE or
+# the legacy paper/trader services.
+#
+# Every flag below is at its SAFE (off) value. The worker HALTS at startup
+# until the operator flips the explicit activation flags documented in
+# deploy/README.v40-real-canary.md and a certified transport permit exists.
+# This file alone can never place an order.
+#
+# Target activation sequence: docs/T100_V40_REAL_MONEY_SINGLE_POSITION_PILOT_STATUS.md
+services:
+  - type: worker
+    name: mexc-v40-real-first-canary
+    runtime: python
+    plan: starter
+    region: frankfurt
+    branch: integration/t100-v40-live-signal-intake-20261108
+    buildCommand: pip install .
+    startCommand: python -m app.t100_v40_render_real_canary_worker --run
+    autoDeployTrigger: off
+
+    envVars:
+      # ---- Execution enablement (ALL OFF for the initial deployment) ----
+      - key: T100_V40_FIRST_CANARY_ORDER_WORKER_ENABLED
+        value: "false"
+      - key: TRADING_MODE
+        value: paper
+      - key: EXECUTION_ENABLED
+        value: "false"
+      - key: T100_V40_FIRST_REAL_SIGNAL_PRODUCTION_TRIAL_ACCEPTED
+        value: "false"
+
+      # ---- Legacy execution controls (paper/kill; only the operator flips these) ----
+      - key: T100_EXECUTION_MODE
+        value: paper
+      - key: T100_LIVE_ORDER_API_ENABLED
+        value: "false"
+      - key: T100_LIVE_KILL_SWITCH
+        value: "true"
+      - key: T100_LIVE_LEVERAGE
+        value: "1"
+      - key: T100_LIVE_MAX_POSITION_NOTIONAL_USDT
+        value: "12.50"
+      - key: T100_LIVE_MAX_TOTAL_NOTIONAL_USDT
+        value: "12.50"
+      - key: T100_LIVE_MAX_DAILY_LOSS_USDT
+        value: "12.50"
+
+      # ---- V40 pilot identity + safety scopes ----
+      - key: T100_V40_ACCOUNT_PROFILE
+        value: DEDICATED_WEB_PILOT
+      - key: T100_V40_SINGLE_POSITION_PILOT
+        value: "true"
+      - key: T100_V40_EMERGENCY_EXIT_ENABLED
+        value: "true"
+
+      # ---- Read-only source / narrowly-scoped runtime SQL roles ----
+      # Never the owner/scanner DSN. Configure in Render Dashboard; never commit.
+      - key: T100_V40_SIGNAL_READER_DSN
+        sync: false
+      - key: T100_V40_EXECUTOR_RUNTIME_DSN
+        sync: false
+
+      # ---- Dedicated pilot MEXC API key (POST-capable only under the trial) ----
+      # Separate from any POST-capable production key. Never paste into chat.
+      - key: MEXC_API_KEY
+        sync: false
+      - key: MEXC_API_SECRET
+        sync: false
+
+      # ---- Discord (signals/entries/exits/stops/errors/connection) ----
+      # Never share the trading key or a production webhook.
+      - key: T100_V40_DISCORD_WEBHOOK_URL
+        sync: false
+
+      - key: LOG_LEVEL
+        value: INFO
