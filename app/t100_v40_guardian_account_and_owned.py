@@ -83,6 +83,8 @@ _SAFE_SNAPSHOT_NONREADY=frozenset({
     "FLAT_RETAINED_NONTRADE_ARCHIVE_UNVERIFIED",
     "FLAT_REVIEWED_ABORT_NOT_CERTIFIED_NO_AUTHORIZATION",
     "FLAT_TAG756_RETAINED_NONTRADE_WITH_STAGED_UNVERIFIED",
+    "FLAT_RETIRED_HISTORY_WITH_STAGED_UNVERIFIED",
+    "NONFLAT_LEGACY_RETIREMENT_NOT_CERTIFIED",
     "DURABLE_EXCHANGE_PROVENANCE_MISMATCH",
 })
 
@@ -138,26 +140,24 @@ async def _historical_finality_halt(ledger: Any) -> V40CanaryGuardianHeartbeat:
     """
     code = "V40_GUARDIAN_SNAPSHOT_FLAT_HISTORY_ARCHIVED_CLOSE_FINALITY_UNVERIFIED_HALT"
     verified = False
-    if type(ledger) is PostgresV40GuardianLedgerReader:
+    failure = ""
+    if type(ledger) in (
+        PostgresV40GuardianLedgerReader,PostgresFourSlotLedgerReader,
+    ):
         try:
-            proof = await ledger.audit_eul789_retirement_consistency()
-            verified = (
-                type(proof) is dict
-                and proof.get("status") ==
-                    "V40_EUL789_RETIREMENT_CONSISTENCY_VERIFIED_NONAUTHORIZING"
-                and proof.get("verified") is True
-                and proof.get("claim_and_guardian_archives_intact") is True
-                and proof.get("epoch_current") is True
-                and proof.get("live_execution_activated") is False
-                and proof.get("entry_allowed") is False
-                and proof.get("live_authorization") is False
-                and proof.get("mexc_posts") == 0
-                and proof.get("database_writes") == 0
+            from app.t100_v40_legacy_retirement import (
+                RETIREMENT_FAILURE_PREDICATES,retirement_proof_verified,
             )
+            proof = await ledger.audit_eul789_retirement_consistency()
+            verified = retirement_proof_verified(proof)
+            candidate = proof.get("failure_predicate") if type(proof) is dict else None
+            if candidate in RETIREMENT_FAILURE_PREDICATES:
+                failure = candidate
         except Exception:
             pass
     return V40CanaryGuardianHeartbeat(
         code, legacy_retirement_archive_verified=verified,
+        legacy_retirement_failure_predicate=failure,
     )
 
 
@@ -214,6 +214,9 @@ async def observe_v40_account_and_owned(
             hedge_mode_verified=True,
             incident_alert=False,
             ledger_provenance_verified=True,
+            legacy_retirement_archive_verified=(
+                snapshot.legacy_retirement_archive_verified is True
+            ),
         )
     if snapshot.status == "FLAT_HISTORY_ARCHIVED_CLOSE_FINALITY_UNVERIFIED":
         return await _historical_finality_halt(ledger)
@@ -262,6 +265,9 @@ async def observe_v40_account_and_owned(
             ledger_provenance_verified=True,
             incident_alert=False,
             fenced_staged_guardian_verified=True,
+            legacy_retirement_archive_verified=(
+                snapshot.legacy_retirement_archive_verified is True
+            ),
         )
     if (
         snapshot.status!="NONFLAT_PROVENANCE_MATCHED_NONAUTHORIZING"

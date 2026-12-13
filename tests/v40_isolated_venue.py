@@ -761,6 +761,16 @@ class IsolatedMexcVenue:
                 "totalPage": (len(rows) + size - 1) // size,
                 "currentPage": page, "resultList": chunk,
             })
+        if path == "/api/v1/private/order/list/history_orders":
+            states = {
+                int(value) for value in params.get("states", "").split(",")
+                if value.isdigit()
+            }
+            return self._ok([
+                dict(row) for row in self.orders.values()
+                if symbol in (None, row.get("symbol"))
+                and (not states or row.get("state") in states)
+            ])
         if path.startswith("/api/v1/private/order/external/"):
             _, sym, oid = path.rsplit("/", 2)
             order_id = self.orders_by_oid.get((sym, oid))

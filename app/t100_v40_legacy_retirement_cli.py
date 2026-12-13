@@ -10,6 +10,7 @@ Examples (see deploy/README.v40-portfolio-application.md):
 
   python -m app.t100_v40_legacy_retirement_cli --preview
   python -m app.t100_v40_legacy_retirement_cli --verify
+  python -m app.t100_v40_legacy_retirement_cli --verify-guardian
   python -m app.t100_v40_legacy_retirement_cli --apply \
       --confirm "RETIRE EUL789 PROVEN_NONTRADE"
 
@@ -50,7 +51,9 @@ _SAFE_TOP_KEYS = (
     "sql_topology_verified", "passes", "retirement_preview", "retirement",
     "archived_rows", "archived_rows_total", "read_only", "verified",
     "retirements", "epoch_current", "claim_and_guardian_archives_intact",
-    "guardian_latch_reset", "entry_allowed", "live_authorization",
+    "classification", "accounting_status", "failure_predicate",
+    "retirement_failure_predicate", "guardian_latch_reset",
+    "entry_allowed", "live_authorization",
     "mexc_posts", "database_writes",
 )
 
@@ -79,11 +82,15 @@ def _redact(report: Mapping[str, Any]) -> dict[str, Any]:
     return safe
 
 
-def _config(env: Mapping[str, str]) -> tuple[bool, str]:
+def _config(env: Mapping[str, str], mode: str) -> tuple[bool, str]:
     if env.get(FLAG) != "true":
         return False, "EUL789_FORENSIC_FLAG_NOT_ENABLED"
     if env.get("T100_V40_ACCOUNT_PROFILE") != "DEDICATED_WEB_PILOT":
         return False, "EUL789_DEDICATED_PROFILE_REQUIRED"
+    if mode=="verify-guardian":
+        if not env.get("T100_V40_GUARDIAN_LEDGER_READONLY_DSN"):
+            return False, "EUL789_GUARDIAN_READONLY_DSN_MISSING"
+        return True, "OK"
     if not env.get("T100_V40_EXECUTOR_RUNTIME_DSN"):
         return False, "EUL789_EXECUTOR_RUNTIME_DSN_MISSING"
     key = env.get("MEXC_API_KEY", "")
@@ -104,7 +111,7 @@ def _apply_approved(env: Mapping[str, str], confirmation: str) -> bool:
 async def _run(
     *, mode: str, confirmation: str, env: Mapping[str, str],
 ) -> dict[str, Any]:
-    ok, reason = _config(env)
+    ok, reason = _config(env,mode)
     if not ok:
         return {"status": "V40_EUL789_RETIREMENT_CONFIG_INVALID",
                 "reason": reason, "signal_id": SIGNAL_ID,
@@ -116,7 +123,8 @@ async def _run(
     pool = None
     readonly = mode != "apply"
     dsn_key = (
-        "T100_V40_EXECUTOR_RUNTIME_DSN" if readonly
+        "T100_V40_GUARDIAN_LEDGER_READONLY_DSN" if mode=="verify-guardian"
+        else "T100_V40_EXECUTOR_RUNTIME_DSN" if readonly
         else "T100_V40_PORTFOLIO_WRITER_DSN"
     )
     if not env.get(dsn_key):
@@ -134,6 +142,10 @@ async def _run(
                 {"default_transaction_read_only": "on"} if readonly else {}
             ),
         )
+        if mode=="verify-guardian":
+            return await read_eul789_retirement_consistency(
+                pool,guardian_role=True,
+            )
         async with httpx.AsyncClient(
             base_url=GetOnlyMexcTransport.BASE_URL, trust_env=False,
             follow_redirects=False, timeout=httpx.Timeout(10.0),
@@ -183,9 +195,13 @@ def main() -> None:
     group.add_argument("--preview", action="store_true")
     group.add_argument("--apply", action="store_true")
     group.add_argument("--verify", action="store_true")
+    group.add_argument("--verify-guardian", action="store_true")
     parser.add_argument("--confirm", default="")
     args = parser.parse_args()
-    mode = "preview" if args.preview else "apply" if args.apply else "verify"
+    mode = (
+        "preview" if args.preview else "apply" if args.apply
+        else "verify-guardian" if args.verify_guardian else "verify"
+    )
     result = asyncio.run(_run(
         mode=mode, confirmation=args.confirm, env=os.environ,
     ))
@@ -194,6 +210,7 @@ def main() -> None:
         "preview": (STATUS_PROVEN_NONTRADE, STATUS_PROVEN_COMPLETED),
         "apply": (STATUS_APPLIED, STATUS_ALREADY_APPLIED),
         "verify": (STATUS_VERIFIED,),
+        "verify-guardian": (STATUS_VERIFIED,),
     }[mode]
     if result.get("status") not in accepted:
         raise SystemExit(2)

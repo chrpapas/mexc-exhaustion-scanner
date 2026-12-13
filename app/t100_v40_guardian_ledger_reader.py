@@ -143,7 +143,8 @@ class PostgresV40GuardianLedgerReader:
     ):
         """Independent guardian-role SELECT-only archive finality proof."""
         from app.t100_v40_unreleased_closed_history_audit import (
-            ARCHIVE_COUNTS_SQL,ARCHIVE_ROWS_SQL,verify_closed_archive_rows,
+            ARCHIVE_COUNTS_SQL,ARCHIVE_ROWS_SQL,RETIREMENT_HISTORY_ROWS_SQL,
+            RETIREMENT_TABLE_SQL,verify_closed_archive_rows,
         )
         try:
             async with self.pool.acquire() as conn:
@@ -167,15 +168,35 @@ class PostgresV40GuardianLedgerReader:
                         )
                     counts=await conn.fetchrow(ARCHIVE_COUNTS_SQL)
                     rows=await conn.fetch(ARCHIVE_ROWS_SQL)
-                    if counts is None or type(rows) not in (list,tuple):
+                    retirement_present=await conn.fetchval(RETIREMENT_TABLE_SQL)
+                    retired=(
+                        await conn.fetch(RETIREMENT_HISTORY_ROWS_SQL)
+                        if retirement_present is True else []
+                    )
+                    if (
+                        counts is None or type(rows) not in (list,tuple)
+                        or type(retired) not in (list,tuple)
+                    ):
                         raise V40GuardianLedgerHalted(
                             "V40_GUARDIAN_ARCHIVE_ROWS_INVALID"
                         )
-                    return verify_closed_archive_rows(
-                        expected_intents=expected_intents,
-                        counts=dict(counts),rows=[dict(r) for r in rows],
-                        retained_nontrade_verified=retained_nontrade_verified,
-                    )
+            # Do not nest this second pool acquisition inside the archive
+            # transaction: production uses a one-connection independent pool.
+            proof=None
+            if retired:
+                from app.t100_v40_legacy_retirement import (
+                    read_eul789_retirement_consistency,
+                )
+                proof=await read_eul789_retirement_consistency(
+                    self.pool,guardian_role=True,
+                )
+            return verify_closed_archive_rows(
+                expected_intents=expected_intents,
+                counts=dict(counts),rows=[dict(r) for r in rows],
+                retained_nontrade_verified=retained_nontrade_verified,
+                retired_rows=[dict(r) for r in retired],
+                retirement_proof=proof,
+            )
         except V40GuardianLedgerHalted:
             raise
         except Exception:

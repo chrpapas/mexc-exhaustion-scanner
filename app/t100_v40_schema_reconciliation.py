@@ -288,7 +288,14 @@ async def assess(conn: Any, expected: dict[str, Any], *, bootstrap: bool = False
             action = "NONE"
         elif status == "PRESENT" and adoptable and items:
             action = "RECORD"
-        elif status == "ABSENT":
+        elif status == "ABSENT" or (
+            name=="054_v40_guardian_retirement_monitoring_grants.sql"
+            and status=="PARTIAL" and not differing
+        ):
+            # This step contains only idempotent GRANT statements. A database
+            # may already have a manually provisioned subset of these SELECT
+            # privileges; reissuing the reviewed GRANTs cannot mutate data or
+            # weaken an existing privilege. Any differing privilege still HALTS.
             action = "APPLY"
         else:
             action = "HALT"

@@ -5,11 +5,13 @@
 # alter the scanner, the T100 paper trader, the V40 paper runtime, the
 # guardians, BOXWAVE, or any existing database definition.
 #
-# Default state is fail-closed and cannot submit orders:
-#   - T100_V40_PORTFOLIO_APPLICATION_ENABLED=false  (idle, no crash/restart loop)
-#   - paper mode, kill switch on, order API disabled
+# Reviewed monitoring state is fail-closed and cannot submit orders:
+#   - complete strategy monitoring enabled in paper mode
+#   - kill switch on, execution and order API disabled
 #   - the code's release statuses (portfolio release, exchange adapter,
 #     native-stop amendment) are uncertified, so no portfolio permit exists.
+# Use a MEXC key without order-write scope for defense in depth. Internal
+# fencing/strategy journal writes are not MEXC reads or live authorization.
 # Read deploy/README.v40-portfolio-application.md BEFORE the first deploy.
 services:
   - type: worker
@@ -27,9 +29,9 @@ services:
       - key: PYTHON_VERSION
         value: "3.12.11"
       - key: T100_V40_PORTFOLIO_APPLICATION_ENABLED
-        value: "false"
+        value: "true"
       - key: T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED
-        value: "false"
+        value: "true"
       - key: T100_V40_ACCOUNT_PROFILE
         value: DEDICATED_WEB_PILOT
       # Hard non-authorizing execution boundary (see runbook, release workflow).

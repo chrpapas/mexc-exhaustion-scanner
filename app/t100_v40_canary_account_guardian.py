@@ -58,6 +58,7 @@ class V40CanaryGuardianHeartbeat:
     fenced_staged_guardian_verified: bool=False
     # Venue-only historical retirement readback, never a readiness assertion.
     legacy_retirement_archive_verified: bool=False
+    legacy_retirement_failure_predicate: str=""
 
 
 class AccountProbe(Protocol):

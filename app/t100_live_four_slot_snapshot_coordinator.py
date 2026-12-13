@@ -54,6 +54,7 @@ class FourSlotSnapshotResult:
     manual_positions_observed: int | None = None
     manual_positions_without_positive_sl_observed: int | None = None
     account_positions_observed: int | None = None
+    legacy_retirement_archive_verified: bool = False
     entry_allowed: bool = False
     live_authorization: bool = False
 
@@ -353,22 +354,31 @@ class FourSlotSnapshotCoordinator:
                 return FourSlotSnapshotResult(
                     "FLAT_REVIEWED_ABORT_NOT_CERTIFIED_NO_AUTHORIZATION"
                 )
-            # The next genuine signal may stage exactly one new entry
-            # alongside TAG756's single immutable reviewed NONTRADE.
-            # This snapshot is not an authorization. An independent fenced
-            # pending proof (including the exact old no-claim certificate)
-            # must succeed before the guardian or POST gate accepts it.
+            # The next genuine signal may stage exactly one new entry beside
+            # independently verified historical nontrade/retirement rows.
+            # External fencing and the exact historical proofs are still
+            # mandatory; this observation never authorizes another entry.
             if (
                 not first.checkpoints and not first.revisions
                 and not first.stop_amendments
-                and len(first.intents)==2
+                and len(first.intents) in (2,3)
             ):
                 from app.t100_v40_tag756_no_dispatch_abort import EXACT_OID
+                from app.t100_v40_eul789_forensic_readonly import (
+                    OID as RETIRED_OID,SYMBOL as RETIRED_SYMBOL,
+                )
                 prior=[i for i in first.intents if (
                     type(i) is dict
                     and i.get("symbol")=="TAG_USDT"
                     and i.get("external_oid")==EXACT_OID
                     and i.get("state")=="REVIEW"
+                    and i.get("exchange_order_id") in (None,"")
+                )]
+                retired=[i for i in first.intents if (
+                    type(i) is dict
+                    and i.get("symbol")==RETIRED_SYMBOL
+                    and i.get("external_oid")==RETIRED_OID
+                    and i.get("state") in ("CLOSED","REVIEW")
                     and i.get("exchange_order_id") in (None,"")
                 )]
                 pending=[i for i in first.intents if (
@@ -378,34 +388,55 @@ class FourSlotSnapshotCoordinator:
                     and type(i.get("symbol")) is str
                     and type(i.get("external_oid")) is str
                     and len(i["external_oid"])>=8
-                    and i.get("external_oid")!=EXACT_OID
+                    and i.get("external_oid") not in (EXACT_OID,RETIRED_OID)
                 )]
-                if len(prior)==1 and len(pending)==1:
-                    auditor=getattr(
-                        self.ledger,"audit_tag756_retained_nontrade_history",
-                        None,
-                    )
-                    try:
-                        proof=await auditor() if callable(auditor) else None
-                    except Exception:
-                        proof=None
-                    if (
-                        proof is not None
-                        and proof.status==
-                            "V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY"
-                        and proof.verified is True
-                        and proof.entry_allowed is False
-                        and proof.live_authorization is False
-                        and proof.mexc_posts==proof.database_writes==0
-                    ):
-                        return FourSlotSnapshotResult(
-                            "FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING",
-                            occupied_slots=0,inventory=report,
-                            ledger_hash=first_hash,
-                            critical_inventory_hash=after_hash,
+                if (
+                    len(pending)==1 and len(prior)<=1 and len(retired)<=1
+                    and len(first.intents)==1+len(prior)+len(retired)
+                ):
+                    if prior:
+                        auditor=getattr(
+                            self.ledger,"audit_tag756_retained_nontrade_history",
+                            None,
                         )
+                        try:
+                            proof=await auditor() if callable(auditor) else None
+                        except Exception:
+                            proof=None
+                        if not (
+                            proof is not None
+                            and proof.status==
+                                "V40_TAG756_RETAINED_NO_DISPATCH_NONTRADE_CERTIFIED_READONLY"
+                            and proof.verified is True
+                            and proof.entry_allowed is False
+                            and proof.live_authorization is False
+                            and proof.mexc_posts==proof.database_writes==0
+                        ):
+                            return FourSlotSnapshotResult(
+                                "FLAT_TAG756_RETAINED_NONTRADE_WITH_STAGED_UNVERIFIED"
+                            )
+                    if retired:
+                        auditor=getattr(
+                            self.ledger,"audit_eul789_retirement_consistency",None,
+                        )
+                        try:
+                            proof=await auditor() if callable(auditor) else None
+                            from app.t100_v40_legacy_retirement import (
+                                retirement_proof_verified,
+                            )
+                            verified=retirement_proof_verified(proof)
+                        except Exception:
+                            verified=False
+                        if not verified:
+                            return FourSlotSnapshotResult(
+                                "FLAT_RETIRED_HISTORY_WITH_STAGED_UNVERIFIED"
+                            )
                     return FourSlotSnapshotResult(
-                        "FLAT_TAG756_RETAINED_NONTRADE_WITH_STAGED_UNVERIFIED"
+                        "FLAT_STAGED_PENDING_ACCOUNT_BOOKENDED_NONAUTHORIZING",
+                        occupied_slots=0,inventory=report,
+                        ledger_hash=first_hash,
+                        critical_inventory_hash=after_hash,
+                        legacy_retirement_archive_verified=bool(retired),
                     )
             # A single freshly staged intent is NOT a closed trade, and
             # must never be put through the historical CLOSE archive gate.
@@ -433,6 +464,7 @@ class FourSlotSnapshotCoordinator:
             # Closed histories remain immutable forever. A flat wallet
             # with old trade history is allowed only after a second,
             # independently READ-ONLY, full archive/finality audit.
+            archived=None
             if first.revisions or first.intents or first.stop_amendments:
                 try:
                     from app.t100_v40_unreleased_closed_history_audit import (
@@ -491,14 +523,31 @@ class FourSlotSnapshotCoordinator:
                     return FourSlotSnapshotResult(
                         "FLAT_HISTORY_ARCHIVED_AUDIT_UNAVAILABLE"
                     )
+                retired_total=(
+                    archived.verified_retired_completed_trades
+                    +archived.verified_retired_nontrades
+                    if type(archived) is V40ArchivedHistoryAudit else -1
+                )
                 if not (
                     type(archived) is V40ArchivedHistoryAudit
-                    and archived.status==
-                        "V40_ALL_ARCHIVED_NATIVE_CLOSES_ACCOUNTED_NONAUTHORIZING"
-                    and archived.every_archived_intent_accounted is True
+                    and archived.status in (
+                        "V40_ALL_ARCHIVED_NATIVE_CLOSES_ACCOUNTED_NONAUTHORIZING",
+                        "V40_ALL_ARCHIVED_HISTORY_WITH_RETIREMENT_VERIFIED_NONAUTHORIZING",
+                    )
+                    and archived.every_archived_intent_resolved is True
+                    and archived.every_retired_execution_verified is True
                     and archived.every_immutable_close_and_release_verified is True
                     and archived.journal_unresolved_absent is True
-                    and archived.verified_closed_positions==len(archive_intents)
+                    and archived.verified_closed_positions+retired_total
+                        ==len(archive_intents)
+                    and archived.legacy_retirement_archive_verified
+                        is (retired_total>0)
+                    and (
+                        archived.retired_accounting_status
+                            =="VENUE_EVIDENCE_ONLY_NOT_ACCOUNTING"
+                        if archived.verified_retired_completed_trades
+                        else archived.retired_accounting_status is None
+                    )
                     and archived.account_flat_signed_get_verified is False
                     and archived.new_entry_allowed is False
                     and archived.live_authorization is False
@@ -511,6 +560,11 @@ class FourSlotSnapshotCoordinator:
                 status="FLAT_OBSERVED_NONAUTHORIZING",
                 inventory=report, ledger_hash=first_hash,
                 critical_inventory_hash=after_hash,
+                legacy_retirement_archive_verified=(
+                    archived is not None
+                    and type(archived) is V40ArchivedHistoryAudit
+                    and archived.legacy_retirement_archive_verified is True
+                ),
             )
         # A proved TAG756 reviewed nontrade is neither an OPEN position
         # nor an unresolved live order. All other intents remain subject
@@ -545,6 +599,50 @@ class FourSlotSnapshotCoordinator:
             recovery_intents=[
                 i for i in first.intents if i is not prior_reviewed[0]
             ]
+        # A retired completed trade is not current exposure, but its CLOSED
+        # intent must still carry the independent immutable proof. A retired
+        # nontrade is removed before durable open-position reconstruction.
+        from app.t100_v40_eul789_forensic_readonly import (
+            OID as RETIRED_OID, PROVEN_COMPLETED_TRADE, PROVEN_NONTRADE,
+        )
+        retired_origin=[i for i in recovery_intents if (
+            type(i) is dict and i.get("external_oid")==RETIRED_OID
+        )]
+        if retired_origin:
+            auditor=getattr(
+                self.ledger,"audit_eul789_retirement_consistency",None,
+            )
+            try:
+                proof=await auditor() if callable(auditor) else None
+                from app.t100_v40_legacy_retirement import (
+                    retirement_proof_verified,
+                )
+                verified=retirement_proof_verified(proof)
+            except Exception:
+                verified=False
+            if len(retired_origin)!=1 or not verified:
+                return FourSlotSnapshotResult(
+                    "NONFLAT_LEGACY_RETIREMENT_NOT_CERTIFIED"
+                )
+            retired_intent=retired_origin[0]
+            state=retired_intent.get("state")
+            expected=(
+                "CLOSED" if proof.get("classification")==PROVEN_COMPLETED_TRADE
+                else "REVIEW" if proof.get("classification")==PROVEN_NONTRADE
+                else "INVALID"
+            )
+            # Older proofs do not expose classification; their fixed current
+            # intent predicates still bind CLOSED/REVIEW to the evidence.
+            if proof.get("classification") is None:
+                expected=state if state in ("CLOSED","REVIEW") else "INVALID"
+            if state!=expected:
+                return FourSlotSnapshotResult(
+                    "NONFLAT_LEGACY_RETIREMENT_NOT_CERTIFIED"
+                )
+            if state=="REVIEW":
+                recovery_intents=[
+                    i for i in recovery_intents if i is not retired_intent
+                ]
         try:
             recovery = recover_nonflat(
                 checkpoint_rows=first.checkpoints,

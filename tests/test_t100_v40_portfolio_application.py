@@ -177,6 +177,56 @@ async def test_default_permit_provider_never_posts(world):
 
 
 @pytest.mark.asyncio
+async def test_retired_history_full_application_intake_still_never_posts(world):
+    """The real application consumes Stage2 after retirement, with zero POST."""
+    import time
+    from app.t100_v40_legacy_retirement import (
+        CONFIRM_COMPLETED,STATUS_APPLIED,apply_eul789_retirement,
+    )
+    from app.t100_v40_tag756_no_dispatch_abort import (
+        ABORT_REASON,EXACT_OID as TAG_OID,SIGNAL_ID as TAG_SIGNAL,SYMBOL as TAG_SYMBOL,
+    )
+    from tests.test_t100_v40_legacy_retirement_postgres import completed,seed
+
+    venue, build, clock, conn, notices = world
+    runtime=build().executor.pool
+    await seed(runtime)
+    retired=await apply_eul789_retirement(
+        pool=runtime,reader=completed("125"),apply_approved=True,
+        confirmation=CONFIRM_COMPLETED,
+    )
+    assert retired["status"]==STATUS_APPLIED,retired
+    await conn.execute("""
+        INSERT INTO public.t100_live_v40_slot_reservations
+        (signal_id,symbol,external_oid,modeled_notional_usdt,
+         ledger_sha256,inventory_sha256,snapshot_observed_at,
+         holder_id,fencing_token,state)
+        VALUES($1,$2,$3,100,$4,$5,clock_timestamp()-interval '3 hours',
+               'tag-holder',8,'RELEASED')
+    """,TAG_SIGNAL,TAG_SYMBOL,TAG_OID,"c"*64,"d"*64)
+    await conn.execute("""
+        INSERT INTO public.t100_live_order_intents
+        (signal_id,symbol,external_oid,reference_price,notional_usdt,
+         volume_contracts,stop_price,state,failure_reason)
+        VALUES($1,$2,$3,2,100,50,3,'REVIEW',$4)
+    """,TAG_SIGNAL,TAG_SYMBOL,TAG_OID,ABORT_REASON)
+    signal_time=(int(time.time())//1800+1)*1800
+    offset=signal_time-T0
+    await add_stage2(conn,41,"ALPHA_USDT",offset_s=offset)
+    clock["now"]=signal_time+60
+    report=await build().run_cycle()
+    assert report.status=="V40_APP_ENTRY_PERMIT_UNAVAILABLE",report.events
+    assert report.account_identity_verified is True
+    assert report.child_count==3 and report.order_contracts=="50"
+    assert report.order_post_may_have_occurred is False
+    assert venue.posts==[]
+    # A new application epoch does not fabricate logical-position history.
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_logical_positions"
+    )==0
+
+
+@pytest.mark.asyncio
 async def test_legacy_submitting_blocks_new_exposure_without_reset(world):
     venue, build, clock, conn, notices = world
     await add_stage2(conn, 41, "ALPHA_USDT")
@@ -320,6 +370,35 @@ async def test_foreign_account_and_review_state_fail_closed(world, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_paper_transport_forwards_only_gets_and_closes_delegate():
+    from app.t100_v40_portfolio_application import (
+        V40PortfolioApplicationHalted,V40ReadOnlyMexcClient,
+    )
+
+    class Delegate:
+        def __init__(self):
+            self.closed=False
+        async def _private_get(self,path,params=None):
+            return "private",path,params
+        async def _public_get(self,path,params=None):
+            return "public",path,params
+        async def close(self):
+            self.closed=True
+
+    delegate=Delegate()
+    client=V40ReadOnlyMexcClient(delegate)
+    assert (await client._private_get("/private",{"a":1}))==(
+        "private","/private",{"a":1}
+    )
+    assert (await client._public_get("/public"))==("public","/public",None)
+    with pytest.raises(V40PortfolioApplicationHalted) as halted:
+        await client._private_post("/order",{"secret":"never-sent"})
+    assert str(halted.value)=="V40_APP_READ_ONLY_POST_FORBIDDEN"
+    await client.close()
+    assert delegate.closed is True
+
+
+@pytest.mark.asyncio
 async def test_disabled_monitor_is_clean_oneshot_and_invalid_enabled_config_halts(capsys):
     from app.t100_v40_portfolio_application import run_application_monitor
 
@@ -363,9 +442,10 @@ async def test_monitor_halt_notice_reaches_mocked_discord_transport(monkeypatch)
         def mark_rest_reconciled(self, now_ms):
             return None
 
+    captured={}
     class App:
         def __init__(self, **kwargs):
-            pass
+            captured.update(kwargs)
 
         def clock_s(self):
             return 0.0
@@ -392,6 +472,7 @@ async def test_monitor_halt_notice_reaches_mocked_discord_transport(monkeypatch)
         worker_env(T100_V40_PORTFOLIO_APPLICATION_ENABLED="true"), max_cycles=1,
     )
     assert code == 2
+    assert type(captured["client"]) is module.V40ReadOnlyMexcClient
     assert len(delivered) == 1
     notice = delivered[0][1]
     assert notice.severity == "error"

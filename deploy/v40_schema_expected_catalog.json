@@ -1685,6 +1685,15 @@
    },
    "source_sha256": "8b4f76e28e3ddc1a0dbc8026d0822398497db5bbb95ec0a764cfb39af70a0ac5"
   },
+  "054_v40_guardian_retirement_monitoring_grants.sql": {
+   "items": {
+    "grant:t100_live_executor_leases|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_live_final_position_accounting|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_live_vol30_children|t100_v40_guardian_reader|SELECT": "grantable=false",
+    "grant:t100_live_vol30_parents|t100_v40_guardian_reader|SELECT": "grantable=false"
+   },
+   "source_sha256": "a5e3d802dd5c84a5710a12216d904b5d3ec3d362d1f315c75dffd97d348f2334"
+  },
   "20261009_t100_allow_high_225.sql": {
    "items": {
     "constraint:t100_stage_state.t100_stage_state_t100_tier_check": "CHECK (((t100_tier IS NULL) OR (t100_tier = ANY (ARRAY['LOW_100'::text, 'HIGH_200'::text])) OR (t100_tier = 'HIGH_225'::text)))"
@@ -1850,6 +1859,7 @@
   "051_v40_guardian_logical_position_grants.sql",
   "052_t100_v40_legacy_retirement_epoch.sql",
   "053_v40_guardian_retirement_readonly_grants.sql",
+  "054_v40_guardian_retirement_monitoring_grants.sql",
   "20261009_t100_allow_high_225.sql",
   "20261009_z_t100_p2_allow_high_225.sql",
   "zz_20261011_allow_high225_positions.sql",

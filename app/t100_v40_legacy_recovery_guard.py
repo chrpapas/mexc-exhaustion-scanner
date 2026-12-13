@@ -93,6 +93,7 @@ class V40LegacyRecoveryEvidence:
     origin_observations_stable: bool = False
     blockers: tuple[str, ...] = ()
     operator_action: str = "none"
+    legacy_retirement_failure_predicate: str = ""
     live_authorization: bool = False
     mexc_posts: int = 0
     database_writes: int = 0
@@ -181,9 +182,17 @@ class V40LegacyRecoveryGuard:
             )
             consistency = await read_eul789_retirement_consistency(self.pool)
             if consistency.get("verified") is not True:
+                from app.t100_v40_legacy_retirement import (
+                    RETIREMENT_FAILURE_PREDICATES,
+                )
+                predicate=consistency.get("failure_predicate")
                 return V40LegacyRecoveryEvidence(
                     "V40_LEGACY_RETIREMENT_CONSISTENCY_UNVERIFIED",
                     operator_action="review_applied_legacy_retirement_archives",
+                    legacy_retirement_failure_predicate=(
+                        predicate if predicate in RETIREMENT_FAILURE_PREDICATES
+                        else ""
+                    ),
                 )
         blockers = tuple(name for name in _STATE_BLOCKERS if values[name])
         blockers += tuple(name for name in DISPATCH_BLOCKERS if values[name])

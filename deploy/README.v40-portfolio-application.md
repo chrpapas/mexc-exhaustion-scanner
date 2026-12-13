@@ -33,9 +33,13 @@ through `050_v40_native_stop_fills.sql` applied and the reconciliation verifier
 returning `"verified": true`. This is operator-supplied production evidence,
 not an action performed by the offline tests. Migration
 `051_v40_guardian_logical_position_grants.sql` supplies the guardian reader's
-SELECT-only logical-ledger grants. The current change additionally introduces
-`052_t100_v40_legacy_retirement_epoch.sql` for evidence-preserving EUL789
-retirement and the Stage2 replay boundary. Neither migration authorizes orders.
+SELECT-only logical-ledger grants. Migration
+`052_t100_v40_legacy_retirement_epoch.sql` preserves EUL789 retirement evidence
+and the Stage2 replay boundary; `053_v40_guardian_retirement_readonly_grants.sql`
+covers its independent proof tables. Migration
+`054_v40_guardian_retirement_monitoring_grants.sql` completes the separate
+closed-history and fenced-staged audits with SELECT-only final-accounting,
+executor-lease and legacy VOL30 access. None authorizes orders.
 Always take a fresh `--verify` before deployment; do not rerun adopted
 create-only migrations or let the scanner reach an unreconciled
 `Database.migrate()` state.
@@ -54,14 +58,16 @@ Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
    DDL/grant migrations 031–047 and the four explicitly SHA-pinned create-only
    migrations 027–030 are adoptable: unrecorded `PRESENT` -> **RECORD**
    without re-running SQL. Wholly `ABSENT` -> **APPLY**. `PARTIAL`,
-   `RECORDED_DRIFT`, unprovable DML-only steps, and `BLOCKED` -> **HALT**; the tool
-   never replays a migration against populated data to attempt repair. Effective
+   `RECORDED_DRIFT`, unprovable DML-only steps, and `BLOCKED` -> **HALT**. The
+   sole grant-specific exception is 054: a PARTIAL containing only missing
+   expected SELECT grants may APPLY its idempotent GRANT statements; any
+   differing privilege still HALTs. No populated data table is repaired. Effective
    privilege checks reject runtime scanner reads, reader writes (including PUBLIC
    or inherited grants), unsafe role attributes, and reader CREATE privileges.
-2. Review the JSON plan. After the reported commissioning through 050, the
-   expected new actions are APPLY for 051 (if not already applied) and APPLY for
-   052, followed by `"verified": true`. If 051 is already recorded, only 052 is
-   new. Any new HALT, BLOCKED, PARTIAL, drift or isolation violation stops the
+2. Review the JSON plan. With production already verified through 053, the only
+   expected new action is APPLY for 054, followed by `"verified": true`. Older
+   databases must instead show only their genuinely missing reviewed steps. Any
+   unexpected migration, new HALT, BLOCKED, PARTIAL, drift or isolation violation stops the
    deployment for an owner decision; do not mark partial objects as applied,
    replay create-only SQL, or repair a populated table by rerunning a migration.
 3. `--apply --confirm "RECONCILE V40 SCHEMA AND GRANTS"` - takes the same advisory
@@ -81,8 +87,12 @@ only SELECT on the five logical position/child/native-fill/accounting/funding
 tables to `t100_v40_guardian_reader`. Migration 052 creates the execution-epoch,
 immutable retirement/evidence-archive and completed-trade-venue-reconciliation
 tables. The executor receives SELECT/INSERT only on those tables (plus identity
-sequence usage); the signal reader receives SELECT only on the epoch. It does
-not grant DELETE, UPDATE, scanner reads or exchange permissions.
+sequence usage); the signal reader receives SELECT only on the epoch. Migration
+053 grants the guardian SELECT only on the retirement proof, reservation, claim
+and incident tables. Migration 054 adds SELECT only on final position accounting,
+the executor lease and both legacy VOL30 tables, which the independent
+closed-history and fenced-staged audits require. None grants DELETE, UPDATE,
+scanner reads or exchange permissions.
 
 For the one-time owner migration from the portfolio worker's Render Shell,
 provide the existing owner DSN only through a hidden prompt (do not put it in
@@ -97,9 +107,9 @@ python -m app.t100_v40_schema_reconciliation --verify
 unset T100_V40_SCHEMA_OWNER_DSN
 ```
 
-Tested on isolated PostgreSQL 16.2 (`tests/test_t100_v40_schema_reconciliation.py`):
+Tested on isolated PostgreSQL 16.16 (`tests/test_t100_v40_schema_reconciliation.py`):
 catalog regenerated from the migrations equals the pinned file; a production-like
-database (reviewed 027-047 present but unrecorded, 048-052 absent, roles and grants present)
+database (reviewed 027-047 present but unrecorded, later steps absent, roles and grants present)
 is adopted/applied exactly once and is idempotent; partial/drifted and unprovable
 DML-only steps halt before later steps; direct and PUBLIC/inherited isolation
 breaches are refused; dropped defaults are detected; an empty database is built
@@ -169,7 +179,11 @@ the disabled idle state.
 
    **EUL789 forensic preview (read-only).** After migration 052 is verified,
    disable every executor writer and let an existing lease expire naturally;
-   do not edit the lease or stop the independent guardian. From the portfolio
+   do not edit the lease. Preview may keep the independent guardian running.
+   Before the one-time apply, briefly pause its incident writer so it releases
+   the guardian singleton, then resume it immediately after readback; the apply
+   refuses a busy guardian lock instead of committing an incomplete incident
+   archive. From the portfolio
    worker's Render Shell, using its existing dedicated-account credentials and
    restricted runtime DSN, run:
 
@@ -209,7 +223,8 @@ the disabled idle state.
 
    Apply repeats the complete forensics and uses the existing portfolio writer
    DSN for one transaction. It locks and compares the exact journal, requires
-   the expired lease, inserts the retirement parent before its FK archives,
+   the expired lease and the guardian incident singleton, inserts the retirement
+   parent before its FK archives,
    preserves original slot/intent/claim/lease/guardian rows in immutable
    archives, releases only the reservation, moves the intent to REVIEW
    (nontrade) or CLOSED (completed trade), and inserts one CURRENT epoch. The
@@ -406,24 +421,27 @@ Render settings and dedicated account binding. No production infrastructure or
 real order mutation is part of the replay, preflight implementation or tests.
 
 
-### Independent retirement diagnostic (not a release gate)
+### Independent retirement and closed-history finality
 
-The dedicated guardian can independently verify the immutable EUL789 retirement
-through its own SELECT-only role. On the existing historical close-finality
-halt, the observer reports `legacy_retirement_archive_verified` separately.
-This value is NOT final close/funding accounting, a healthy flat heartbeat,
-a latch recovery, or release evidence. A positive value leaves the historical
-close-finality halt and alert intact.
+The dedicated guardian independently verifies the immutable EUL789 retirement
+through its SELECT-only role and reports `legacy_retirement_archive_verified`
+plus a bounded `failure_predicate`. A verified retired completed trade remains
+`VENUE_EVIDENCE_ONLY_NOT_ACCOUNTING`; it does not satisfy or replace ordinary
+close/funding accounting. Normal strategy closes still require every original
+checkpoint, revision, release and final-accounting row.
 
-Migration 053 supplies the eight missing SELECT-only table grants to the
-existing dedicated guardian reader, with no grant option. The ninth table
-(order intents) already has SELECT from migration 036. The pinned schema
-reconciliation catalog covers migration 053 and disposable PostgreSQL tests
-verify the full migration chain. Until the database owner applies the reviewed
-migration, the diagnostic fails closed. The exact proof-table list is
-`_RETIREMENT_GUARDIAN_TABLES` in `app/t100_v40_legacy_retirement.py`.
-Do not give the guardian executor credentials or any mutation privilege.
-The diagnostic uses the existing repeatable-read read-only transaction and
-verifies effective privileges before reading archive contents. The migration
-does not modify historical records, final accounting, incident latches or
-execution controls.
+The closed-history audit distinguishes those normal closes from independently
+verified retired completed trades and retired nontrades. Genuine unresolved
+intents/stops, altered claims/archives and unowned positions remain critical.
+A healthy retired-flat heartbeat is nonauthorizing and does not clear any old
+incident scope. Guardian scope 011 is a separate reviewed operational recovery
+requiring delivered incident history and two fresh retired-flat observations.
+
+Migration 053 supplies the retirement-proof grants. Migration 054 supplies the
+additional SELECT-only final-accounting grant needed by the pre-existing normal
+closed-history audit. Until both are verified, the corresponding proof fails
+closed. Do not give the guardian executor credentials or any mutation privilege.
+
+See `docs/V40_OPERATIONAL_HANDOVER.md` for the root cause,
+exact migration/guardian/application deployment order, verification commands,
+read-only configuration and remaining blockers.

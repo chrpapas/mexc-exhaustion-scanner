@@ -66,6 +66,7 @@ class V40DurableGuardianStatus:
     mexc_posts: int=0
     trading_database_writes: int=0
     legacy_retirement_archive_verified: bool=False
+    legacy_retirement_failure_predicate: str=""
 
 
 class V40DurableGuardianHalted(RuntimeError):
@@ -206,6 +207,15 @@ _SAFE_STARTUP_REASONS=frozenset({
     "V40_RECOVERY_009_008_TAG756_CRITICAL_WINDOW_MISMATCH",
     "V40_RECOVERY_010_008_TAG756_CRITICAL_WINDOW_MISMATCH",
     "V40_RECOVERY_010_009_HEDGE_TIMEOUT_CRITICAL_WINDOW_MISMATCH",
+    "V40_RECOVERY_011_EXPLICIT_OPERATOR_APPROVAL_MISSING",
+    "V40_RECOVERY_011_EXISTING_SCOPE_UNKNOWN",
+    "V40_RECOVERY_011_OLD_STATE_OR_STICKY_LATCH_CHANGED",
+    "V40_RECOVERY_011_CRITICAL_HISTORY_OR_DELIVERY_MISMATCH",
+    "V40_RECOVERY_011_DISCORD_PENDING_INCIDENT",
+    "V40_RECOVERY_011_SIGNED_GET_FAILED",
+    "V40_RECOVERY_011_CURRENT_FLAT_RETIREMENT_NOT_VERIFIED",
+    "V40_RECOVERY_011_NEW_SCOPE_NOT_CLEAN",
+    "V40_RECOVERY_011_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
 })
 
 
@@ -293,6 +303,14 @@ def _safe_observer_detail(heartbeat:object)->str:
         if stage in _SAFE_INVENTORY_PROBE_STAGES:
             return code
     return "V40_GUARDIAN_UNCLASSIFIED_OBSERVER_HALT"
+
+
+def _safe_retirement_failure(heartbeat:object)->str:
+    if type(heartbeat) is not V40CanaryGuardianHeartbeat:
+        return ""
+    from app.t100_v40_legacy_retirement import RETIREMENT_FAILURE_PREDICATES
+    code=heartbeat.legacy_retirement_failure_predicate
+    return code if code in RETIREMENT_FAILURE_PREDICATES else ""
 
 
 def _redacted_startup_status(error:BaseException)->str:
@@ -495,6 +513,9 @@ async def run(
         from app.t100_v40_guardian_recovery_010 import (
             select_tenth_reviewed_scope,V40GuardianRecovery010Halted,
         )
+        from app.t100_v40_guardian_recovery_011 import (
+            select_eleventh_reviewed_scope,V40GuardianRecovery011Halted,
+        )
     if shared:
         from app.t100_v40_guardian_shared_db import (
             V40SharedGuardianDatabaseHalted,
@@ -555,6 +576,12 @@ async def run(
             # No opt-in -> unchanged 004 behavior and no release.
             stage="AUDITED_ROLLOVER_REVIEW"
             if env.get(
+                "T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED"
+            )=="true":
+                reviewed_scope,reviewed_reason=await select_eleventh_reviewed_scope(
+                    conn,env=env,observe=observer,pause=pause,
+                )
+            elif env.get(
                 "T100_V40_GUARDIAN_RECOVERY_010_OPERATOR_APPROVED"
             )=="true":
                 reviewed_scope,reviewed_reason=await select_tenth_reviewed_scope(
@@ -678,8 +705,9 @@ async def run(
                 legacy_retirement_archive_verified=(
                     type(heartbeat) is V40CanaryGuardianHeartbeat
                     and heartbeat.legacy_retirement_archive_verified is True
-                    and heartbeat.status ==
-                        "V40_GUARDIAN_SNAPSHOT_FLAT_HISTORY_ARCHIVED_CLOSE_FINALITY_UNVERIFIED_HALT"
+                ),
+                legacy_retirement_failure_predicate=_safe_retirement_failure(
+                    heartbeat
                 ),
                 critical_latched=state.critical_latched,
                 incident_pending=pending_count,
@@ -735,7 +763,7 @@ async def run(
             V40GuardianRecovery005Halted,V40GuardianRecovery006Halted,
             V40GuardianRecovery007Halted,
             V40GuardianRecovery008Halted,V40GuardianRecovery009Halted,
-            V40GuardianRecovery010Halted,
+            V40GuardianRecovery010Halted,V40GuardianRecovery011Halted,
         )):
             reason=str(error)
             if reason in _SAFE_STARTUP_REASONS:

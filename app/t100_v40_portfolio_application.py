@@ -94,6 +94,24 @@ class V40PortfolioApplicationHalted(RuntimeError):
     """Fixed nonsecret status codes only."""
 
 
+class V40ReadOnlyMexcClient:
+    """Paper-mode transport boundary: forward GETs, reject every private POST."""
+    def __init__(self,delegate:Any)->None:
+        self.delegate=delegate
+
+    async def _private_get(self,path:str,params:Any=None)->Any:
+        return await self.delegate._private_get(path,params)
+
+    async def _public_get(self,path:str,params:Any=None)->Any:
+        return await self.delegate._public_get(path,params)
+
+    async def _private_post(self,*_args:Any,**_kwargs:Any)->Any:
+        raise V40PortfolioApplicationHalted("V40_APP_READ_ONLY_POST_FORBIDDEN")
+
+    async def close(self)->None:
+        await self.delegate.close()
+
+
 @dataclass
 class V40AppCycleReport:
     status: str
@@ -932,8 +950,14 @@ async def run_application_monitor(
         if source is not None:
             await source.close()
         return 2
-    client = MexcTradeClient("https://api.mexc.com", api_key=env["MEXC_API_KEY"],
-                             api_secret=env["MEXC_API_SECRET"])
+    raw_client = MexcTradeClient(
+        "https://api.mexc.com",api_key=env["MEXC_API_KEY"],
+        api_secret=env["MEXC_API_SECRET"],
+    )
+    client = (
+        V40ReadOnlyMexcClient(raw_client)
+        if env.get("T100_EXECUTION_MODE")=="paper" else raw_client
+    )
     public = httpx.AsyncClient(base_url="https://api.mexc.com", trust_env=False,
                                follow_redirects=False, timeout=httpx.Timeout(10.0))
 

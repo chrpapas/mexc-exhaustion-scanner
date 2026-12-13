@@ -14,8 +14,8 @@ from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_four_slot_snapshot_coordinator import LedgerSnapshot
 from app.t100_live_role_preflight import TARGET_ROLE
 from app.t100_v40_unreleased_closed_history_audit import (
-    ARCHIVE_COUNTS_SQL,ARCHIVE_ROWS_SQL,V40ArchivedHistoryAudit,
-    verify_closed_archive_rows,
+    ARCHIVE_COUNTS_SQL,ARCHIVE_ROWS_SQL,RETIREMENT_HISTORY_ROWS_SQL,
+    RETIREMENT_TABLE_SQL,V40ArchivedHistoryAudit,verify_closed_archive_rows,
 )
 
 
@@ -79,6 +79,13 @@ class PostgresFourSlotLedgerReader:
         return await read_tag756_retained_nontrade_history(
             self.pool,guardian_role=False,
         )
+
+    async def audit_eul789_retirement_consistency(self) -> dict[str, Any]:
+        """Runtime-role readback for the shared-database guardian mode."""
+        from app.t100_v40_legacy_retirement import (
+            read_eul789_retirement_consistency,
+        )
+        return await read_eul789_retirement_consistency(self.pool)
 
     async def read_snapshot(self) -> LedgerSnapshot:
         try:
@@ -153,15 +160,31 @@ class PostgresFourSlotLedgerReader:
                         )
                     counts=await conn.fetchrow(ARCHIVE_COUNTS_SQL)
                     rows=await conn.fetch(ARCHIVE_ROWS_SQL)
-                    if counts is None or type(rows) not in (list,tuple):
+                    retirement_present=await conn.fetchval(RETIREMENT_TABLE_SQL)
+                    retired=(
+                        await conn.fetch(RETIREMENT_HISTORY_ROWS_SQL)
+                        if retirement_present is True else []
+                    )
+                    if (
+                        counts is None or type(rows) not in (list,tuple)
+                        or type(retired) not in (list,tuple)
+                    ):
                         raise FourSlotLedgerReadHalted(
                             "FOUR_SLOT_ARCHIVED_ROWS_INCOMPLETE"
                         )
-                    return verify_closed_archive_rows(
-                        expected_intents=expected_intents,
-                        counts=dict(counts),rows=[dict(row) for row in rows],
-                        retained_nontrade_verified=retained_nontrade_verified,
-                    )
+            proof=None
+            if retired:
+                from app.t100_v40_legacy_retirement import (
+                    read_eul789_retirement_consistency,
+                )
+                proof=await read_eul789_retirement_consistency(self.pool)
+            return verify_closed_archive_rows(
+                expected_intents=expected_intents,
+                counts=dict(counts),rows=[dict(row) for row in rows],
+                retained_nontrade_verified=retained_nontrade_verified,
+                retired_rows=[dict(row) for row in retired],
+                retirement_proof=proof,
+            )
         except FourSlotLedgerReadHalted:
             raise
         except Exception:

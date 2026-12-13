@@ -24,8 +24,9 @@ from app.t100_v40_guardian_ledger_reader import V40_GUARDIAN_READER_ROLE
 
 # No mutable business parameters. The DB transaction snapshots one exact
 # tuple and proves there is *no other* active or historical V40 attempt.
-# MAX age of the pending reservation is 8 seconds from its UPDATE, not from
-# when we observed it. No clock/fake timestamp supplied by the caller.
+# MAX age is 8 seconds from its UPDATE, not from when we observed it. Only the
+# separately certified TAG nontrade and exact immutable retirement may coexist
+# as history; every other active or historical attempt remains a blocker.
 _PENDING_SQL="""
 SELECT
     s.signal_id, s.symbol, s.external_oid,
@@ -63,6 +64,32 @@ SELECT
            SELECT 1 FROM public.t100_live_position_checkpoints AS oldcp
             WHERE oldcp.external_oid=previous.external_oid
          )) AS prior_verified_nontrade_count,
+    (SELECT count(*)::int
+       FROM public.t100_v40_legacy_retirements AS retired
+       JOIN public.t100_live_order_intents AS oldintent
+         ON oldintent.signal_id=retired.signal_id
+        AND oldintent.external_oid=retired.external_oid
+       JOIN public.t100_live_v40_slot_reservations AS oldreservation
+         ON oldreservation.signal_id=retired.signal_id
+        AND oldreservation.external_oid=retired.external_oid
+      WHERE oldreservation.state='RELEASED'
+        AND oldintent.exchange_order_id IS NULL
+        AND (
+          (retired.classification='PROVEN_COMPLETED_TRADE'
+           AND oldintent.state='CLOSED'
+           AND oldintent.failure_reason LIKE 'V40_LEGACY_RETIRED_COMPLETED_TRADE_%')
+          OR
+          (retired.classification='PROVEN_NONTRADE'
+           AND oldintent.state='REVIEW'
+           AND oldintent.failure_reason LIKE 'V40_LEGACY_RETIRED_NONTRADE_%')
+        )) AS retired_history_count,
+    (SELECT count(*)::int
+       FROM public.t100_v40_legacy_retirements AS retired
+       JOIN public.t100_live_v40_dispatch_claims AS oldclaim
+         ON oldclaim.signal_id=retired.signal_id
+        AND oldclaim.external_oid=retired.external_oid
+      WHERE oldclaim.state='POST_POSSIBLE_UNRESOLVED')
+       AS retired_claim_count,
     (SELECT count(*) FROM public.t100_live_position_checkpoints
        WHERE lifecycle_state<>'CLOSED')::int AS checkpoint_count,
     (SELECT count(*) FROM public.t100_live_stop_amendments
@@ -166,21 +193,39 @@ def classify_verified_pending_rows(
         not (claimed or no_claim)
         or type(r["slot_count"]) is not int
         or type(r["prior_verified_nontrade_count"]) is not int
+        or type(r.get("retired_history_count",0)) is not int
+        or type(r.get("retired_claim_count",0)) is not int
         or (
             r["slot_count"]==1
             and (r["intent_count"]!=1
-                 or r["prior_verified_nontrade_count"]!=0)
+                 or r["prior_verified_nontrade_count"]!=0
+                 or r.get("retired_history_count",0)!=0)
         )
         or (
             r["slot_count"]==2
             and (r["intent_count"]!=2
-                 or r["prior_verified_nontrade_count"]!=1
-                 or r["signal_id"]==756)
+                 or r["signal_id"]==756
+                 or not (
+                     (r["prior_verified_nontrade_count"]==1
+                      and r.get("retired_history_count",0)==0)
+                     or
+                     (r["prior_verified_nontrade_count"]==0
+                      and r.get("retired_history_count",0)==1)
+                 ))
         )
-        or r["slot_count"] not in (1,2)
+        or (
+            r["slot_count"]==3
+            and (r["intent_count"]!=3
+                 or r["prior_verified_nontrade_count"]!=1
+                 or r.get("retired_history_count",0)!=1)
+        )
+        or r["slot_count"] not in (1,2,3)
         or type(r["intent_count"]) is not int
         or type(r["claim_count"]) is not int
-        or r["claim_count"]!=(1 if claimed else 0)
+        or r.get("retired_claim_count",0)!=r.get("retired_history_count",0)
+        or r["claim_count"]!=(
+            r.get("retired_claim_count",0)+(1 if claimed else 0)
+        )
         or any(
             type(r[name]) is not int or r[name]!=0
             for name in (

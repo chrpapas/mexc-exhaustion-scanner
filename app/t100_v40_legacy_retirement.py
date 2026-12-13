@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
@@ -57,6 +58,11 @@ FAILURE_PREFIX = "V40_LEGACY_RETIRED_"
 # Same account-wide journal lock as reservations, dispatch claims and TAG756
 # recovery; a distinct retirement-only key would not exclude those writers.
 ACCOUNT_LOCK = "SELECT pg_try_advisory_xact_lock(10040,31)"
+# Same key as GuardianIncidentOutbox.acquire_singleton(). Acquire the session
+# lock BEFORE BEGIN so the archival REPEATABLE READ snapshot is established
+# only after the incident writer is excluded.
+GUARDIAN_SINGLETON_LOCK = "SELECT pg_try_advisory_lock(110035,100225)"
+GUARDIAN_SINGLETON_UNLOCK = "SELECT pg_advisory_unlock(110035,100225)"
 MAX_ARCHIVE_ROWS = 512
 
 STATUS_PREVIEW_ELIGIBLE = "V40_EUL789_RETIREMENT_PREVIEW_ELIGIBLE_READONLY"
@@ -192,7 +198,7 @@ RETURNING retirement_id
 """
 _CONSISTENCY_SQL = """
 SELECT r.retirement_id,r.signal_id,r.external_oid,r.classification,
-       r.evidence_sha256,r.evidence,r.epoch_id,
+       r.evidence_sha256,r.evidence,r.epoch_id,r.applied_at,
        e.status AS epoch_status,e.activated_at,e.reason AS epoch_reason,
        e.live_execution_activated_at,
        (e.activated_at<=clock_timestamp()) AS not_future,
@@ -237,6 +243,10 @@ WHERE scope_sha256=$1
 _LIVE_GUARDIAN_OUTBOX_SQL = """
 SELECT seq,scope_sha256,code,severity,created_at
 FROM public.t100_guardian_incident_outbox
+WHERE scope_sha256=$1
+"""
+_LIVE_GUARDIAN_OUTBOX_COUNT_SQL = """
+SELECT count(*)::int FROM public.t100_guardian_incident_outbox
 WHERE scope_sha256=$1
 """
 
@@ -436,6 +446,7 @@ def _apply_report(
     readback: Mapping[str, Any] | None = None,
     archived: Mapping[str, int] | None = None,
     database_writes: int = 0,
+    retirement_failure_predicate: str | None = None,
 ) -> dict[str, Any]:
     return {
         "status": status,
@@ -448,11 +459,26 @@ def _apply_report(
         "archived_rows": dict(archived or {}),
         "archived_rows_total": sum((archived or {}).values()),
         "guardian_latch_reset": False,
+        "retirement_failure_predicate": retirement_failure_predicate,
         "entry_allowed": False,
         "live_authorization": False,
         "mexc_posts": 0,
         "database_writes": database_writes,
     }
+
+
+@asynccontextmanager
+async def _archival_write_transaction(conn: Any):
+    """Exclude the incident writer before taking the archival snapshot."""
+    if await conn.fetchval(GUARDIAN_SINGLETON_LOCK) is not True:
+        raise LegacyRetirementHalted(
+            "EUL789_RETIREMENT_GUARDIAN_LOCK_BUSY"
+        )
+    try:
+        async with conn.transaction(isolation="repeatable_read"):
+            yield
+    finally:
+        await conn.fetchval(GUARDIAN_SINGLETON_UNLOCK)
 
 
 async def apply_eul789_retirement(
@@ -518,7 +544,7 @@ async def apply_eul789_retirement(
     stage = "SQL_WRITE_TRANSACTION"
     try:
         async with pool.acquire() as conn:
-            async with conn.transaction(isolation="repeatable_read"):
+            async with _archival_write_transaction(conn):
                 await conn.execute("SET LOCAL lock_timeout='5s'")
                 await conn.execute("SET LOCAL statement_timeout='30s'")
                 if (
@@ -578,6 +604,28 @@ async def apply_eul789_retirement(
                 if lease is not None and lease["expired"] is not True:
                     raise LegacyRetirementHalted(
                         "EUL789_RETIREMENT_EXECUTOR_LEASE_UNEXPIRED"
+                    )
+                # The forensic SQL transaction and the two signed venue passes
+                # are intentionally separate from this write snapshot. Refuse
+                # any guardian/lease cardinality drift instead of committing an
+                # archive whose cardinality contradicts its own evidence.
+                forensic_sql=forensic["evidence"]["sql"]
+                forensic_guardian=forensic_sql["guardian"]
+                forensic_lease=forensic_sql["lease"]
+                guardian_now=await conn.fetchrow(
+                    _LIVE_GUARDIAN_SQL,ACTIVE_REVIEWED_SCOPE,
+                )
+                outbox_now=await conn.fetchval(
+                    _LIVE_GUARDIAN_OUTBOX_COUNT_SQL,ACTIVE_REVIEWED_SCOPE,
+                )
+                if (
+                    (guardian_now is not None)
+                        is not forensic_guardian["present"]
+                    or outbox_now!=forensic_guardian["outbox_rows"]
+                    or (lease is not None) is not forensic_lease["present"]
+                ):
+                    raise LegacyRetirementHalted(
+                        "EUL789_RETIREMENT_GUARDIAN_OR_LEASE_CHANGED_SINCE_FORENSIC"
                     )
                 stage = "EPOCH_AND_RETIREMENT"
                 # The parent retirement must exist before archive rows can
@@ -756,6 +804,15 @@ async def apply_eul789_retirement(
             raise LegacyRetirementHalted(
                 "EUL789_RETIREMENT_POST_COMMIT_READBACK_MISSING"
             )
+        consistency=await read_eul789_retirement_consistency(pool)
+        if consistency.get("verified") is not True:
+            return _apply_report(
+                status=STATUS_APPLY_REFUSED,
+                reason="EUL789_RETIREMENT_POST_COMMIT_CONSISTENCY_UNVERIFIED",
+                forensic=forensic,readback=readback,archived=archived,
+                database_writes=None,
+                retirement_failure_predicate=consistency.get("failure_predicate"),
+            )
         return _apply_report(
             status=STATUS_APPLIED,
             reason="ARCHIVED_RELEASED_AND_EPOCH_BOUNDARY_ESTABLISHED",
@@ -815,6 +872,67 @@ FROM unnest($1::text[]) AS name
 """
 
 
+RETIREMENT_FAILURE_PREDICATES = frozenset({
+    "GUARDIAN_ROLE_FLAG_TYPE",
+    "RESTRICTED_ROLE_OR_DATABASE",
+    "READ_ONLY_OR_ISOLATION",
+    "RETIREMENT_TABLE_MISSING",
+    "GUARDIAN_SELECT_ONLY_GRANTS",
+    "RETIREMENT_CARDINALITY",
+    "RETIREMENT_IDENTITY_OR_EPOCH",
+    "CURRENT_RESERVATION_INTENT_OR_CLAIM_STATE",
+    "EVIDENCE_HASH_OR_ORIGIN",
+    "SQL_EVIDENCE_SHAPE",
+    "SQL_EVIDENCE_COUNTERS",
+    "GUARDIAN_OR_LEASE_EVIDENCE_SHAPE",
+    "COMPLETED_TRADE_RECONCILIATION",
+    "NONTRADE_RECONCILIATION_ABSENT",
+    "ARCHIVE_COUNT_MATCHES_ORIGINAL_EVIDENCE",
+    "ARCHIVE_ROW_HASH_OR_SOURCE_KEY",
+    "REQUIRED_ORIGINAL_ROWS_ARCHIVED",
+    "IMMUTABLE_DISPATCH_CLAIM_MATCHES_ARCHIVE",
+    "GUARDIAN_STATE_ARCHIVE_CONTINUITY",
+    "GUARDIAN_STATE_ARCHIVE_ABSENCE",
+    "GUARDIAN_OUTBOX_ARCHIVE_CONTINUITY",
+    "READ_EXCEPTION_ACQUIRE",
+    "READ_EXCEPTION_IDENTITY",
+    "READ_EXCEPTION_SCHEMA_OR_GRANTS",
+    "READ_EXCEPTION_RETIREMENT",
+    "READ_EXCEPTION_RECONCILIATION",
+    "READ_EXCEPTION_ARCHIVES",
+    "READ_EXCEPTION_CLAIM",
+    "READ_EXCEPTION_GUARDIAN",
+    "READ_EXCEPTION_OUTBOX",
+})
+
+
+def _consistency_failure(
+    result: dict[str, Any], predicate: str,
+) -> dict[str, Any]:
+    """Return one bounded predicate code, never a SQL/venue exception."""
+    if predicate not in RETIREMENT_FAILURE_PREDICATES:
+        raise ValueError("V40_RETIREMENT_FAILURE_PREDICATE_NOT_ALLOWLISTED")
+    result["failure_predicate"] = predicate
+    return result
+
+
+def retirement_proof_verified(proof: Any) -> bool:
+    """Shared strict check for callers consuming the independent proof."""
+    return (
+        type(proof) is dict
+        and proof.get("status") == STATUS_VERIFIED
+        and proof.get("verified") is True
+        and proof.get("failure_predicate") is None
+        and proof.get("claim_and_guardian_archives_intact") is True
+        and proof.get("epoch_current") is True
+        and proof.get("live_execution_activated") is False
+        and proof.get("entry_allowed") is False
+        and proof.get("live_authorization") is False
+        and proof.get("mexc_posts") == 0
+        and proof.get("database_writes") == 0
+    )
+
+
 async def read_eul789_retirement_consistency(
     pool: Any, *, guardian_role: bool = False,
 ) -> dict[str, Any]:
@@ -832,37 +950,52 @@ async def read_eul789_retirement_consistency(
         "epoch_current": False,
         "claim_and_guardian_archives_intact": False,
         "live_execution_activated": None,
+        "classification": None,
+        "accounting_status": None,
+        "failure_predicate": "READ_EXCEPTION_ACQUIRE",
         "entry_allowed": False,
         "live_authorization": False,
         "mexc_posts": 0,
         "database_writes": 0,
     }
     if type(guardian_role) is not bool:
-        return result
+        return _consistency_failure(result, "GUARDIAN_ROLE_FLAG_TYPE")
     from app.t100_v40_guardian_ledger_reader import V40_GUARDIAN_READER_ROLE
     expected_role = V40_GUARDIAN_READER_ROLE if guardian_role else TARGET_ROLE
+    stage = "ACQUIRE"
     try:
         async with pool.acquire() as conn:
             async with conn.transaction(
                 isolation="repeatable_read", readonly=True,
             ):
+                stage = "IDENTITY"
                 if (
                     await conn.fetchval("SELECT current_user") != expected_role
                     or await conn.fetchval("SELECT current_database()")
                     != EXPECTED_DATABASE
-                    or await conn.fetchval(
+                ):
+                    return _consistency_failure(
+                        result, "RESTRICTED_ROLE_OR_DATABASE",
+                    )
+                if (
+                    await conn.fetchval(
                         "SELECT current_setting('transaction_read_only')"
                     ) != "on"
                     or await conn.fetchval(
                         "SELECT current_setting('transaction_isolation')"
                     ) != "repeatable read"
                 ):
-                    return result
+                    return _consistency_failure(
+                        result, "READ_ONLY_OR_ISOLATION",
+                    )
+                stage = "SCHEMA_OR_GRANTS"
                 if await conn.fetchval(
                     "SELECT to_regclass('public.t100_v40_legacy_retirements')"
                     " IS NOT NULL"
                 ) is not True:
-                    return result
+                    return _consistency_failure(
+                        result, "RETIREMENT_TABLE_MISSING",
+                    )
                 if guardian_role:
                     grants = await conn.fetch(
                         _RETIREMENT_GUARDIAN_PRIV_SQL,
@@ -876,17 +1009,23 @@ async def read_eul789_retirement_consistency(
                             for row in grants
                         )
                     ):
-                        return result
+                        return _consistency_failure(
+                            result, "GUARDIAN_SELECT_ONLY_GRANTS",
+                        )
+                stage = "RETIREMENT"
                 rows = await conn.fetch(_CONSISTENCY_SQL)
                 result["retirements"] = len(rows)
                 if len(rows) != 1:
-                    return result
+                    return _consistency_failure(
+                        result, "RETIREMENT_CARDINALITY",
+                    )
                 row = rows[0]
                 result["epoch_current"] = row["epoch_status"] == "CURRENT"
                 result["live_execution_activated"] = (
                     row["live_execution_activated_at"] is not None
                 )
                 classification = row["classification"]
+                result["classification"] = classification
                 expected_intent = (
                     "REVIEW" if classification == PROVEN_NONTRADE
                     else "CLOSED" if classification == PROVEN_COMPLETED_TRADE
@@ -901,14 +1040,21 @@ async def read_eul789_retirement_consistency(
                     or row["epoch_reason"] != EPOCH_REASON
                     or row["not_future"] is not True
                     or row["boundary_not_after_archive"] is not True
-                    or row["slot_state"] != "RELEASED"
+                ):
+                    return _consistency_failure(
+                        result, "RETIREMENT_IDENTITY_OR_EPOCH",
+                    )
+                if (
+                    row["slot_state"] != "RELEASED"
                     or row["intent_state"] != expected_intent
                     or row["failure_reason"]
                     != _failure_reason(classification, row["evidence_sha256"])
                     or row["claim_state"] != "POST_POSSIBLE_UNRESOLVED"
                     or row["claim_oid"] != OID
                 ):
-                    return result
+                    return _consistency_failure(
+                        result, "CURRENT_RESERVATION_INTENT_OR_CLAIM_STATE",
+                    )
                 evidence = _json_object(row["evidence"])
                 if (
                     evidence is None
@@ -918,10 +1064,12 @@ async def read_eul789_retirement_consistency(
                     or evidence.get("external_oid_sha256")
                     != hashlib.sha256(OID.encode()).hexdigest()
                 ):
-                    return result
+                    return _consistency_failure(
+                        result, "EVIDENCE_HASH_OR_ORIGIN",
+                    )
                 sql = evidence.get("sql")
                 if type(sql) is not dict or sql.get("status") != "OK":
-                    return result
+                    return _consistency_failure(result, "SQL_EVIDENCE_SHAPE")
                 counts = sql.get("counts")
                 guardian = sql.get("guardian")
                 lease = sql.get("lease")
@@ -930,7 +1078,7 @@ async def read_eul789_retirement_consistency(
                     or type(guardian) is not dict
                     or type(lease) is not dict
                 ):
-                    return result
+                    return _consistency_failure(result, "SQL_EVIDENCE_SHAPE")
                 count_keys = (
                     "checkpoints", "revisions", "fill_sets", "fills",
                     "stop_amendments", "final_accounting",
@@ -939,7 +1087,9 @@ async def read_eul789_retirement_consistency(
                     type(counts.get(key)) is not int or counts[key] < 0
                     for key in count_keys
                 ):
-                    return result
+                    return _consistency_failure(
+                        result, "SQL_EVIDENCE_COUNTERS",
+                    )
                 guardian_present = guardian.get("present")
                 outbox_rows = guardian.get("outbox_rows")
                 if (
@@ -947,9 +1097,16 @@ async def read_eul789_retirement_consistency(
                     or type(outbox_rows) is not int or outbox_rows < 0
                     or type(lease.get("present")) is not bool
                 ):
-                    return result
+                    return _consistency_failure(
+                        result, "GUARDIAN_OR_LEASE_EVIDENCE_SHAPE",
+                    )
+                stage = "RECONCILIATION"
                 reconciliation = await conn.fetchrow(
                     _COMPLETED_RECONCILIATION_SQL, row["retirement_id"],
+                )
+                result["accounting_status"] = (
+                    reconciliation["accounting_status"]
+                    if reconciliation is not None else None
                 )
                 if classification == PROVEN_COMPLETED_TRADE:
                     details = evidence.get("details")
@@ -992,21 +1149,21 @@ async def read_eul789_retirement_consistency(
                         or str((venue.get("closed_position") or {}).get("positionId"))
                         != details.get("position_id")
                     ):
-                        return result
+                        return _consistency_failure(
+                            result, "COMPLETED_TRADE_RECONCILIATION",
+                        )
                 elif reconciliation is not None:
-                    return result
-                expected_archives = (
-                    3 + sum(counts[key] for key in count_keys)
-                    + int(lease["present"]) + int(guardian_present) + outbox_rows
-                )
+                    return _consistency_failure(
+                        result, "NONTRADE_RECONCILIATION_ABSENT",
+                    )
+                stage = "ARCHIVES"
                 archives = await conn.fetch(
                     _ARCHIVE_HASH_SQL, row["retirement_id"],
                 )
-                if (
-                    len(archives) != expected_archives
-                    or row["archive_count"] != expected_archives
-                ):
-                    return result
+                if row["archive_count"] != len(archives):
+                    return _consistency_failure(
+                        result, "ARCHIVE_COUNT_MATCHES_ORIGINAL_EVIDENCE",
+                    )
                 archived: dict[tuple[str, str], dict[str, Any]] = {}
                 for item in archives:
                     data = _json_object(item["row_data"])
@@ -1016,8 +1173,40 @@ async def read_eul789_retirement_consistency(
                         or _digest(data) != item["row_sha256"]
                         or _source_pk(table, data) != item["source_pk"]
                     ):
-                        return result
+                        return _consistency_failure(
+                            result, "ARCHIVE_ROW_HASH_OR_SOURCE_KEY",
+                        )
                     archived[(table, item["source_pk"])] = data
+                table_counts={table:0 for table in _ARCHIVE_TABLES}
+                for table,_ in archived:
+                    table_counts[table]+=1
+                expected_table_counts={
+                    "public.t100_live_v40_slot_reservations":1,
+                    "public.t100_live_order_intents":1,
+                    "public.t100_live_v40_dispatch_claims":1,
+                    "public.t100_live_position_checkpoints":counts["checkpoints"],
+                    "public.t100_live_position_checkpoint_revisions":counts["revisions"],
+                    "public.t100_live_order_fill_sets":counts["fill_sets"],
+                    "public.t100_live_order_fills":counts["fills"],
+                    "public.t100_live_stop_amendments":counts["stop_amendments"],
+                    "public.t100_live_final_position_accounting":counts["final_accounting"],
+                    "public.t100_live_executor_leases":int(lease["present"]),
+                    "public.t100_guardian_incident_state":int(guardian_present),
+                }
+                archived_outbox_count=table_counts[
+                    "public.t100_guardian_incident_outbox"
+                ]
+                if (
+                    any(table_counts[table]!=expected
+                        for table,expected in expected_table_counts.items())
+                    or archived_outbox_count<outbox_rows
+                    or len(archives)!=(
+                        sum(expected_table_counts.values())+archived_outbox_count
+                    )
+                ):
+                    return _consistency_failure(
+                        result, "ARCHIVE_COUNT_MATCHES_ORIGINAL_EVIDENCE",
+                    )
                 required = (
                     ("public.t100_live_v40_slot_reservations", str(SIGNAL_ID)),
                     ("public.t100_live_order_intents", None),
@@ -1025,12 +1214,17 @@ async def read_eul789_retirement_consistency(
                 )
                 for table, key in required:
                     if key is not None and (table, key) not in archived:
-                        return result
+                        return _consistency_failure(
+                            result, "REQUIRED_ORIGINAL_ROWS_ARCHIVED",
+                        )
                 if not any(
                     table == "public.t100_live_order_intents"
                     for table, _ in archived
                 ):
-                    return result
+                    return _consistency_failure(
+                        result, "REQUIRED_ORIGINAL_ROWS_ARCHIVED",
+                    )
+                stage = "CLAIM"
                 claim_key = (
                     "public.t100_live_v40_dispatch_claims", str(SIGNAL_ID),
                 )
@@ -1040,17 +1234,32 @@ async def read_eul789_retirement_consistency(
                     or _digest(dict(live_claim))
                     != _digest(archived[claim_key])
                 ):
-                    return result
-                guardian_key = (
-                    "public.t100_guardian_incident_state", ACTIVE_REVIEWED_SCOPE,
-                )
+                    return _consistency_failure(
+                        result, "IMMUTABLE_DISPATCH_CLAIM_MATCHES_ARCHIVE",
+                    )
+                # Bind continuity to the scope captured in the immutable
+                # archive, never to whichever guardian generation is active
+                # after a reviewed operational recovery.
+                stage = "GUARDIAN"
+                state_archives = [
+                    (key, data) for (table, key), data in archived.items()
+                    if table == "public.t100_guardian_incident_state"
+                ]
                 if guardian_present:
-                    original = archived.get(guardian_key)
+                    if len(state_archives) != 1:
+                        return _consistency_failure(
+                            result, "GUARDIAN_STATE_ARCHIVE_CONTINUITY",
+                        )
+                    guardian_key, original = state_archives[0]
+                    if original.get("scope_sha256") != guardian_key:
+                        return _consistency_failure(
+                            result, "GUARDIAN_STATE_ARCHIVE_CONTINUITY",
+                        )
                     live = await conn.fetchrow(
-                        _LIVE_GUARDIAN_SQL, ACTIVE_REVIEWED_SCOPE,
+                        _LIVE_GUARDIAN_SQL, guardian_key,
                     )
                     if (
-                        original is None or live is None
+                        live is None
                         or type(original.get("revision")) is not int
                         or type(live["revision"]) is not int
                         or live["revision"] < original["revision"]
@@ -1059,29 +1268,83 @@ async def read_eul789_retirement_consistency(
                             and live["critical_latched"] is not True
                         )
                     ):
-                        return result
-                elif guardian_key in archived:
-                    return result
-                live_outbox = await conn.fetch(
-                    _LIVE_GUARDIAN_OUTBOX_SQL, ACTIVE_REVIEWED_SCOPE,
+                        return _consistency_failure(
+                            result, "GUARDIAN_STATE_ARCHIVE_CONTINUITY",
+                        )
+                elif state_archives:
+                    return _consistency_failure(
+                        result, "GUARDIAN_STATE_ARCHIVE_ABSENCE",
+                    )
+                stage = "OUTBOX"
+                archived_outbox = [
+                    (key, original)
+                    for (table, key), original in archived.items()
+                    if table == "public.t100_guardian_incident_outbox"
+                ]
+                if any(type(original.get("seq")) is not int
+                       for _, original in archived_outbox):
+                    return _consistency_failure(
+                        result, "GUARDIAN_OUTBOX_ARCHIVE_CONTINUITY",
+                    )
+                guardian_scope=(
+                    guardian_key if guardian_present else None
                 )
+                archived_scopes={
+                    original.get("scope_sha256")
+                    for _,original in archived_outbox
+                }
+                if (
+                    any(type(scope) is not str or not scope
+                        for scope in archived_scopes)
+                    or len(archived_scopes)>1
+                    or (
+                        guardian_scope is not None
+                        and archived_scopes-{guardian_scope}
+                    )
+                ):
+                    return _consistency_failure(
+                        result, "GUARDIAN_OUTBOX_ARCHIVE_CONTINUITY",
+                    )
+                if guardian_scope is None and archived_scopes:
+                    guardian_scope=next(iter(archived_scopes))
+                live_outbox = await conn.fetch(
+                    _LIVE_GUARDIAN_OUTBOX_SQL,guardian_scope,
+                ) if guardian_scope is not None else []
                 live_by_seq = {str(item["seq"]): item for item in live_outbox}
-                for (table, key), original in archived.items():
-                    if table != "public.t100_guardian_incident_outbox":
-                        continue
+                archived_keys={key for key,_ in archived_outbox}
+                for key, original in archived_outbox:
                     live = live_by_seq.get(key)
                     if live is None:
-                        return result
+                        return _consistency_failure(
+                            result, "GUARDIAN_OUTBOX_ARCHIVE_CONTINUITY",
+                        )
                     for field in (
                         "seq", "scope_sha256", "code", "severity", "created_at",
                     ):
                         if _canonical(live[field]) != _canonical(
                             original.get(field)
                         ):
-                            return result
+                            return _consistency_failure(
+                                result, "GUARDIAN_OUTBOX_ARCHIVE_CONTINUITY",
+                            )
+                # Rows created by later guardian cycles are allowed. Every
+                # incident already present at the archival timestamp must be
+                # archived exactly once, including a transition that raced the
+                # earlier forensic snapshot.
+                required_incident_keys={
+                    str(item["seq"]) for item in live_outbox
+                    if item["created_at"]<=row["applied_at"]
+                }
+                if required_incident_keys!=archived_keys:
+                    return _consistency_failure(
+                        result, "GUARDIAN_OUTBOX_ARCHIVE_CONTINUITY",
+                    )
                 result["claim_and_guardian_archives_intact"] = True
                 result["verified"] = True
                 result["status"] = STATUS_VERIFIED
+                result["failure_predicate"] = None
                 return result
     except Exception:
-        return result
+        return _consistency_failure(
+            result, "READ_EXCEPTION_" + stage,
+        )

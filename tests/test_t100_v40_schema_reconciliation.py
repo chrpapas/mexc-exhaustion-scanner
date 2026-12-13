@@ -27,7 +27,8 @@ from tests.v40_schema_catalog import apply_steps, create_login_roles, generate
 UNRECORDED = [s for s in ordered_steps()
               if s in OLDER_CREATE_ONLY_ADOPTION
               or (s[:3].isdigit() and "031" <= s[:3] <= "047")]
-ABSENT = [s for s in ordered_steps() if s[:3] in ("048", "049", "050", "051", "052", "053")]
+ABSENT = [s for s in ordered_steps()
+          if s[:3] in ("048", "049", "050", "051", "052", "053", "054")]
 
 
 @pytest.mark.asyncio
@@ -49,10 +50,23 @@ async def test_expected_catalog_is_current():
         and value == "grantable=false"
         for key, value in grants.items()
     )
+    accounting = expected["steps"][
+        "054_v40_guardian_retirement_monitoring_grants.sql"
+    ]["items"]
+    assert accounting == {
+        "grant:t100_live_final_position_accounting|"
+        "t100_v40_guardian_reader|SELECT": "grantable=false",
+        "grant:t100_live_executor_leases|"
+        "t100_v40_guardian_reader|SELECT": "grantable=false",
+        "grant:t100_live_vol30_parents|"
+        "t100_v40_guardian_reader|SELECT": "grantable=false",
+        "grant:t100_live_vol30_children|"
+        "t100_v40_guardian_reader|SELECT": "grantable=false",
+    }
 
 
 async def _production_like(conn):
-    """Objects of reviewed 027..047 present but unrecorded; 048..051 absent."""
+    """Reviewed 027..047 present but unrecorded; later steps absent."""
     await create_login_roles(conn)
     steps = ordered_steps()
     await apply_steps(conn, [s for s in steps if s not in ABSENT])
@@ -96,6 +110,76 @@ async def test_unrecorded_present_objects_are_adopted_and_absent_applied_once():
         step = next(s for s in drift["steps"]
                     if s["step"] == "050_v40_native_stop_fills.sql")
         assert (step["status"], step["action"]) == ("RECORDED_DRIFT", "HALT")
+    finally:
+        await conn.close()
+        await reset_public_schema()
+
+
+@pytest.mark.asyncio
+async def test_verified_through053_applies_only054():
+    await reset_public_schema()
+    conn = await _owner()
+    try:
+        await create_login_roles(conn)
+        await apply_steps(conn,ordered_steps())
+        # Production may already have final-accounting SELECT while the staged
+        # grants are absent. Only this idempotent GRANT-only step may APPLY
+        # from that subset-present state; conflicting privileges still HALT.
+        await conn.execute(
+            "REVOKE SELECT ON public.t100_live_executor_leases,"
+            "public.t100_live_vol30_parents,public.t100_live_vol30_children "
+            "FROM t100_v40_guardian_reader"
+        )
+        await conn.execute(
+            "DELETE FROM schema_migrations WHERE filename=$1",
+            "054_v40_guardian_retirement_monitoring_grants.sql",
+        )
+        before=await verify(conn)
+        actions={p["step"]:p["action"] for p in before["plan"]}
+        assert actions=={
+            "054_v40_guardian_retirement_monitoring_grants.sql":"APPLY",
+        }
+        step=next(s for s in before["steps"]
+                  if s["step"]=="054_v40_guardian_retirement_monitoring_grants.sql")
+        assert step["status"]=="PARTIAL"
+        done=await apply(conn)
+        assert [e["step"] for e in done["executed"]]==[
+            "054_v40_guardian_retirement_monitoring_grants.sql",
+        ]
+        assert done["verified"] is True
+        assert (await apply(conn))["executed"]==[]
+    finally:
+        await conn.close()
+        await reset_public_schema()
+
+
+@pytest.mark.asyncio
+async def test_054_conflicting_grant_option_still_halts():
+    await reset_public_schema()
+    conn=await _owner()
+    try:
+        await create_login_roles(conn)
+        await apply_steps(conn,ordered_steps())
+        await conn.execute(
+            "GRANT SELECT ON public.t100_live_final_position_accounting "
+            "TO t100_v40_guardian_reader WITH GRANT OPTION"
+        )
+        await conn.execute(
+            "REVOKE SELECT ON public.t100_live_executor_leases "
+            "FROM t100_v40_guardian_reader"
+        )
+        await conn.execute(
+            "DELETE FROM schema_migrations WHERE filename=$1",
+            "054_v40_guardian_retirement_monitoring_grants.sql",
+        )
+        before=await verify(conn)
+        step=next(s for s in before["steps"]
+                  if s["step"]=="054_v40_guardian_retirement_monitoring_grants.sql")
+        assert step["status"]=="PARTIAL" and step["action"]=="HALT"
+        done=await apply(conn)
+        assert done["verified"] is False
+        assert not any(e["step"]=="054_v40_guardian_retirement_monitoring_grants.sql"
+                       for e in done["executed"])
     finally:
         await conn.close()
         await reset_public_schema()

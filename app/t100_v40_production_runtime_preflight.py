@@ -263,7 +263,10 @@ async def run_production_preflight(
             pool=pools["writer"], client=client,
         ).inspect(integrated_open_positions=open_count)
         legacy_ok = legacy.verified is True
-        legacy_diagnostics = (legacy.status, legacy.operator_action)
+        legacy_diagnostics = (legacy.status, legacy.operator_action) + (
+            (legacy.legacy_retirement_failure_predicate,)
+            if legacy.legacy_retirement_failure_predicate else ()
+        )
         events = V40PositionEventChannel(
             api_key=env["MEXC_API_KEY"], api_secret=env["MEXC_API_SECRET"],
             window_seconds=5.0,
