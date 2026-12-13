@@ -390,6 +390,8 @@ design.
 
 ### Independent live-release prerequisites (remain closed)
 
+The controlled production validation sequence, validation artifact and exact
+pass/fail criteria are consolidated in `docs/V40_PRODUCTION_VALIDATION.md`.
 Real-money execution is outside this handover. It requires fresh MEXC behavior
 evidence for multiple native stops, per-child stop amendment/cancel semantics,
 partial fills and price protection, history/funding pagination and private

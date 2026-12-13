@@ -7,9 +7,10 @@ observed account/journal and exact-lot plan. Missing, expired, malformed or
 contradictory input always returns ``None``. This module never sends an order.
 
 The repository's release, adapter and native-stop certification constants are
-still independently enforced by ``t100_live_authorization``. Consequently no
-artifact or environment flag can activate trading while those remain
-uncertified.
+still independently enforced for normal production by
+``t100_live_authorization``. A separate, strictly bound supervised-validation
+artifact may authorize only the first evidence-gathering lifecycle; it cannot
+promote the normal release or certify its deferred production outcomes.
 """
 from __future__ import annotations
 
@@ -39,6 +40,15 @@ from app.t100_v40_render_four_slot_portfolio_worker import portfolio_execution_c
 EVIDENCE_PATH_KEY = "T100_V40_PORTFOLIO_RELEASE_EVIDENCE_PATH"
 EVIDENCE_DIGEST_KEY = "T100_V40_PORTFOLIO_RELEASE_EVIDENCE_SHA256"
 EVIDENCE_SCHEMA = "t100-v40-four-slot-release-evidence/v1"
+VALIDATION_SCHEMA = "t100-v40-four-slot-supervised-validation-evidence/v1"
+_VALIDATION_FIELDS = (
+    "native_attached_market_stop_request_contract_reviewed",
+    "supervised_first_full_portfolio_validation",
+)
+_VALIDATION_LIMIT_FIELDS = (
+    "approved_signal_ids", "max_open_positions",
+    "max_portfolio_gross_after_entry_usdt",
+)
 _MAX_ARTIFACT_BYTES = 65536
 _MAX_TTL_SECONDS = 86400
 _STATIC_FIELDS = (
@@ -121,7 +131,7 @@ def load_release_artifact(
     }
     if type(document) is not dict or set(document) != required:
         raise V40ReleaseArtifactHalted("artifact_schema_invalid")
-    if document["schema"] != EVIDENCE_SCHEMA:
+    if document["schema"] not in (EVIDENCE_SCHEMA,VALIDATION_SCHEMA):
         raise V40ReleaseArtifactHalted("artifact_schema_version_invalid")
     runtime_commit = env.get("RENDER_GIT_COMMIT") or env.get("T100_V40_CODE_REVISION")
     if (
@@ -150,11 +160,17 @@ def load_release_artifact(
     ):
         raise V40ReleaseArtifactHalted("artifact_authorization_window_invalid")
     evidence = document["evidence"]
-    if type(evidence) is not dict or set(evidence) != set(_STATIC_FIELDS) | {
+    expected_evidence_fields=set(_STATIC_FIELDS)|{
         "modeled_sl75_stress_collateral_surplus_usdt",
-    }:
+    }
+    if document["schema"]==VALIDATION_SCHEMA:
+        expected_evidence_fields.update(_VALIDATION_FIELDS+_VALIDATION_LIMIT_FIELDS)
+    if type(evidence) is not dict or set(evidence) != expected_evidence_fields:
         raise V40ReleaseArtifactHalted("artifact_evidence_fields_invalid")
-    if any(type(evidence.get(name)) is not bool for name in _STATIC_FIELDS):
+    boolean_fields=_STATIC_FIELDS+(
+        _VALIDATION_FIELDS if document["schema"]==VALIDATION_SCHEMA else ()
+    )
+    if any(type(evidence.get(name)) is not bool for name in boolean_fields):
         raise V40ReleaseArtifactHalted("artifact_evidence_boolean_invalid")
     try:
         surplus = D(str(evidence["modeled_sl75_stress_collateral_surplus_usdt"]))
@@ -162,8 +178,20 @@ def load_release_artifact(
         raise V40ReleaseArtifactHalted("artifact_stress_surplus_invalid") from None
     if not surplus.is_finite() or surplus <= 0:
         raise V40ReleaseArtifactHalted("artifact_stress_surplus_invalid")
-    return {**document, "evidence": {**evidence,
-            "modeled_sl75_stress_collateral_surplus_usdt": surplus}}
+    converted={**evidence,
+        "modeled_sl75_stress_collateral_surplus_usdt": surplus,
+    }
+    if document["schema"]==VALIDATION_SCHEMA:
+        try:
+            gross_limit=D(str(evidence["max_portfolio_gross_after_entry_usdt"]))
+        except (InvalidOperation,ValueError,KeyError):
+            raise V40ReleaseArtifactHalted(
+                "artifact_validation_scope_invalid"
+            ) from None
+        if not gross_limit.is_finite() or gross_limit<=0:
+            raise V40ReleaseArtifactHalted("artifact_validation_scope_invalid")
+        converted["max_portfolio_gross_after_entry_usdt"]=gross_limit
+    return {**document, "evidence": converted}
 
 
 def review_release_artifact(
@@ -180,12 +208,47 @@ def review_release_artifact(
         return V40ReleaseArtifactReview(
             "V40_RELEASE_ARTIFACT_INVALID", failures=(code,),
         )
-    failures = tuple(
-        name for name in _STATIC_FIELDS if artifact["evidence"][name] is not True
+    validation=artifact["schema"]==VALIDATION_SCHEMA
+    evidence=artifact["evidence"]
+    deferred=(
+        frozenset({
+            "exact_native_market_stop_lifecycle_verified",
+            "live_liquidation_survival_through_sl75_verified",
+            "per_position_trailing_and_delayed_exit_verified",
+            "stop_amendment_terminal_reconciliation_verified",
+            "four_slot_positive_close_and_funding_reconciliation_verified",
+        })
+        if validation
+        and evidence["supervised_first_full_portfolio_validation"] is True
+        and evidence["operator_authorized_exact_full_portfolio_trial"] is True
+        else frozenset()
     )
+    failures = tuple(
+        name for name in _STATIC_FIELDS
+        if name not in deferred and evidence[name] is not True
+    )
+    if validation:
+        failures += tuple(
+            name for name in _VALIDATION_FIELDS if evidence[name] is not True
+        )
+        approved=evidence.get("approved_signal_ids")
+        max_slots=evidence.get("max_open_positions")
+        if (
+            type(approved) is not list or not 1<=len(approved)<=4
+            or any(type(signal) is not int or signal<=0 for signal in approved)
+            or len(set(approved))!=len(approved)
+            or type(max_slots) is not int or not 1<=max_slots<=4
+        ):
+            failures += ("approved_signal_ids","max_open_positions")
     return V40ReleaseArtifactReview(
-        "V40_RELEASE_ARTIFACT_VALID_NONAUTHORIZING" if not failures
-        else "V40_RELEASE_ARTIFACT_EVIDENCE_INCOMPLETE",
+        (
+            "V40_SUPERVISED_VALIDATION_ARTIFACT_VALID_NONAUTHORIZING"
+            if validation and not failures else
+            "V40_SUPERVISED_VALIDATION_ARTIFACT_INCOMPLETE"
+            if validation else
+            "V40_RELEASE_ARTIFACT_VALID_NONAUTHORIZING" if not failures
+            else "V40_RELEASE_ARTIFACT_EVIDENCE_INCOMPLETE"
+        ),
         verified=not failures, failures=failures,
     )
 
@@ -285,6 +348,34 @@ class V40ProductionPermitProvider:
             self._fail("V40_PRODUCTION_PERMIT_CURRENT_EVIDENCE_UNAVAILABLE")
             return None
         static = artifact["evidence"]
+        validation=artifact["schema"]==VALIDATION_SCHEMA
+        if validation:
+            review=review_release_artifact(
+                self.env,clock_s=self.clock_s,
+                allow_expired_for_management=management,
+            )
+            if review.verified is not True:
+                self._fail(
+                    "V40_SUPERVISED_VALIDATION_REVIEW_INCOMPLETE",
+                    *review.failures,
+                )
+                return None
+            if signal_id not in static["approved_signal_ids"]:
+                self._fail(
+                    "V40_SUPERVISED_VALIDATION_SIGNAL_NOT_APPROVED",
+                    "approved_signal_ids",
+                )
+                return None
+            if not management and (
+                type(projected_open_position_count_after_entry) is not int
+                or not 1<=projected_open_position_count_after_entry
+                    <=static["max_open_positions"]
+                or exchange_leverage_plan is None
+                or exchange_leverage_plan.portfolio_gross_after_entry_usdt
+                    >static["max_portfolio_gross_after_entry_usdt"]
+            ):
+                self._fail("V40_SUPERVISED_VALIDATION_SCOPE_EXCEEDED")
+                return None
         common = dict(
             full_account_signed_get_ownership_verified=account_ownership_verified is True,
             fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
@@ -317,11 +408,21 @@ class V40ProductionPermitProvider:
         try:
             if management:
                 open_count = await self._open_logical(signal_id, symbol)
+                if validation and not 1<=open_count<=static["max_open_positions"]:
+                    self._fail("V40_SUPERVISED_VALIDATION_SCOPE_EXCEEDED")
+                    return None
                 evidence = V40FourSlotManagementEvidence(
                     **common,
                     logical_position_and_signal_verified=open_count > 0,
                     risk_reducing_management_only_verified=True,
                     observed_open_position_count=open_count,
+                    supervised_first_full_portfolio_validation=validation,
+                    native_attached_market_stop_request_contract_reviewed=(
+                        static.get(
+                            "native_attached_market_stop_request_contract_reviewed",
+                            True,
+                        )
+                    ),
                 )
                 self.last_failures = evidence.failures()
                 permit = issue_v40_four_slot_management_permit(
@@ -356,6 +457,13 @@ class V40ProductionPermitProvider:
                         static["modeled_sl75_stress_collateral_surplus_usdt"]
                     ),
                     exchange_leverage_plan=exchange_leverage_plan,
+                    supervised_first_full_portfolio_validation=validation,
+                    native_attached_market_stop_request_contract_reviewed=(
+                        static.get(
+                            "native_attached_market_stop_request_contract_reviewed",
+                            True,
+                        )
+                    ),
                 )
                 self.last_failures = evidence.failures()
                 permit = issue_v40_four_slot_portfolio_permit(
@@ -373,6 +481,10 @@ class V40ProductionPermitProvider:
             self._fail("V40_PRODUCTION_PERMIT_CONTEXT_OR_SQL_INVALID")
             return None
         self.last_status = (
+            "V40_SUPERVISED_VALIDATION_MANAGEMENT_PERMIT_ISSUED"
+            if validation and management else
+            "V40_SUPERVISED_VALIDATION_ENTRY_PERMIT_ISSUED"
+            if validation else
             "V40_PRODUCTION_MANAGEMENT_PERMIT_ISSUED" if management
             else "V40_PRODUCTION_ENTRY_PERMIT_ISSUED"
         )

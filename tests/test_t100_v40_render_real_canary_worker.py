@@ -230,7 +230,7 @@ def test_emergency_watch_failure_never_marks_successful_live_execution(monkeypat
     ))==2
 
 
-def test_user_accepted_first_real_trial_does_not_fabricate_nonflat_or_alert_evidence():
+def test_user_acceptance_never_fabricates_any_review_attestation():
     env=valid_env()
     assert m.operator_requested_production_trial(env)==m.RELEASE_REVIEW
     assert not m.validate_live_worker_config(
@@ -239,10 +239,29 @@ def test_user_accepted_first_real_trial_does_not_fabricate_nonflat_or_alert_evid
     env[m.TRIAL_FLAG]="true"
     review=m.operator_requested_production_trial(env)
     assert review.production_first_trade_observation_waiver is True
+    assert review.operator_explicitly_authorized_first_canary is True
+    # Only operator acceptance is environment-derived. Every independent
+    # review field remains exactly as supplied by RELEASE_REVIEW.
+    assert review.code_revision_verified is False
     assert review.independent_nonflat_guardian_live_verified is False
     assert review.durable_incident_alert_delivery_verified is False
-    assert review.supervised_emergency_exit_runbook_verified is True
+    assert review.supervised_emergency_exit_runbook_verified is False
+    assert review.native_attached_market_stop_request_contract_reviewed is False
+    assert review.post_fill_get_and_journal_reconciliation_reviewed is False
+    result=m.validate_live_worker_config(env,review)
+    assert result.release_review_complete is False
+    assert not result.live_authorization and not result.entry_allowed
+
+
+def test_operator_acceptance_preserves_independently_reviewed_fields(monkeypatch):
+    monkeypatch.setattr(m,"RELEASE_REVIEW",approved())
+    env=valid_env()
+    env[m.TRIAL_FLAG]="true"
+    review=m.operator_requested_production_trial(env)
+    assert review.code_revision_verified is True
     assert review.native_attached_market_stop_request_contract_reviewed is True
+    assert review.post_fill_get_and_journal_reconciliation_reviewed is True
+    assert review.supervised_emergency_exit_runbook_verified is True
     result=m.validate_live_worker_config(env,review)
     assert result.release_review_complete is True
     assert not result.live_authorization and not result.entry_allowed

@@ -46,22 +46,18 @@ TRIAL_FLAG="T100_V40_FIRST_REAL_SIGNAL_PRODUCTION_TRIAL_ACCEPTED"
 def operator_requested_production_trial(
     env:Mapping[str,str],
 )->V40FirstCanaryReleaseReview:
-    """First genuine real trade validates venue outcomes instead of presuming them.
+    """Record operator risk acceptance, never manufacture review evidence.
 
-    Code/contract, durable persistence and emergency runbook have offline
-    review evidence (merged PRs #24-#32); the first nonflat/Discord outcome
-    remains explicitly UNVERIFIED, as requested by the operator. The flag
-    is an operator-risk choice, NOT an API capability or fake certification.
+    The flag authorizes only the first-trade observation waiver and the
+    operator's explicit risk choice. Code/contract/journal/emergency reviews
+    must arrive independently through RELEASE_REVIEW. In particular, an
+    environment boolean can never set those attestations to true.
     """
     if env.get(TRIAL_FLAG)!="true":
         return RELEASE_REVIEW
-    return V40FirstCanaryReleaseReview(
-        code_revision_verified=True,
-        native_attached_market_stop_request_contract_reviewed=True,
-        post_fill_get_and_journal_reconciliation_reviewed=True,
-        independent_nonflat_guardian_live_verified=False,
-        durable_incident_alert_delivery_verified=False,
-        supervised_emergency_exit_runbook_verified=True,
+    from dataclasses import replace
+    return replace(
+        RELEASE_REVIEW,
         operator_explicitly_authorized_first_canary=True,
         production_first_trade_observation_waiver=True,
     )

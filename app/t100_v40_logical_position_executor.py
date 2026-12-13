@@ -22,11 +22,11 @@ Lifecycle of a logical position (table t100_v40_logical_positions, migration
             stop): fail closed for an operator; never auto-retried
 
 Authorization is unchanged: every POST requires a typed portfolio permit
-accepted by ``require_certified_transport_permit`` (which, for this scope,
-requires the certified portfolio release, exchange adapter and native-stop
-amendment statuses) and bound to this logical position's signal and symbol.
-In this repository those statuses are uncertified, so production cannot
-reach any POST here.
+accepted by ``require_certified_transport_permit`` and bound to this logical
+position's signal and symbol. Normal production additionally requires the
+certified portfolio release, exchange adapter and native-stop statuses. Only
+the separate supervised-validation artifact may authorize initial evidence
+collection without promoting those normal release statuses.
 """
 from __future__ import annotations
 

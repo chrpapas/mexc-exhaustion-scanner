@@ -39,6 +39,27 @@ def _artifact():
     }
 
 
+def _validation_artifact():
+    document = _artifact()
+    document["schema"] = "t100-v40-four-slot-supervised-validation-evidence/v1"
+    for name in (
+        "exact_native_market_stop_lifecycle_verified",
+        "live_liquidation_survival_through_sl75_verified",
+        "per_position_trailing_and_delayed_exit_verified",
+        "stop_amendment_terminal_reconciliation_verified",
+        "four_slot_positive_close_and_funding_reconciliation_verified",
+    ):
+        document["evidence"][name] = False
+    document["evidence"].update({
+        "native_attached_market_stop_request_contract_reviewed": True,
+        "supervised_first_full_portfolio_validation": True,
+        "approved_signal_ids": [497],
+        "max_open_positions": 4,
+        "max_portfolio_gross_after_entry_usdt": "1000",
+    })
+    return document
+
+
 def _env_with_artifact(tmp_path, document=None):
     env = _live_env(RENDER_GIT_COMMIT=COMMIT)
     raw = json.dumps(document or _artifact(), sort_keys=True).encode()
@@ -304,3 +325,70 @@ async def test_management_permit_recovers_open_lot_but_cannot_enter(
             max_vol=D("10"), vol_unit=D("1"), price_tick=D("0.01"), leverage=3,
         )
     assert client.posts == []
+
+
+@pytest.mark.asyncio
+async def test_supervised_validation_defers_only_outcomes_and_marks_permit(tmp_path):
+    provider = _provider(_env_with_artifact(tmp_path, _validation_artifact()))
+    permit = await _entry(provider)
+    assert permit is not None, (provider.last_status, provider.last_failures)
+    assert permit.scope == authorization.V40_PORTFOLIO_SCOPE
+    assert permit.supervised_validation is True
+    assert permit.production_trial_accepted is False
+    assert permit.management_only is False
+    assert provider.last_status == "V40_SUPERVISED_VALIDATION_ENTRY_PERMIT_ISSUED"
+    assert authorization.require_certified_transport_permit(permit) is permit
+
+    managed = await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    )
+    assert managed is not None
+    assert managed.supervised_validation is True
+    assert managed.management_only is True
+    assert provider.last_status == "V40_SUPERVISED_VALIDATION_MANAGEMENT_PERMIT_ISSUED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", [
+    "native_attached_market_stop_request_contract_reviewed",
+    "supervised_first_full_portfolio_validation",
+    "operator_authorized_exact_full_portfolio_trial",
+])
+async def test_supervised_validation_never_omits_human_or_stop_review(tmp_path, field):
+    document = _validation_artifact()
+    document["evidence"][field] = False
+    provider = _provider(_env_with_artifact(tmp_path, document))
+    assert await _entry(provider) is None
+    assert provider.last_status == "V40_SUPERVISED_VALIDATION_REVIEW_INCOMPLETE"
+    assert field in provider.last_failures
+
+
+@pytest.mark.asyncio
+async def test_supervised_validation_still_requires_current_window_and_normal_release(tmp_path):
+    document = _validation_artifact()
+    document["expires_at"] = 140
+    provider = _provider(_env_with_artifact(tmp_path, document))
+    assert await _entry(provider) is None
+    assert "artifact_authorization_window_invalid" in provider.last_failures
+
+    ordinary = _artifact()
+    ordinary["evidence"]["exact_native_market_stop_lifecycle_verified"] = False
+    provider = _provider(_env_with_artifact(tmp_path, ordinary))
+    assert await _entry(provider) is None
+    assert "exact_native_market_stop_lifecycle_verified" in provider.last_failures
+
+
+@pytest.mark.asyncio
+async def test_supervised_validation_rejects_unapproved_signal_or_gross(tmp_path):
+    document = _validation_artifact()
+    document["evidence"]["approved_signal_ids"] = [999]
+    provider = _provider(_env_with_artifact(tmp_path, document))
+    assert await _entry(provider) is None
+    assert provider.last_status == "V40_SUPERVISED_VALIDATION_SIGNAL_NOT_APPROVED"
+
+    document = _validation_artifact()
+    document["evidence"]["max_portfolio_gross_after_entry_usdt"] = "1"
+    provider = _provider(_env_with_artifact(tmp_path, document))
+    assert await _entry(provider) is None
+    assert provider.last_status == "V40_SUPERVISED_VALIDATION_SCOPE_EXCEEDED"

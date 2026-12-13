@@ -11,6 +11,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.t100_v40_exchange_leverage_plan import V40CrossLeveragePlan
 
 from app import t100_live_guards
 from app.t100_live_guards import T100ExecutionControls
@@ -178,6 +182,9 @@ class LiveMutationPermit:
     production_trial_accepted: bool
     # Portfolio-only: permits recovery/exit/trim mutations, never a new entry.
     management_only: bool
+    # Separately approved first production validation. This is NOT a normal
+    # release marker and is issued only with independently bound evidence.
+    supervised_validation: bool = False
 
     def __init__(
         self,
@@ -192,6 +199,7 @@ class LiveMutationPermit:
         symbol: str | None = None,
         production_trial_accepted: bool = False,
         management_only: bool = False,
+        supervised_validation: bool = False,
     ) -> None:
         if _sentinel is not _PERMIT_SENTINEL:
             raise LiveAuthorizationHalted(
@@ -220,6 +228,7 @@ class LiveMutationPermit:
             self,"production_trial_accepted",production_trial_accepted,
         )
         object.__setattr__(self, "management_only", management_only)
+        object.__setattr__(self, "supervised_validation", supervised_validation)
 
 
 def issue_v40_supervised_canary_permit(
@@ -376,6 +385,7 @@ def require_live_mutation_permit(
             or re.fullmatch(r"[A-Z0-9]+_USDT",permit.symbol) is None
             or permit.symbol in ("BTC_USDT","ETH_USDT")
             or permit.production_trial_accepted is not False
+            or type(permit.supervised_validation) is not bool
         ):
             raise LiveAuthorizationHalted("V40_PORTFOLIO_SIGNAL_BOUND_PERMIT_INVALID")
     elif (
@@ -393,9 +403,10 @@ def require_certified_transport_permit(
     """Guard the final transport boundary, independent of caller evidence.
 
     An offline test can simulate a certified adapter by patching the module
-    constant, but a production adapter remains blocked while the repository's
-    status is NOT_IMPLEMENTED. This does not certify the adapter or itself
-    establish live permissions, leader fencing, or current account readiness.
+    constant, but normal production remains blocked while the repository's
+    status is NOT_IMPLEMENTED. A separately issued supervised-validation permit
+    is the sole exception and is checked again here; it never certifies the
+    adapter, normal release, leader fencing or current account readiness.
     """
     checked = require_live_mutation_permit(permit)
     if checked.scope==V40_CANARY_SCOPE:
@@ -409,12 +420,13 @@ def require_certified_transport_permit(
         ):
             raise LiveAuthorizationHalted("V40_CANARY_ADAPTER_NOT_RELEASED")
     elif checked.scope==V40_PORTFOLIO_SCOPE:
-        if V40_PORTFOLIO_RELEASE_STATUS!="CERTIFIED_LIVE":
-            raise LiveAuthorizationHalted("V40_PORTFOLIO_PRODUCTION_RELEASE_NOT_CERTIFIED")
-        if t100_live_guards.LIVE_ADAPTER_STATUS!="CERTIFIED":
-            raise LiveAuthorizationHalted("V40_PORTFOLIO_EXCHANGE_ADAPTER_NOT_CERTIFIED")
-        if t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS!="CERTIFIED":
-            raise LiveAuthorizationHalted("V40_PORTFOLIO_NATIVE_STOP_NOT_CERTIFIED")
+        if checked.supervised_validation is not True:
+            if V40_PORTFOLIO_RELEASE_STATUS!="CERTIFIED_LIVE":
+                raise LiveAuthorizationHalted("V40_PORTFOLIO_PRODUCTION_RELEASE_NOT_CERTIFIED")
+            if t100_live_guards.LIVE_ADAPTER_STATUS!="CERTIFIED":
+                raise LiveAuthorizationHalted("V40_PORTFOLIO_EXCHANGE_ADAPTER_NOT_CERTIFIED")
+            if t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS!="CERTIFIED":
+                raise LiveAuthorizationHalted("V40_PORTFOLIO_NATIVE_STOP_NOT_CERTIFIED")
     elif t100_live_guards.LIVE_ADAPTER_STATUS!="CERTIFIED":
         raise LiveAuthorizationHalted("LIVE_ADAPTER_NOT_CERTIFIED")
     return checked
@@ -455,6 +467,8 @@ class V40FourSlotReleaseEvidence:
     exchange_leverage_plan: "V40CrossLeveragePlan | None" = None
     # Additional gross-exposure checks need historical strategy sizing
     # parity, not a hidden reduction to tiny pilot notional caps.
+    supervised_first_full_portfolio_validation: bool = False
+    native_attached_market_stop_request_contract_reviewed: bool = False
 
     def failures(self) -> tuple[str, ...]:
         names=(
@@ -474,8 +488,24 @@ class V40FourSlotReleaseEvidence:
             "emergency_exit_and_orphan_position_recovery_verified",
             "independent_live_release_review_verified",
             "operator_authorized_exact_full_portfolio_trial",
+            "native_attached_market_stop_request_contract_reviewed",
         )
-        return tuple(name for name in names if getattr(self,name) is not True)
+        deferred_outcomes=(
+            frozenset({
+                "exact_native_market_stop_lifecycle_verified",
+                "live_liquidation_survival_through_sl75_verified",
+                "per_position_trailing_and_delayed_exit_verified",
+                "stop_amendment_terminal_reconciliation_verified",
+                "four_slot_positive_close_and_funding_reconciliation_verified",
+            })
+            if self.supervised_first_full_portfolio_validation is True
+            and self.operator_authorized_exact_full_portfolio_trial is True
+            else frozenset()
+        )
+        return tuple(
+            name for name in names
+            if name not in deferred_outcomes and getattr(self,name) is not True
+        )
 
 
 @dataclass(frozen=True)
@@ -503,6 +533,8 @@ class V40FourSlotManagementEvidence:
     logical_position_and_signal_verified: bool
     risk_reducing_management_only_verified: bool
     observed_open_position_count: int
+    supervised_first_full_portfolio_validation: bool = False
+    native_attached_market_stop_request_contract_reviewed: bool = False
 
     def failures(self) -> tuple[str, ...]:
         names = (
@@ -519,8 +551,23 @@ class V40FourSlotManagementEvidence:
             "operator_authorized_exact_full_portfolio_trial",
             "logical_position_and_signal_verified",
             "risk_reducing_management_only_verified",
+            "native_attached_market_stop_request_contract_reviewed",
         )
-        return tuple(name for name in names if getattr(self, name) is not True)
+        deferred_outcomes=(
+            frozenset({
+                "exact_native_market_stop_lifecycle_verified",
+                "per_position_trailing_and_delayed_exit_verified",
+                "stop_amendment_terminal_reconciliation_verified",
+                "four_slot_positive_close_and_funding_reconciliation_verified",
+            })
+            if self.supervised_first_full_portfolio_validation is True
+            and self.operator_authorized_exact_full_portfolio_trial is True
+            else frozenset()
+        )
+        return tuple(
+            name for name in names
+            if name not in deferred_outcomes and getattr(self, name) is not True
+        )
 
 
 def issue_v40_four_slot_management_permit(
@@ -551,13 +598,14 @@ def issue_v40_four_slot_management_permit(
         raise LiveAuthorizationHalted(
             "V40_PORTFOLIO_MANAGEMENT_BLOCKED:" + ",".join(dict.fromkeys(problems))
         )
-    if V40_PORTFOLIO_RELEASE_STATUS != "CERTIFIED_LIVE":
-        raise LiveAuthorizationHalted("V40_PORTFOLIO_SEPARATE_PRODUCTION_RELEASE_REQUIRED")
-    if (
-        t100_live_guards.LIVE_ADAPTER_STATUS != "CERTIFIED"
-        or t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS != "CERTIFIED"
-    ):
-        raise LiveAuthorizationHalted("V40_PORTFOLIO_TRANSPORT_AND_STOP_RELEASE_REQUIRED")
+    if not evidence.supervised_first_full_portfolio_validation:
+        if V40_PORTFOLIO_RELEASE_STATUS != "CERTIFIED_LIVE":
+            raise LiveAuthorizationHalted("V40_PORTFOLIO_SEPARATE_PRODUCTION_RELEASE_REQUIRED")
+        if (
+            t100_live_guards.LIVE_ADAPTER_STATUS != "CERTIFIED"
+            or t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS != "CERTIFIED"
+        ):
+            raise LiveAuthorizationHalted("V40_PORTFOLIO_TRANSPORT_AND_STOP_RELEASE_REQUIRED")
     permit = LiveMutationPermit(
         max_position_notional_usdt=controls.max_position_notional_usdt,
         max_total_notional_usdt=controls.max_total_notional_usdt,
@@ -568,6 +616,7 @@ def issue_v40_four_slot_management_permit(
         symbol=symbol,
         production_trial_accepted=False,
         management_only=True,
+        supervised_validation=evidence.supervised_first_full_portfolio_validation,
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)
@@ -660,13 +709,14 @@ def issue_v40_four_slot_portfolio_permit(
         raise LiveAuthorizationHalted(
             "V40_PORTFOLIO_RELEASE_BLOCKED:"+",".join(dict.fromkeys(problems))
         )
-    if V40_PORTFOLIO_RELEASE_STATUS!="CERTIFIED_LIVE":
-        raise LiveAuthorizationHalted("V40_PORTFOLIO_SEPARATE_PRODUCTION_RELEASE_REQUIRED")
-    if (
-        t100_live_guards.LIVE_ADAPTER_STATUS!="CERTIFIED"
-        or t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS!="CERTIFIED"
-    ):
-        raise LiveAuthorizationHalted("V40_PORTFOLIO_TRANSPORT_AND_STOP_RELEASE_REQUIRED")
+    if not evidence.supervised_first_full_portfolio_validation:
+        if V40_PORTFOLIO_RELEASE_STATUS!="CERTIFIED_LIVE":
+            raise LiveAuthorizationHalted("V40_PORTFOLIO_SEPARATE_PRODUCTION_RELEASE_REQUIRED")
+        if (
+            t100_live_guards.LIVE_ADAPTER_STATUS!="CERTIFIED"
+            or t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS!="CERTIFIED"
+        ):
+            raise LiveAuthorizationHalted("V40_PORTFOLIO_TRANSPORT_AND_STOP_RELEASE_REQUIRED")
     permit=LiveMutationPermit(
         max_position_notional_usdt=controls.max_position_notional_usdt,
         max_total_notional_usdt=controls.max_total_notional_usdt,
@@ -676,6 +726,7 @@ def issue_v40_four_slot_portfolio_permit(
         signal_id=signal_id,
         symbol=symbol,
         production_trial_accepted=False,
+        supervised_validation=evidence.supervised_first_full_portfolio_validation,
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)

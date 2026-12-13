@@ -59,6 +59,7 @@ def evidence(**overrides):
             )
         ),
     )
+    facts["supervised_first_full_portfolio_validation"]=False
     facts.update(overrides)
     return policy.V40FourSlotReleaseEvidence(**facts)
 

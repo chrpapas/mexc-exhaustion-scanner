@@ -251,7 +251,11 @@ the disabled idle state.
    fresh, healthy, unlatched guardian/outbox only through the existing reviewed
    guardian recovery procedure; never delete incident history or reset a latch
    to make preflight pass.
-3. **Obtain genuine independent venue/release evidence.** Complete the MEXC
+3. **Obtain genuine independent venue/release evidence.** For the bounded
+   supervised validation sequence, artifact schema, exact pass/fail criteria,
+   approvals and emergency procedure, follow
+   `docs/V40_PRODUCTION_VALIDATION.md`. That validation artifact cannot promote
+   the normal release or certify deferred outcomes. Complete the MEXC
    behaviour checks in §6, strategy/release review and current margin/SL75 review.
    Store the resulting attestation as a Render secret file
    `/etc/secrets/v40-four-slot-release-evidence.json`; do not synthesize it from
