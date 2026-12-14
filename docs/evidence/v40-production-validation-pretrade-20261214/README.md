@@ -226,6 +226,7 @@ section, not by an assumed immutable hash.
 | `docs/V40_PRODUCTION_VALIDATION.md` | Authoritative artifact schema, roles, phases, gates, emergency shutdown and release boundary. Phase 0 now names migrations 054 and 055. | Any production evidence; the production state remains operator-reported. |
 | `docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json` | Exact Decimal bridge for all 108 positions and all 67 quantity differences; explains the final-equity gap to a -0.0000058013098-USDT residual. | Independent certification, exact full-path parity, per-settlement HYBRID funding ledger, or live venue behavior. |
 | `docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md` | Concrete non-executing collection steps, SQL/GET endpoints, controls, stop conditions and evidence hashing for the remaining production inputs. | That any input has actually been collected, any attestation, or permission to place/amend/cancel/close/enter. |
+| `docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md` | Today's substantive verdicts on strategy evidence, native-stop contract and owned emergency close, plus exact Render Shell services/commands/expected outputs for Stage2, tiers, inventory, guardian and preflight. | Any native-stop lifecycle, live liquidation, trailing/amendment/four-slot outcome, live emergency drill or production attestation. |
 
 ### 4.1 Current Stage2 source review (execution-epoch boundary)
 
@@ -554,6 +555,9 @@ See:
   evidence collection procedure.
 - `supervised-validation-minimum-pretrade.md` — strict mandatory-pre-trade
   versus deferred-outcome checklist and minimum supervised procedure.
+- `substantive-verification-and-render-diagnostics.md` — today's concrete
+  substantive findings and exact Render Shell diagnostics for the remaining
+  production-dependent evidence.
 - `../../V40_SUPERVISED_EXPERIMENTAL_MODE_PROPOSAL.md` — concrete design for a
   distinct bounded experiment authorization, experiment permit and separate
   outcome report, including removal of the native-stop amendment circular

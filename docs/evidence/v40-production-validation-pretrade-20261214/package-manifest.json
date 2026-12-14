@@ -26,12 +26,12 @@
   "package_files": [
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/README.md",
-      "sha256": "3183182643e6cf57c31723f78199b6fdea265cba5d02b1a88e788d51eb30a139",
+      "sha256": "9f47919bdb2f725956f136adf76627fb1a7cb9d36bfafdda2844bcdc0ece5447",
       "role": "human-readable inventory, exact reconciliation, focused contract/recovery reviews, blockers and read-only input list"
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/field-map.json",
-      "sha256": "9b3128e1e501c94336ee054178f2a0332f02c4f7d873a484be220860f338b04b",
+      "sha256": "64dd57e6bd26d0b70f7394c86a272b49463085cacd5400e2856d5f5fd3030767",
       "role": "machine-readable artifact field/status/evidence map with mandatory-pretrade versus deferred phases"
     },
     {
@@ -58,6 +58,11 @@
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md",
       "sha256": "9e37fe43545ffcaa5eb4c39b2e09d0f98421bbb47c51e4648ab71ec5adae1cfa",
       "role": "minimum non-authorizing mandatory-pretrade checklist and supervised production-validation procedure"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md",
+      "sha256": "5c3c4dc0c88758232ffe9fda26b2feb8d49864772bb8e119c53339c2ef2dc354",
+      "role": "concrete substantive findings and exact Render service/read-only diagnostic commands with expected outputs"
     }
   ],
   "source_hashes": [
@@ -228,5 +233,21 @@
     "sha256": "41b2762a0070c02ed0109f4f2cef67eaab882f6a9870ee302b11860918e24255",
     "status": "PROPOSAL_ONLY_NO_AUTHORIZATION_OR_IMPLEMENTATION",
     "addresses": "native-stop amendment circular dependency via experiment-scoped permit; separate SEA/SEP/EOR objects; outcome remains unverified until observed"
+  },
+  "substantive_verification_note": {
+    "path": "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md",
+    "status": "NONAUTHORIZING_CONCRETE_FINDINGS_AND_READ_ONLY_RENDER_COMMANDS",
+    "verifiable_today": [
+      "strategy replay/reconciliation evidence complete pending owner/reviewer attestation",
+      "documented native-stop request contract reviewed; venue lifecycle remains unverified",
+      "narrow owned-close implementation reviewed; live emergency recovery remains unverified",
+      "owner risk acceptance replaces administrative independent release review only in supervised schema"
+    ],
+    "still_production_dependent": [
+      "exact Stage2 row/49-bar/CURRENT-epoch proof",
+      "current CROSS tiers/equity/contract evidence and positive SL75 surplus",
+      "entry-time guardian/account/key/journal evidence",
+      "exact owner scope values and incident-responder acknowledgement"
+    ]
   }
 }

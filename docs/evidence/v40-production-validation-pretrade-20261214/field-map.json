@@ -11,7 +11,7 @@
       "name": "full_strategy_108_trade_parity_verified",
       "kind": "static_boolean",
       "template_value": "<independent-reviewer-attestation-required>",
-      "package_status": "ENGINEERING_EVIDENCE_READY_FOR_INDEPENDENT_REVIEW",
+      "package_status": "TECHNICAL_EVIDENCE_COMPLETE_OWNER_OR_REVIEWER_ATTESTATION_PENDING",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
@@ -19,7 +19,8 @@
         "app/v40_frozen_entry_parity_evidence.json",
         "docs/evidence/issue-14/fresh-replay-comparison.json",
         "docs/V40_IMPLEMENTATION_GAPS.md",
-        "docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json"
+        "docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json",
+        "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md"
       ],
       "reviewer_action": "Review current-baseline application replay, exact position-level reconciliation (67 quantity differences across 32 positions plus 27 sub-tick price-rounding positions; bridge residual -0.0000058013098 USDT), frozen entry parity, V6 128/128 exit evidence and code drift since 0c80e1b9. Attest or reject; do not describe the tolerance replay as exact full-path parity.",
       "requirement_phase": "MANDATORY_PRETRADE"
@@ -35,7 +36,8 @@
         "docs/V40_SIGNAL_PARITY_AUDIT.md",
         "app/t100_live_v40_stage2_source.py",
         "docs/V40_PRODUCTION_VALIDATION.md",
-        "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md"
+        "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md",
+        "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md"
       ],
       "reviewer_action": "Obtain current production t100_p2_signals rows, 49 causal bars and the single CURRENT execution epoch for the approved signal(s); verify strict p2_at > activated_at, ordering and frozen candidate identity. Current source fails closed on missing table, zero/duplicate CURRENT rows and invalid/future epochs, but the verified 5824d1f deployment predates that correction; review/redeploy the actual SHA and do not rely on the 0c80e1b9 audit alone.",
       "requirement_phase": "MANDATORY_PRETRADE"
@@ -66,7 +68,8 @@
         "docs/evidence/issue-14/current-candidate-margin-witness.json",
         "docs/evidence/issue-14/current-account-inventory.json",
         "app/t100_v40_unreleased_current_portfolio_risk.py",
-        "app/t100_live_risk_tier_witness.py"
+        "app/t100_live_risk_tier_witness.py",
+        "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md"
       ],
       "reviewer_action": "Collect fresh signed-GET current private/public CROSS tiers, mode, equity and positions for the exact approved symbols; the 2026-11-02 ISOLATED witness is stale and explicitly non-corroborating.",
       "requirement_phase": "MANDATORY_PRETRADE"
@@ -135,16 +138,17 @@
       "name": "emergency_exit_and_orphan_position_recovery_verified",
       "kind": "static_boolean",
       "template_value": "<independent-reviewer-attestation-required>",
-      "package_status": "OUTSTANDING_INDEPENDENT_DRILL_AND_INCIDENT_ACK",
+      "package_status": "NARROW_OWNED_CLOSE_IMPLEMENTATION_REVIEWED_LIVE_RECOVERY_UNVERIFIED",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "docs/T100_PLAN_B_OWNED_EMERGENCY_CLOSE_20261105.md",
         "app/t100_v40_emergency_nonflat_gate.py",
         "app/t100_v40_emergency_runner.py",
-        "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md"
+        "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md",
+        "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md"
       ],
-      "reviewer_action": "Review the exact-position owned-close runbook and its single-position/zero-other-inventory limitation. Migration 033 is confirmed applied, but schema presence is not a worker or drill: obtain a genuine recovery record including restart, partial-fill and foreign-position handling. Confirm no orphan/manual adoption and incident-responder acknowledgement. No isolated live emergency worker exists.",
+      "reviewer_action": "Review the exact owned-close implementation and its single-position/zero-other-inventory limitation. Migration 033 is applied, but no running emergency worker or genuine drill is claimed; obtain responder acknowledgement and honest attestation. Orphan/manual positions are never adopted and live recovery remains unverified.",
       "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
@@ -185,7 +189,8 @@
       "evidence": [
         "app/t100_live_cross_margin_stress.py",
         "app/t100_v40_unreleased_current_portfolio_risk.py",
-        "docs/evidence/issue-14/current-candidate-margin-witness.json"
+        "docs/evidence/issue-14/current-candidate-margin-witness.json",
+        "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md"
       ],
       "reviewer_action": "Compute from a fresh current equity/tier/lot snapshot for the 75% adverse scenario and record the calculation. The loader only checks finite positive decimal; it does not verify the model.",
       "requirement_phase": "MANDATORY_PRETRADE"
@@ -194,12 +199,13 @@
       "name": "native_attached_market_stop_request_contract_reviewed",
       "kind": "validation_boolean",
       "template_value": "<independent-reviewer-attestation-required>",
-      "package_status": "REVIEW_READY_INDEPENDENT_ATTESTATION_PENDING",
+      "package_status": "DOCUMENTED_REQUEST_CONTRACT_REVIEWED_VENUE_LIFECYCLE_UNVERIFIED",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
-        "docs/T100_POSITION_STOP_PILOT.md"
+        "docs/T100_POSITION_STOP_PILOT.md",
+        "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md"
       ],
       "reviewer_action": "Pre-trade request-contract review only: independently review documented request/GET fields, position-ID mapping, full-volume semantics, ACK limits and fail-closed transports. This does not certify venue lifecycle; the lifecycle field remains false.",
       "requirement_phase": "MANDATORY_PRETRADE"
