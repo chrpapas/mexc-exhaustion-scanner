@@ -18,9 +18,10 @@
         "docs/evidence/v40-production-validation-pretrade-20261214/application-historical-replay-5824d1f.json",
         "app/v40_frozen_entry_parity_evidence.json",
         "docs/evidence/issue-14/fresh-replay-comparison.json",
-        "docs/V40_IMPLEMENTATION_GAPS.md"
+        "docs/V40_IMPLEMENTATION_GAPS.md",
+        "docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json"
       ],
-      "reviewer_action": "Review current-baseline application replay, frozen entry parity, V6 128/128 exit evidence, nonzero quantity tolerances and code drift since 0c80e1b9; attest or reject."
+      "reviewer_action": "Review current-baseline application replay, exact position-level reconciliation (67 quantity differences across 32 positions plus 27 sub-tick price-rounding positions; bridge residual -0.0000058013098 USDT), frozen entry parity, V6 128/128 exit evidence and code drift since 0c80e1b9. Attest or reject; do not describe the tolerance replay as exact full-path parity."
     },
     {
       "name": "genuine_stage2_ordering_and_candidate_selection_verified",
@@ -32,9 +33,10 @@
       "evidence": [
         "docs/V40_SIGNAL_PARITY_AUDIT.md",
         "app/t100_live_v40_stage2_source.py",
-        "docs/V40_PRODUCTION_VALIDATION.md"
+        "docs/V40_PRODUCTION_VALIDATION.md",
+        "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md"
       ],
-      "reviewer_action": "Obtain current production t100_p2_signals rows and 49 causal bars for the approved signal(s); compare order, epoch boundary and frozen candidate identity; do not rely on the 0c80e1b9 audit alone."
+      "reviewer_action": "Obtain current production t100_p2_signals rows, 49 causal bars and the CURRENT execution epoch for the approved signal(s); verify strict p2_at > activated_at, ordering and frozen candidate identity. Treat a missing CURRENT row/replay_boundary_applied=false as a blocker; do not rely on the 0c80e1b9 audit alone."
     },
     {
       "name": "exact_native_market_stop_lifecycle_verified",
@@ -126,9 +128,10 @@
       "evidence": [
         "docs/T100_PLAN_B_OWNED_EMERGENCY_CLOSE_20261105.md",
         "app/t100_v40_emergency_nonflat_gate.py",
-        "app/t100_v40_emergency_runner.py"
+        "app/t100_v40_emergency_runner.py",
+        "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md"
       ],
-      "reviewer_action": "Review the exact-position owned-close runbook and obtain a recovery drill/record; confirm no manual/foreign position adoption and incident-responder acknowledgement. No isolated live emergency worker currently exists."
+      "reviewer_action": "Review the exact-position owned-close runbook and its single-position/zero-other-inventory limitation; obtain a genuine recovery drill/record including restart, partial-fill and foreign-position handling. Confirm no orphan/manual adoption and incident-responder acknowledgement. No isolated live emergency worker exists."
     },
     {
       "name": "independent_live_release_review_verified",
@@ -180,7 +183,7 @@
         "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
         "docs/T100_POSITION_STOP_PILOT.md"
       ],
-      "reviewer_action": "Review position-ID mapping to change_plan_price, market stop fields, full-volume equality, limit-price ambiguity, acknowledgement limits, amendment/cancel/terminal history and entry-to-stop atomicity. Documentation alone is not a pass."
+      "reviewer_action": "Separate documented request/GET fields and fail-closed transport behavior from venue outcomes. Review position-stop id to change_plan_price.stopPlanOrderId mapping, market fields, full-volume equality/contradictory prose, limit-price ambiguity, ACK limits, amendment/cancel/terminal history, entry-to-stop gap and CROSS scope. Documentation and the scoped BTC pilot alone are not a pass."
     },
     {
       "name": "supervised_first_full_portfolio_validation",
@@ -198,7 +201,9 @@
     {
       "name": "approved_signal_ids",
       "kind": "approved_signal_ids",
-      "template_value": ["<exact-positive-stage2-id>"],
+      "template_value": [
+        "<exact-positive-stage2-id>"
+      ],
       "package_status": "OUTSTANDING_EXACT_SIGNAL_SELECTION",
       "blocking_before_artifact": true,
       "deferred": false,

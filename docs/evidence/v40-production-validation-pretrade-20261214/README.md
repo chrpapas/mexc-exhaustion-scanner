@@ -102,12 +102,81 @@ SHA-256: `f9b3b56ceba6999fa78388e77330db9aac4a3f07b46a91d5752079f2f791ef07`
 | Native-stop journal | 49 positive filled rows out of 52 journal rows |
 | Controls | `real_exchange_orders_sent=0`, `live_authorization=false`, `historical_venue_executable_certified=false`, `production_infrastructure_modified=false` |
 
+### 3.1 Exact final-equity and quantity reconciliation
+
+A second instrumented run of the same isolated replay at HEAD `5b5fd92`
+(identical `app/` tree to `5824d1f`) captured the actual application fills and
+reconciled every position against the pinned HYBRID fills. Derived evidence:
+`application-equity-reconciliation-5824d1f.json`. It contains all 108
+positions, the 67 event-level quantity differences with their parent position
+and equity impact, and the per-category bridge below. The rerun independently
+reproduces the same 67 event keys and exact application/HYBRID values as the
+original replay summary. No exchange request, production credential or live
+authorization was involved.
+
+The `0.0310543110555%` final-equity difference is **not** an unexplained
+strategy divergence. It is the sum of deterministic integer-contract
+rounding, sub-tick exit-price quantization, fee/slippage on the resulting
+fill notionals, funding, and a sub-0.00001-USDT CSV-rounding residual:
+
+| Bridge line | Application − HYBRID (USDT) |
+|---|---:|
+| Gross PnL (closed positions + open unrealized) | -5.268925278700 |
+| Fee/slippage total (0.0108 × filled USDT) | -0.3882678586902 |
+| Funding total (2,536 events each) | +0.38497727 |
+| Predicted equity gap before residual | -4.4956801500098 |
+| Actual final-equity gap | -4.495674348700 |
+| Residual (`predicted − actual`) | -0.0000058013098 |
+
+Final equity is 14,472.316709811300 application vs 14,476.81238416 HYBRID.
+Application fee/slippage is 5,140.0691091073098 vs 5,140.4573769660 HYBRID
+(the pinned metric prints 5,140.45738). Open unrealized PnL is identical:
+**-706.42440** for both models on `B_USDT` (111 contracts @ 0.1801),
+`BR_USDT` (598 @ 0.88854) and `MYX_USDT` (1312 @ 0.07851), so open marks add
+zero to the gap.
+
+All 108 positions classify exactly as follows:
+
+| Category | Positions | Δ gross PnL | Δ fee/slippage | Δ equity before funding |
+|---|---:|---:|---:|---:|
+| Exact fill parity | 49 | 0 | 0 | 0 |
+| Integer-contract quantity rounding (current-spec symbols) | 22 | -2.920544 | -0.4132032048 | -2.5073407952 |
+| Sub-tick exit-price rounding only (quantities identical) | 27 | -2.3457840 | +0.02533446720 | -2.37111846720 |
+| Synthetic micro-lot passthrough (no current spec) | 10 | -0.002597278700 | -0.0003991210902000 | -0.0021981576098000 |
+| **Total** | **108** | **-5.268925278700** | **-0.3882678586902** | **-4.8806574200098000** |
+
+Every nonzero quantity difference is therefore accounted for:
+
+- The 67 event-level differences (28 entry, 39 exit) span **32 positions**:
+  44 events in 22 current-spec integer-contract positions and 23 events in
+  the 10 synthetic micro-lot passthrough positions. The JSON repeats each
+  event's application/HYBRID value and its parent position's exact gross,
+  fee and equity impact.
+- A further **27 positions** have identical contract quantities but nonzero
+  USDT differences because the application exit VWAP is the venue-tick
+  ceiling while the HYBRID CSV retains an unrounded trigger/open price.
+  For a short, that higher exit price lowers gross PnL. Worst case is
+  0.985 tick (`ORCA_USDT`, 2025-12-01T04:30Z). These positions are included
+  in the bridge even though they are not `quantity_differs` events in the
+  original comparison.
+- The tick-aware replay assertions still pass: application quantities and
+  prices match the deterministic tick-aware expectations, so this is
+  quantization of the frozen model, not a changed candidate, exit decision
+  or funding event count.
+
+This closes the engineering reconciliation to within -0.0000058013098 USDT.
+It does **not** make the replay exact parity and does not certify live venue
+behavior. An independent reviewer must still decide whether 59 positions
+with fill differences (32 with quantity differences) satisfy
+`full_strategy_108_trade_parity_verified`.
+
 This is engineering evidence that the current application reproduces the
 frozen historical decision/count/accounting shape within the test's stated
 tolerances. It is **not** an independent implementation certificate, a live
 venue certificate, or proof that the current live Stage2 source emits the same
 rows. The nonzero quantity differences and the entry-only frozen parity
 evidence must be reviewed rather than described as exact full-path parity.
+
 
 ## 4. Existing evidence inventory
 
@@ -129,8 +198,115 @@ section, not by an assumed immutable hash.
 | `docs/evidence/issue-14/current-account-inventory.json`, SHA-256 `46feb7c9702764c0627e283f32d790dc3b10cef7e6a9a371d6798f7f1a5c3725` | 2026-11-02 non-atomic inventory: one nonflat position, no observed current TP/SL, one unrelated limit order, `account_reconciled=false`, `durable_nonflat_recovery_verified=false`. | Current account state, ownership, protection or trial readiness. **Stale.** |
 | `docs/V40_CONNECTION_ISOLATION_RECOVERY.md` | Migration 055 connection isolation, role limits, scope-012 recovery procedure, preserved scope-011 history. | That production applied it; that is operator-reported only. |
 | `docs/V40_PRODUCTION_VALIDATION.md` | Authoritative artifact schema, roles, phases, gates, emergency shutdown and release boundary. Phase 0 now names migrations 054 and 055. | Any production evidence; the production state remains operator-reported. |
+| `docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json` | Exact Decimal bridge for all 108 positions and all 67 quantity differences; explains the final-equity gap to a -0.0000058013098-USDT residual. | Independent certification, exact full-path parity, per-settlement HYBRID funding ledger, or live venue behavior. |
+| `docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md` | Concrete non-executing collection steps, SQL/GET endpoints, controls, stop conditions and evidence hashing for the remaining production inputs. | That any input has actually been collected, any attestation, or permission to place/amend/cancel/close/enter. |
+
+### 4.1 Current Stage2 source review (execution-epoch boundary)
+
+`app/t100_live_v40_stage2_source.py` was re-read at the current baseline. The
+source remains a non-authorizing adapter: it uses one REPEATABLE READ, READ
+ONLY transaction, verifies the expected database and pinned role, orders by
+`(p2_at, id)`, fetches `limit + 1` to block truncation, rejects duplicate
+signal IDs or `(symbol, admission_open_ts)`, requires exactly 49 contiguous
+prior Min30 bars, checks `feature_at = p2_at - 1800s`, Stage1/tier fields and
+the entry-price anchor, and never filters on or writes `trade_decision`.
+
+Execution-epoch behavior is exact:
+
+- The source probes `to_regclass('public.t100_v40_execution_epochs')`. If the
+  table has a valid CURRENT row, it uses `EPOCH_BOUND_SIGNALS_SQL` with
+  `p2_at >= observed_at - max_age`, `p2_at <= observed_at`, and the strict
+  lower bound **`p2_at > activated_at`**. A signal exactly at the boundary is
+  excluded; one second after it is eligible subject to all other checks.
+- A naive/future `activated_at`, a future epoch relative to `observed_at`, or
+  a nonpositive epoch ID raises `SOURCE_EXECUTION_EPOCH_INVALID`. Migration
+  052's partial unique index `t100_v40_one_current_execution_epoch` enforces
+  at most one CURRENT row; migration 053 grants the reader SELECT.
+- If the table is absent, or exists with **no CURRENT row**, the source falls
+  back to the legacy unbounded `SIGNALS_SQL` and returns
+  `replay_boundary_applied=false`. The batch is still non-authorizing, and the
+  900-second freshness window limits practical replay, but the integrated
+  application does not itself require `replay_boundary_applied=true`.
+  Independent review must therefore require the production CURRENT-epoch
+  readback and treat a missing CURRENT row as a blocker, not as proof of a
+  clean boundary.
+
+The remaining gap is unchanged: no current production `t100_p2_signals`
+extract plus 49 causal bars has been compared row-for-row with the frozen
+candidate identity/order. The `0c80e1b9` audit cannot establish that for the
+epoch-bound source.
+
+### 4.2 Native attached-stop request contract review
+
+The following are **documented request/GET fields and code behavior only**:
+
+- OPEN_SHORT proposal: `side=3`, `sideType=sell`, `positionType=short`,
+  `positionMode=1` (hedge), `openType=2` (cross), plus the initial
+  `stopLossPrice` reference.
+- Position-stop GET contract checked by
+  `assess_native_short_market_stop_row`: exact `id`/`positionId`/symbol,
+  `state=1`, `isFinished=0`, `positionType=2`, position-origin `orderId=0`
+  (or an exact independently verified filled-entry origin), `triggerSide=0`,
+  `errorCode=0`, `stopLossType=0` market, `stopLossReverse=2`, `lossTrend=1`,
+  explicit `volType`/`profitLossVolType`, protective price and full effective
+  quantity. Passing still leaves `stop_execution_certified`,
+  `exchange_atomicity_certified`, `entry_allowed` and `live_authorization`
+  false.
+- Offline placement proposal: `POST /api/v1/private/stoporder/place` with
+  `positionId`, explicit `vol`, `volType=2` (entire position),
+  `profitLossVolType=SAME`, `stopLossType=0`, `stopLossReverse=2`,
+  `lossTrend=1`. The separate one-contract isolated BTC pilot observed
+  acceptance and a signed-GET whole-position MARKET SL, but not trigger
+  execution, amendment, active-protection timing or recovery.
+- Amendment transports construct only
+  `POST /api/v1/private/stoporder/change_plan_price` with
+  `{stopPlanOrderId, stopLossPrice, lossTrend:1, stopLossReverse:2}`; no TP
+  field, no `change_price` (which is for a LIMIT order), durable SUBMITTING
+  first, two signed account/ledger bookends, fresh guardian reads, at most one
+  POST, and UNKNOWN/no-retry on any ambiguous outcome.
+
+Still **unverified venue lifecycle outcomes**, which must not be converted
+into attestations: exact mapping of a live position-stop GET `id` to
+`stopPlanOrderId`; what the amendment ACK actually changed; retained market
+semantics/full volume after amendment; the documented "strictly less than
+closable volume" phrase versus error 5004 and full-volume equality; required
+limit-price fields for a market stop; same-price stop-ID reuse/asynchronous
+volume updates; cancellation envelope and cleanup timing; terminal-history
+agreement; entry-to-stop atomicity and the uncovered fill-to-protection
+interval; CROSS behavior on the approved symbols/volumes; stop-market fill
+price and liquidation before trigger. `LIVE_NATIVE_STOP_AMENDMENT_STATUS`
+remains `UNVERIFIED_CURRENT_DOCS`, and both transports raise before any GET
+or POST unless that constant is `CERTIFIED`.
+
+### 4.3 Emergency / orphan-position recovery review
+
+The owned emergency-close path is deliberately narrow. It requires one
+checkpoint-owned CROSS 1x short, a complete immutable revision chain and ACK
+entry intent, a proven filled origin order, two matching signed frames with
+exactly one position and zero stops/open orders, a <=12.50-USDT pilot
+notional, a durable one-shot claim, at most one exact-position market
+CLOSE_SHORT (`side=2`, `type=5`, `openType=2`, `positionMode=1`, no
+`reduceOnly`), then exact deal reconciliation and two flat account+symbol
+GETs before the checkpoint may close. Unknown outcomes never retry.
+
+That is **not** full-portfolio or shared-account recovery. Any additional
+manual/foreign position, open order or stop makes the frame check fail
+closed; an unowned/orphan position without checkpoint, revision and intent
+provenance cannot be adopted at all. Migration 033 remains review-only and
+not applied, no isolated Render emergency worker exists, and no genuine
+missing-stop close, partial-fill, timeout/restart, concurrent-claimant,
+foreign-position, stop-trigger-race, liquidation-during-close or 0–4-slot
+recovery drill has been witnessed. The incident responder has not
+acknowledged the procedure.
+
+Focused offline regression at current HEAD passed **156 tests + 79 subtests**
+across the Stage2, native-stop and emergency modules. This verifies the
+fail-closed mechanics (one claim, no retry, malformed ACK, pre-post drift,
+partial/nonflat close rejection, restart reconciliation) but is not a venue
+or production recovery certificate.
 
 ## 5. Artifact field map
+
 
 The artifact is only a container for reviewer/operator attestations. The
 loader verifies digest, exact key set, types, binding, positivity and window.
@@ -147,8 +323,8 @@ Status legend:
 
 | Artifact field | Kind | Status | Required evidence / action |
 |---|---|---|---|
-| `full_strategy_108_trade_parity_verified` | static bool | **ENGINEERING READY** | Current-baseline application replay in section 3, frozen entry parity, V6 128/128 exit evidence. Independent reviewer must decide whether the tolerances and nonzero quantity differences satisfy `verified`, and must not cite the old commit alone. |
-| `genuine_stage2_ordering_and_candidate_selection_verified` | static bool | **OUTSTANDING** | Read-only extraction of the actual current `public.t100_p2_signals` rows and 49-bar history for the approved signal(s), including the current execution-epoch boundary; independent row-for-row comparison to the frozen candidate order. The audit at `0c80e1b9` is not a live-row proof. |
+| `full_strategy_108_trade_parity_verified` | static bool | **ENGINEERING READY** | Current-baseline application replay in section 3, exact reconciliation in section 3.1, frozen entry parity, V6 128/128 exit evidence. Independent reviewer must decide whether the tolerances, 67 quantity differences across 32 positions and 27 additional price-rounding positions satisfy `verified`, and must not cite the old commit alone. |
+| `genuine_stage2_ordering_and_candidate_selection_verified` | static bool | **OUTSTANDING** | Read-only extraction of the actual current `public.t100_p2_signals` rows and 49-bar history for the approved signal(s), including the strict `p2_at > activated_at` execution-epoch boundary and a valid CURRENT row; independent row-for-row comparison to the frozen candidate order. The audit at `0c80e1b9` is not a live-row proof. |
 | `exact_native_market_stop_lifecycle_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires a genuine native stop trigger/placement/amendment/terminal sequence on the exact protected position, with signed GET reconciliation and no ambiguous origin. |
 | `independent_current_cross_margin_tiers_verified` | static bool | **OUTSTANDING** | Fresh signed-GET current private risk tiers and public contract/tier data for the exact approved symbols, two bookends, independent review of mode, tier schedule and full-position/stop inventory. The 2026-11-02 ISOLATED witness is stale. |
 | `live_liquidation_survival_through_sl75_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires observed venue behavior/current risk data supporting survival through the adverse SL75 scenario; a model projection is not a certificate. |
@@ -182,16 +358,22 @@ created until B2–B8 are resolved; a syntactically valid artifact with invented
 
 ### B2 — Independent strategy/parity review
 
-Engineering evidence exists at the current baseline, but no independent
-reviewer has certified the implementation, tolerances, quantity differences or
-the `0c80e1b9..5824d1f` drift. The old parity documents alone are insufficient.
+Engineering evidence exists at the current baseline, and section 3.1 now
+reconciles the final-equity gap to a -0.0000058013098-USDT residual. No
+independent reviewer has certified the implementation, tolerances, the 67
+quantity differences across 32 positions, the 27 additional sub-tick
+price-rounding positions, or the `0c80e1b9..5824d1f` drift. The old parity
+documents alone are insufficient; the reconciliation is an explanation, not
+an attestation of exact full-path parity.
 
 ### B3 — Live Stage2 row-for-row and ordering proof
 
-The current source adds an execution-epoch bound. No production read-only
-extract of `t100_p2_signals` plus 49 causal bars has been diffed against the
-frozen candidate identity/order. This is required before
-`genuine_stage2_ordering_and_candidate_selection_verified`.
+The current source adds a strict execution-epoch lower bound
+(`p2_at > activated_at`). No production read-only extract of
+`t100_p2_signals` plus 49 causal bars and the CURRENT epoch has been diffed
+against the frozen candidate identity/order. The no-CURRENT-row fallback and
+`replay_boundary_applied=false` must be reviewed explicitly. This is required
+before `genuine_stage2_ordering_and_candidate_selection_verified`.
 
 ### B4 — Current cross-margin tiers, equity and SL75 surplus
 
@@ -204,18 +386,24 @@ no value is supplied by this package.
 
 ### B5 — Native attached-stop request contract and lifecycle
 
-The current contract review is still open: position stop `id` to
-`change_plan_price` mapping, full-volume equality, acknowledgement meaning,
-amendment/cancel/terminal history, and entry-to-stop protection gap. No real
-venue lifecycle has been witnessed.
+Section 4.2 separates the documented request/GET fields and fail-closed
+transport behavior from deferred venue outcomes. The contract review is still
+open: position stop `id` to `change_plan_price.stopPlanOrderId` mapping,
+full-volume equality and the contradictory placement prose, acknowledgement
+meaning, limit-price ambiguity, amendment/cancel/terminal history, and the
+entry-to-stop protection gap. The scoped BTC pilot is not a CROSS portfolio
+lifecycle; no real placement/amendment/trigger/terminal sequence has been
+witnessed on the exact protected position.
 
 ### B6 — Emergency/orphan recovery and incident responder
 
-The existing emergency path is a limited exact-position owned close. No
-isolated live emergency worker or full-portfolio recovery drill exists.
-Manual/foreign positions remain operator-managed and must not be adopted.
-An incident responder must acknowledge the procedure and slippage/partial-fill
-risk.
+The existing emergency path is a limited exact-position owned close. As
+section 4.3 records, it fails closed if any other position/order/stop exists
+and cannot adopt an orphan without durable provenance, so it is not a
+full-portfolio/shared-account recovery proof. No isolated live emergency
+worker or full-portfolio recovery drill exists. Manual/foreign positions
+remain operator-managed and must not be adopted. An incident responder must
+acknowledge the procedure and slippage/partial-fill risk.
 
 ### B7 — Independent release/security review and operator authorization
 
@@ -246,7 +434,9 @@ Phase 0 and record it.
 
 These must be collected in the trusted Render/Mac environment with paper mode,
 order API disabled and kill switch enabled. Raw account payloads, credentials
-and secret files must stay out of Git.
+and secret files must stay out of Git. The concrete non-executing commands,
+SQL/GET endpoints, stop conditions and hashing steps are in
+`read-only-production-evidence-procedure.md`.
 
 1. Deployed revision: exact `RENDER_GIT_COMMIT` or `T100_V40_CODE_REVISION`
    and confirmation that the deployed `app/` tree matches the reviewed tree.
@@ -296,3 +486,7 @@ See:
 - `package-manifest.json` — package status, baseline and source hashes.
 - `validation-artifact.template.json` — deliberately inert, non-loadable
   artifact template.
+- `application-equity-reconciliation-5824d1f.json` — exact position-level
+  equity/quantity bridge and all 67 quantity-difference explanations.
+- `read-only-production-evidence-procedure.md` — non-executing production
+  evidence collection procedure.

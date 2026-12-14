@@ -34,12 +34,12 @@
   "package_files": [
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/README.md",
-      "sha256": "a2831be395057319c07c6a04a9a517660a19aaa0478f5e83ca1ce636740ff24f",
-      "role": "human-readable inventory, blockers and read-only input list"
+      "sha256": "08bec1322db47879853369eb5d7b3cc7978e63cd3360a842b35d241e8b09e442",
+      "role": "human-readable inventory, exact reconciliation, focused contract/recovery reviews, blockers and read-only input list"
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/field-map.json",
-      "sha256": "a4c8421b6e08f9a0cb1bc7c8cb8e5f38083cd71aaf7ff1bae20aecbca253f936",
+      "sha256": "98c15713cb6496a96b312163fcb349cf955f765d6d7274b71c3ab06a95821c6c",
       "role": "machine-readable artifact field/status/evidence map"
     },
     {
@@ -51,6 +51,16 @@
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/application-historical-replay-5824d1f.json",
       "sha256": "f9b3b56ceba6999fa78388e77330db9aac4a3f07b46a91d5752079f2f791ef07",
       "role": "fresh current-baseline application historical replay evidence"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json",
+      "sha256": "6cd146d7337d297a3a60dc7783620befe90fafc6ea7ad823c87d35d9383ca486",
+      "role": "exact Decimal position-level equity/quantity reconciliation for all 108 positions and 67 quantity differences"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md",
+      "sha256": "ca63ceee85a58c72ae77cce19c62de3b8ae70adf95ad57ba8b8c086d9d47f71c",
+      "role": "non-executing production evidence collection procedure with controls, endpoints, SQL and stop conditions"
     }
   ],
   "source_hashes": [
@@ -117,5 +127,73 @@
     "2026-11-02 non-reconciled account inventory",
     "old 0c80e1b9 audit alone for current live source",
     "modeled liquidation/surplus arithmetic as a venue certificate"
-  ]
+  ],
+  "updated_utc": "2026-12-14",
+  "focused_reviews": {
+    "equity_reconciliation": {
+      "actual_final_equity_gap_usdt": "-4.495674348700",
+      "actual_relative_difference": "0.0003105431105551248886248728509",
+      "bridge_residual_usdt": "-0.0000058013098",
+      "positions": 108,
+      "exact_fill_parity_positions": 49,
+      "integer_contract_quantity_rounding_positions": 22,
+      "sub_tick_exit_price_rounding_only_positions": 27,
+      "synthetic_micro_lot_passthrough_positions": 10,
+      "event_level_quantity_differences": 67,
+      "positions_with_event_level_quantity_differences": 32,
+      "open_unrealized_application_usdt": "-706.42440",
+      "open_unrealized_hybrid_usdt": "-706.42440",
+      "delta_funding_usdt": "0.38497727"
+    },
+    "stage2_source": {
+      "epoch_lower_bound": "strict p2_at > activated_at when a valid CURRENT epoch exists",
+      "boundary_signal_excluded": true,
+      "missing_current_row_behavior": "legacy unbounded SIGNALS_SQL with replay_boundary_applied=false; reviewer must treat as blocker",
+      "live_row_for_row_proof": "outstanding"
+    },
+    "native_stop_contract": {
+      "documented_amendment_body": [
+        "stopPlanOrderId",
+        "stopLossPrice",
+        "lossTrend=1",
+        "stopLossReverse=2"
+      ],
+      "documented_placement_fields": [
+        "positionId",
+        "vol",
+        "volType=2",
+        "profitLossVolType=SAME",
+        "stopLossType=0",
+        "stopLossReverse=2",
+        "lossTrend=1"
+      ],
+      "venue_lifecycle_certified": false,
+      "position_id_to_stopPlanOrderId_mapping_witnessed": false,
+      "entry_to_stop_atomicity_verified": false
+    },
+    "emergency_recovery": {
+      "owned_exact_position_close_only": true,
+      "shared_account_or_foreign_position_recovery_certified": false,
+      "orphan_adoption_supported": false,
+      "isolated_live_worker_deployed": false,
+      "genuine_drill_witnessed": false,
+      "incident_responder_acknowledged": false
+    },
+    "offline_regression": {
+      "modules": [
+        "tests/test_t100_live_v40_stage2_source.py",
+        "tests/test_t100_live_native_stop_execution_audit.py",
+        "tests/test_t100_v40_native_stop_amend_transport.py",
+        "tests/test_t100_v40_portfolio_native_stop_transport.py",
+        "tests/test_t100_v40_emergency_close.py",
+        "tests/test_t100_v40_emergency_runner.py",
+        "tests/test_t100_v40_emergency_postflight.py",
+        "tests/test_t100_v40_emergency_completion.py",
+        "tests/test_t100_v40_emergency_watch.py"
+      ],
+      "passed": 156,
+      "subtests_passed": 79,
+      "venue_or_production_certification": false
+    }
+  }
 }
