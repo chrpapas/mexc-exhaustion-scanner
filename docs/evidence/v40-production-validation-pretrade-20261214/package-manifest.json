@@ -26,7 +26,7 @@
   "package_files": [
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/README.md",
-      "sha256": "63cae5043d339cdc71d50dff7747dd37d8869e0733256a3566904728179711ae",
+      "sha256": "994d32bf428ecdbfd95dad3f9ef810ddf6ad3db4dddf352910f0e989df4b68bb",
       "role": "human-readable inventory, exact reconciliation, focused contract/recovery reviews, blockers and read-only input list"
     },
     {
@@ -79,7 +79,7 @@
     },
     {
       "path": "docs/V40_PRODUCTION_VALIDATION.md",
-      "sha256": "0c5e2c03b1387847de3c3287db99089e64c19aa575c00c1f3e826387f03d2c40"
+      "sha256": "c41d63d8786da35ed008d230e22b04a2c73fe270147c683fa97ca79bb192a5cc"
     },
     {
       "path": "docs/V40_IMPLEMENTATION_GAPS.md",
@@ -104,6 +104,10 @@
     {
       "path": "docs/V40_CONNECTION_ISOLATION_RECOVERY.md",
       "sha256": "22996a68a4f6010694b12ecf725939faeb4917b19bfa6e4d0eb4bb24bd1b8122"
+    },
+    {
+      "path": "docs/V40_SUPERVISED_EXPERIMENTAL_MODE_PROPOSAL.md",
+      "sha256": "41b2762a0070c02ed0109f4f2cef67eaab882f6a9870ee302b11860918e24255"
     }
   ],
   "blocking_before_artifact": [
@@ -217,5 +221,11 @@
     "independent_reviewer_signature_created": false,
     "authorizing_artifact_created": false
   },
-  "minimum_pretrade_procedure": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md"
+  "minimum_pretrade_procedure": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md",
+  "related_design_proposal": {
+    "path": "docs/V40_SUPERVISED_EXPERIMENTAL_MODE_PROPOSAL.md",
+    "sha256": "41b2762a0070c02ed0109f4f2cef67eaab882f6a9870ee302b11860918e24255",
+    "status": "PROPOSAL_ONLY_NO_AUTHORIZATION_OR_IMPLEMENTATION",
+    "addresses": "native-stop amendment circular dependency via experiment-scoped permit; separate SEA/SEP/EOR objects; outcome remains unverified until observed"
+  }
 }

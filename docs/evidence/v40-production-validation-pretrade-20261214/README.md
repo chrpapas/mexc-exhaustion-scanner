@@ -549,3 +549,7 @@ See:
   evidence collection procedure.
 - `supervised-validation-minimum-pretrade.md` — strict mandatory-pre-trade
   versus deferred-outcome checklist and minimum supervised procedure.
+- `../../V40_SUPERVISED_EXPERIMENTAL_MODE_PROPOSAL.md` — concrete design for a
+  distinct bounded experiment authorization, experiment permit and separate
+  outcome report, including removal of the native-stop amendment circular
+  dependency without changing global release constants.

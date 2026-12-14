@@ -44,6 +44,11 @@ Two implementation defects are addressed in the validation commit:
 No global adapter certification, stop-amendment certification or autonomous
 portfolio authorization is granted by the validation path.
 
+A concrete follow-up design that separates bounded experiment authorization,
+experiment-scoped permits and post-experiment outcome reports is documented in
+`docs/V40_SUPERVISED_EXPERIMENTAL_MODE_PROPOSAL.md`. It is a proposal only and
+changes no gate in this procedure.
+
 ## Roles and mandatory approvals
 
 | Role | Required decision before each bounded trial |
