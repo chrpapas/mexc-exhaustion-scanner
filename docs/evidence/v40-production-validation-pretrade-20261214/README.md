@@ -29,10 +29,18 @@ The package is complete as an inventory of what exists and what is missing.
 It is **not** sufficient for artifact signing and does not make the production
 permit reviewable yet.
 
-Operator-reported production status on 2026-12-14 (not independently verified
-from this development environment):
+Production verification supplied on 2026-12-14 independently confirms:
 
-- Migration `055_v40_guardian_connection_isolation.sql` is applied.
+- Guardian and portfolio are both deployed at
+  `5824d1fca18fc03ae4dee4a09b375868b93079d5`.
+- Exactly one CURRENT execution epoch exists, with boundary
+  `2026-12-12T11:56:06.530934Z`; `live_execution_activated_at` is NULL.
+- Migrations `033_t100_owned_emergency_close_intents.sql` and
+  `055_v40_guardian_connection_isolation.sql` are applied.
+
+The following remain operator-reported and are not independently verified
+from this development environment:
+
 - Guardian scope 012 is healthy and unlatched; scope 011 remains history.
 - Account UID binding, current API-key permissions, database role isolation,
   retirement consistency and private WebSocket checks pass.
@@ -59,7 +67,7 @@ The prior strategy/parity documents were generated at
 | Area | Current status relative to `0c80e1b9` |
 |---|---|
 | `app/signals.py`, `app/t100_200_strategy.py`, `app/t100_v40_admission.py`, `app/t100_v40_unreleased_full_portfolio.py`, frozen replay identity | No diff. Core signal/admission/sizing math is unchanged. |
-| `app/t100_live_v40_stage2_source.py` | Changed: an optional current execution-epoch lower bound now excludes Stage2 rows at or before the operator-approved retirement boundary. Live row-for-row proof is still absent. |
+| `app/t100_live_v40_stage2_source.py` | Changed at `5824d1f`: an optional current execution-epoch lower bound excluded Stage2 rows at or before the retirement boundary. A later package-revision correction makes the epoch mandatory and removes the unbounded fallback (section 4.1). Live row-for-row proof is still absent. |
 | `app/t100_v40_unreleased_exit_policy.py` | Changed: a fresh market price can convert an already-crossed trailing level into `FROZEN_V40_TRAIL_CROSSED_EXIT_AT_MARKET` instead of a stop amendment. Historical application replay passes at the current baseline; live behavior is deferred/outcome-dependent. |
 | `app/t100_live_authorization.py` | Changed: separate supervised-validation and management-only permit paths were added. Normal release constants remain locked. |
 | `app/t100_v40_emergency_nonflat_gate.py` | Only the active recovery scope changed to 012. Emergency-close mechanics are unchanged and still not live-drilled. |
@@ -134,6 +142,15 @@ Application fee/slippage is 5,140.0691091073098 vs 5,140.4573769660 HYBRID
 **-706.42440** for both models on `B_USDT` (111 contracts @ 0.1801),
 `BR_USDT` (598 @ 0.88854) and `MYX_USDT` (1312 @ 0.07851), so open marks add
 zero to the gap.
+
+**Sign convention.** `Δfee = application fee/slippage − HYBRID fee/slippage`
+and enters equity as **`−Δfee`**. The negative fee line above therefore means
+the application paid 0.3882678586902 USDT *less* fee/slippage, improving
+equity by +0.3882678586902 and partially offsetting the gross-PnL shortfall;
+it is not an additional loss. `Δfunding = application funding − HYBRID
+funding`, so +0.38497727 means application funding was that much less
+negative. Each category's `Δ equity before funding` is exactly
+`Δ gross PnL − Δ fee`.
 
 All 108 positions classify exactly as follows:
 
@@ -222,14 +239,26 @@ Execution-epoch behavior is exact:
   a nonpositive epoch ID raises `SOURCE_EXECUTION_EPOCH_INVALID`. Migration
   052's partial unique index `t100_v40_one_current_execution_epoch` enforces
   at most one CURRENT row; migration 053 grants the reader SELECT.
-- If the table is absent, or exists with **no CURRENT row**, the source falls
-  back to the legacy unbounded `SIGNALS_SQL` and returns
-  `replay_boundary_applied=false`. The batch is still non-authorizing, and the
-  900-second freshness window limits practical replay, but the integrated
-  application does not itself require `replay_boundary_applied=true`.
-  Independent review must therefore require the production CURRENT-epoch
-  readback and treat a missing CURRENT row as a blocker, not as proof of a
-  clean boundary.
+- **Fail-closed correction in this package revision:** the epoch table is now
+  mandatory, `CURRENT_EXECUTION_EPOCH_SQL` is read as a row set, zero CURRENT
+  rows raise `SOURCE_EXECUTION_EPOCH_CURRENT_MISSING`, duplicates raise
+  `SOURCE_EXECUTION_EPOCH_DUPLICATE_CURRENT`, and a missing table raises
+  `SOURCE_EXECUTION_EPOCH_REQUIRED`. The legacy unbounded `SIGNALS_SQL`
+  fallback has been removed; every successful batch has
+  `replay_boundary_applied=true`.
+- The isolated research replay preserves its historical behavior by seeding a
+  disposable pre-window CURRENT epoch (`START - 1800s`) in the test-only
+  PostgreSQL schema, so every frozen signal remains strictly after the
+  boundary. This is not a production bypass flag.
+- **Deployment consequence:** independently verified production is still at
+  `5824d1f`, which predates this correction. The fail-closed behavior is not
+  active there until a separately reviewed redeploy; an artifact must bind
+  the actual deployed SHA, not this newer source revision.
+
+Regression coverage now includes a missing epoch table, zero and duplicate
+CURRENT rows, malformed/naive/future epochs, a signal exactly at the boundary
+(excluded) and a signal one second after it (admitted), with no signal or
+candle query issued after an epoch failure.
 
 The remaining gap is unchanged: no current production `t100_p2_signals`
 extract plus 49 causal bars has been compared row-for-row with the frozen
@@ -263,7 +292,11 @@ The following are **documented request/GET fields and code behavior only**:
   `{stopPlanOrderId, stopLossPrice, lossTrend:1, stopLossReverse:2}`; no TP
   field, no `change_price` (which is for a LIMIT order), durable SUBMITTING
   first, two signed account/ledger bookends, fresh guardian reads, at most one
-  POST, and UNKNOWN/no-retry on any ambiguous outcome.
+  POST, and UNKNOWN/no-retry on any ambiguous outcome. The base transport now
+  also latches a process-local `_post_attempted` before the POST and returns a
+  redacted UNKNOWN error, so even a direct caller cannot issue a second POST
+  or leak signer/HTTP details; this remains defense in depth behind the
+  durable journal, not a replacement for it.
 
 Still **unverified venue lifecycle outcomes**, which must not be converted
 into attestations: exact mapping of a live position-stop GET `id` to
@@ -292,17 +325,22 @@ GETs before the checkpoint may close. Unknown outcomes never retry.
 That is **not** full-portfolio or shared-account recovery. Any additional
 manual/foreign position, open order or stop makes the frame check fail
 closed; an unowned/orphan position without checkpoint, revision and intent
-provenance cannot be adopted at all. Migration 033 remains review-only and
-not applied, no isolated Render emergency worker exists, and no genuine
+provenance cannot be adopted at all. Migration 033 is independently confirmed
+**applied** (as is 055), but schema presence is not an isolated Render
+emergency worker, an incident-responder acknowledgement or a genuine drill.
+No isolated Render emergency worker exists, and no genuine
 missing-stop close, partial-fill, timeout/restart, concurrent-claimant,
 foreign-position, stop-trigger-race, liquidation-during-close or 0–4-slot
 recovery drill has been witnessed. The incident responder has not
 acknowledged the procedure.
 
-Focused offline regression at current HEAD passed **156 tests + 79 subtests**
-across the Stage2, native-stop and emergency modules. This verifies the
+Focused offline regression across Stage2, native-stop, emergency and their
+consumers passed **417 tests + 129 subtests** at this package revision. The
+real-PostgreSQL integrated application/replay-defect and legacy-retirement
+suites also passed (**19 + 10 tests**), including the research-epoch fixtures
+and the retirement path that creates the first CURRENT epoch. These verify
 fail-closed mechanics (one claim, no retry, malformed ACK, pre-post drift,
-partial/nonflat close rejection, restart reconciliation) but is not a venue
+partial/nonflat close rejection, restart reconciliation) but are not a venue
 or production recovery certificate.
 
 ## 5. Artifact field map
@@ -369,10 +407,12 @@ an attestation of exact full-path parity.
 ### B3 — Live Stage2 row-for-row and ordering proof
 
 The current source adds a strict execution-epoch lower bound
-(`p2_at > activated_at`). No production read-only extract of
+(`p2_at > activated_at`), and this package revision removes the former
+missing-CURRENT fallback entirely. No production read-only extract of
 `t100_p2_signals` plus 49 causal bars and the CURRENT epoch has been diffed
-against the frozen candidate identity/order. The no-CURRENT-row fallback and
-`replay_boundary_applied=false` must be reviewed explicitly. This is required
+against the frozen candidate identity/order, and the independently verified
+deployment at `5824d1f` predates the fail-closed correction. A valid CURRENT
+epoch readback, the deployed-SHA review and the row-for-row diff are required
 before `genuine_stage2_ordering_and_candidate_selection_verified`.
 
 ### B4 — Current cross-margin tiers, equity and SL75 surplus
@@ -400,10 +440,11 @@ witnessed on the exact protected position.
 The existing emergency path is a limited exact-position owned close. As
 section 4.3 records, it fails closed if any other position/order/stop exists
 and cannot adopt an orphan without durable provenance, so it is not a
-full-portfolio/shared-account recovery proof. No isolated live emergency
-worker or full-portfolio recovery drill exists. Manual/foreign positions
-remain operator-managed and must not be adopted. An incident responder must
-acknowledge the procedure and slippage/partial-fill risk.
+full-portfolio/shared-account recovery proof. Migration 033 is confirmed
+applied, but no isolated live emergency worker or full-portfolio recovery
+drill exists. Manual/foreign positions remain operator-managed and must not
+be adopted. An incident responder must acknowledge the procedure and
+slippage/partial-fill risk.
 
 ### B7 — Independent release/security review and operator authorization
 
@@ -424,11 +465,15 @@ permission to skip evidence.
 
 ### B9 — Exact deployed revision binding
 
-The artifact `code_revision` must equal `RENDER_GIT_COMMIT` exactly. The code
-tree at `5824d1f` is the reviewed runtime baseline. Any docs-only commit after
-it has an identical `app/` tree, but if Render deploys that new SHA, the
-artifact must bind the deployed SHA, not `5824d1f`. Confirm the running SHA in
-Phase 0 and record it.
+The artifact `code_revision` must equal `RENDER_GIT_COMMIT` exactly.
+Independent verification confirms guardian and portfolio currently run
+`5824d1fca18fc03ae4dee4a09b375868b93079d5`. Earlier package commits after
+that baseline were documentation-only, but **this package revision also
+changes `app/`** (Stage2 fail-closed epoch handling and native-stop no-retry
+hardening). Those changes are not active in the verified deployment. If they
+are to be relied on, the new SHA requires independent review and a separate
+controlled redeploy; the artifact must then bind that deployed SHA, never
+`5824d1f` by assumption. Confirm the running SHA again in Phase 0.
 
 ## 7. Read-only production inputs still required
 
@@ -440,6 +485,8 @@ SQL/GET endpoints, stop conditions and hashing steps are in
 
 1. Deployed revision: exact `RENDER_GIT_COMMIT` or `T100_V40_CODE_REVISION`
    and confirmation that the deployed `app/` tree matches the reviewed tree.
+   Currently independently confirmed as `5824d1f` for guardian and portfolio;
+   re-record after any redeploy containing the Stage2/native-stop changes.
 2. Account binding: `T100_V40_ACCOUNT_SCOPE_SHA256`, `T100_V40_ACCOUNT_UID_SHA256`,
    signed UID binding result and current key permission result.
 3. Stage2 proof: the exact eligible `public.t100_p2_signals` rows for the

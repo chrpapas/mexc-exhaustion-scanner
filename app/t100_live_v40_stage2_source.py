@@ -6,7 +6,10 @@ update it, or reuse paper t100_positions / synthetic fills.
 
 One REPEATABLE READ, READ ONLY, role-pinned transaction retrieves a bounded
 slice of eligible stage2 events AND their exactly 49 *prior completed*
-Min30 candles. Any missing data, stale/unaligned signal, changed strategy,
+Min30 candles. Exactly one valid CURRENT execution epoch is mandatory: a
+missing epoch table, zero or duplicate CURRENT rows, or an invalid/future
+boundary HALTS the batch. There is no unbounded historical-signal fallback.
+Any missing data, stale/unaligned signal, changed strategy,
 incorrect Stage1 tier, price-anchor mismatch or ambiguous pagination HALTS
 the entire batch; never silently trade a partially validated signal set.
 
@@ -41,19 +44,6 @@ RESTRICTED_V40_SIGNAL_READER_ROLE = "t100_v40_signal_reader"
 
 # The ordering includes the immutable signal PK, not mutable paper decisions.
 # Query an extra row so exceeding the batch cap blocks instead of truncating.
-SIGNALS_SQL = """
-SELECT id,strategy_id,symbol,p2_at,feature_at,entry_price,
-       physical_episode_seq,stage_no,stage1_return_24h,
-       stage1_atr7_pct,stage1_strict365,stage1_eligible,
-       t100_tier,eligible_stage2,created_at,trade_decision
-FROM public.t100_p2_signals
-WHERE eligible_stage2=true
-  AND p2_at >= $1
-  AND p2_at <= $2
-ORDER BY p2_at,id
-LIMIT $3
-"""
-
 # After an operator-approved legacy retirement activates the first V40
 # execution epoch, no Stage2 signal at or before that boundary may ever be
 # replayed as a new entry. The epoch lower bound is a strict inequality.
@@ -316,34 +306,48 @@ class PostgresV40Stage2Source:
                         raise V40SignalIntakeHalted(
                             "SOURCE_EXECUTION_EPOCH_SCHEMA_UNVERIFIED"
                         )
-                    epoch_activated_at = None
-                    if epoch_present:
-                        epoch = await conn.fetchrow(
-                            CURRENT_EXECUTION_EPOCH_SQL
+                    if epoch_present is not True:
+                        raise V40SignalIntakeHalted(
+                            "SOURCE_EXECUTION_EPOCH_REQUIRED"
                         )
-                        if epoch is not None:
-                            activated = epoch["activated_at"]
-                            identifier = epoch["epoch_id"]
-                            if (
-                                type(identifier) is not int or identifier <= 0
-                                or type(activated) is not datetime
-                                or activated.tzinfo is None
-                                or activated.utcoffset() is None
-                                or activated > observed_at
-                            ):
-                                raise V40SignalIntakeHalted(
-                                    "SOURCE_EXECUTION_EPOCH_INVALID"
-                                )
-                            epoch_activated_at = activated
-                    if epoch_activated_at is None:
-                        signal_rows = await conn.fetch(
-                            SIGNALS_SQL,boundary,observed_at,limit+1,
+                    # fetch(), not fetchrow(): zero or duplicate CURRENT rows
+                    # must be distinguished explicitly instead of silently
+                    # selecting an arbitrary boundary or legacy history.
+                    epoch_rows = await conn.fetch(CURRENT_EXECUTION_EPOCH_SQL)
+                    if not isinstance(epoch_rows,(list,tuple)):
+                        raise V40SignalIntakeHalted(
+                            "SOURCE_EXECUTION_EPOCH_QUERY_SHAPE_INVALID"
                         )
-                    else:
-                        signal_rows = await conn.fetch(
-                            EPOCH_BOUND_SIGNALS_SQL,boundary,observed_at,
-                            limit+1,epoch_activated_at,
+                    if not epoch_rows:
+                        raise V40SignalIntakeHalted(
+                            "SOURCE_EXECUTION_EPOCH_CURRENT_MISSING"
                         )
+                    if len(epoch_rows) != 1:
+                        raise V40SignalIntakeHalted(
+                            "SOURCE_EXECUTION_EPOCH_DUPLICATE_CURRENT"
+                        )
+                    try:
+                        activated = epoch_rows[0]["activated_at"]
+                        identifier = epoch_rows[0]["epoch_id"]
+                    except (KeyError,TypeError):
+                        raise V40SignalIntakeHalted(
+                            "SOURCE_EXECUTION_EPOCH_INVALID"
+                        ) from None
+                    if (
+                        type(identifier) is not int or identifier <= 0
+                        or type(activated) is not datetime
+                        or activated.tzinfo is None
+                        or activated.utcoffset() is None
+                        or activated > observed_at
+                    ):
+                        raise V40SignalIntakeHalted(
+                            "SOURCE_EXECUTION_EPOCH_INVALID"
+                        )
+                    epoch_activated_at = activated
+                    signal_rows = await conn.fetch(
+                        EPOCH_BOUND_SIGNALS_SQL,boundary,observed_at,
+                        limit+1,epoch_activated_at,
+                    )
                     if not isinstance(signal_rows,(list,tuple)):
                         raise V40SignalIntakeHalted(
                             "SOURCE_SIGNAL_QUERY_SHAPE_INVALID"

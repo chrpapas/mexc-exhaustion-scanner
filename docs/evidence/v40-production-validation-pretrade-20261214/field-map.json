@@ -36,7 +36,7 @@
         "docs/V40_PRODUCTION_VALIDATION.md",
         "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md"
       ],
-      "reviewer_action": "Obtain current production t100_p2_signals rows, 49 causal bars and the CURRENT execution epoch for the approved signal(s); verify strict p2_at > activated_at, ordering and frozen candidate identity. Treat a missing CURRENT row/replay_boundary_applied=false as a blocker; do not rely on the 0c80e1b9 audit alone."
+      "reviewer_action": "Obtain current production t100_p2_signals rows, 49 causal bars and the single CURRENT execution epoch for the approved signal(s); verify strict p2_at > activated_at, ordering and frozen candidate identity. Current source fails closed on missing table, zero/duplicate CURRENT rows and invalid/future epochs, but the verified 5824d1f deployment predates that correction; review/redeploy the actual SHA and do not rely on the 0c80e1b9 audit alone."
     },
     {
       "name": "exact_native_market_stop_lifecycle_verified",
@@ -131,7 +131,7 @@
         "app/t100_v40_emergency_runner.py",
         "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md"
       ],
-      "reviewer_action": "Review the exact-position owned-close runbook and its single-position/zero-other-inventory limitation; obtain a genuine recovery drill/record including restart, partial-fill and foreign-position handling. Confirm no orphan/manual adoption and incident-responder acknowledgement. No isolated live emergency worker exists."
+      "reviewer_action": "Review the exact-position owned-close runbook and its single-position/zero-other-inventory limitation. Migration 033 is confirmed applied, but schema presence is not a worker or drill: obtain a genuine recovery record including restart, partial-fill and foreign-position handling. Confirm no orphan/manual adoption and incident-responder acknowledgement. No isolated live emergency worker exists."
     },
     {
       "name": "independent_live_release_review_verified",

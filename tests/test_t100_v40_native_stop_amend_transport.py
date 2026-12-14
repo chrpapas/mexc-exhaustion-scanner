@@ -348,3 +348,45 @@ async def test_ambiguous_post_marks_unknown_and_never_retries(monkeypatch):
         with pytest.raises(StopMutationExecutionHalted,match="RECONCILE_ONLY"):
             await executor.submit_once(amendment,permit=canary_permit())
     assert len(client.posts)==1
+
+
+@pytest.mark.asyncio
+async def test_direct_transport_ack_cannot_be_submitted_twice(monkeypatch):
+    client=Client()
+    client._private_post=post_for(client)
+    monkeypatch.setattr(m,"run_current_inventory_completeness_probe",cert)
+    t=transport(client)
+    with patch("app.t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS","CERTIFIED"):
+        await execute(t)
+        gets=client.gets
+        with pytest.raises(
+            m.V40StopAmendmentContractHalted,match="PREVIOUS_POST_MAY_HAVE_OCCURRED",
+        ):
+            await execute(t)
+    # The process-local guard fires before any new guardian/venue read.
+    assert client.gets==gets
+    assert len(client.posts)==1
+
+
+@pytest.mark.asyncio
+async def test_direct_transport_timeout_is_redacted_and_never_retried(monkeypatch):
+    client=Client()
+    async def ambiguous(path,body):
+        client.posts.append((path,body))
+        raise TimeoutError("EXCHANGE OUTCOME UNKNOWN WITH PRIVATE URL")
+    client._private_post=ambiguous
+    monkeypatch.setattr(m,"run_current_inventory_completeness_probe",cert)
+    t=transport(client)
+    with patch("app.t100_live_guards.LIVE_NATIVE_STOP_AMENDMENT_STATUS","CERTIFIED"):
+        with pytest.raises(
+            m.V40StopAmendmentContractHalted,match="OUTCOME_UNKNOWN",
+        ) as error:
+            await execute(t)
+        assert "PRIVATE URL" not in str(error.value)
+        gets=client.gets
+        with pytest.raises(
+            m.V40StopAmendmentContractHalted,match="PREVIOUS_POST_MAY_HAVE_OCCURRED",
+        ):
+            await execute(t)
+    assert client.gets==gets
+    assert len(client.posts)==1

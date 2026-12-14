@@ -250,3 +250,44 @@ def test_public_adapter_refuses_unminted_fake_claim_even_with_real_target():
             target(),committed_claim=True,
         ))
     assert post.posts==[]
+
+
+@pytest.mark.parametrize("override,code",[
+    ({"first":frame(positions=[
+        position(),{**position(),"positionId":"9999","symbol":"MANUAL_USDT"},
+    ])},"V40_EMERGENCY_CLOSE_ACCOUNT_NOT_SINGLE_UNPROTECTED_SHORT"),
+    ({"first":frame(counts={
+        **frame().counts,"sumCount":1,"limitOrderCount":1,
+    })},"V40_EMERGENCY_CLOSE_OTHER_OPEN_ORDERS_OR_STOPS"),
+    ({"ledger":replace(ledger(),intents=[])},
+     "V40_EMERGENCY_CLOSE_DURABLE_SINGLE_OWNER_UNVERIFIED"),
+    ({"origin_order":{**order(),"positionId":"9999"}},
+     "V40_EMERGENCY_CLOSE_ORIGIN_FILL_NOT_PROVEN"),
+])
+def test_foreign_inventory_or_orphan_provenance_never_becomes_a_close(override,code):
+    with pytest.raises(V40EmergencyCloseHalted,match=code):
+        target(**override)
+
+
+def test_truthy_non_boolean_claim_result_cannot_authorize_a_post():
+    class TruthyClaim(FakeClaim):
+        async def reserve_one(self,t):
+            self.calls+=1
+            return "claimed"
+    claim,post=TruthyClaim(),FakePost()
+    with pytest.raises(V40EmergencyCloseHalted,match="ALREADY_CLAIMED"):
+        go(claim,post)
+    assert claim.calls==1 and post.posts==[]
+
+
+def test_prepost_close_identity_drift_burns_claim_without_post():
+    claim,post=FakeClaim(),FakePost()
+    async def drifted():
+        return replace(target(),close_external_oid="t100v40x"+"0"*24)
+    with pytest.raises(V40EmergencyCloseHalted,match="CLAIMED_PREPOST_UNVERIFIED"):
+        asyncio.run(close_once_after_durable_claim(
+            target=target(),claimant=claim,
+            adapter=V40EmergencyCloseAdapter(post),
+            pre_post_recheck=drifted,
+        ))
+    assert claim.calls==1 and post.posts==[]

@@ -21,7 +21,8 @@
    "synthetic_micro_lot_passthrough": "symbols absent from the pinned current-spec snapshot; replay uses a synthetic micro-lot to approximate HYBRID continuous notional, not exact venue parity",
    "sub_tick_exit_price_rounding_only": "identical entry/exit contract quantities but application exit VWAP is the venue-tick ceiling while HYBRID CSV retains an unrounded trigger/open price",
    "exact_fill_parity": "entry/exit USDT and contract quantities identical"
-  }
+  },
+  "fee_and_slippage_sign_convention": "delta_fee = application fee/slippage minus HYBRID fee/slippage; equity impact is -delta_fee. A negative delta_fee therefore means the application paid less fee/slippage and produces a positive equity offset, not an additional loss."
  },
  "totals": {
   "positions": 108,
@@ -5729,6 +5730,7 @@
   "All three end-of-window open positions have identical application/HYBRID remaining contracts, entry VWAP and marks, so open unrealized PnL contributes zero to the gap.",
   "Funding is a measured aggregate over 2536 application settlements versus HYBRID funding_net. The pinned HYBRID outputs do not include a per-settlement funding ledger, so this line is exact in total but not decomposed per position here.",
   "The residual is sub-0.00001 USDT and is consistent with six-decimal HYBRID CSV notional/price rounding and the final-equity snapshot precision; it is not a strategy decision mismatch.",
+  "Fee/slippage sign convention: delta_fee_and_slippage is application minus HYBRID. It enters equity with a minus sign, so the negative total fee delta offsets gross PnL by +0.3882678586902 USDT; delta_equity_before_funding = delta_gross_pnl - delta_fee.",
   "This reconciliation explains engineering differences in a non-executing historical venue. It is not live venue certification and does not authorize an artifact or order."
  ]
 }

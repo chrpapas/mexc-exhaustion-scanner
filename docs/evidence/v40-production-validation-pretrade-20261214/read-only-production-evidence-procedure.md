@@ -163,6 +163,7 @@ WHERE scope_sha256 = :'active_scope_012'
 ORDER BY seq;
 SELECT filename, applied_at FROM public.schema_migrations
 WHERE filename IN (
+  '033_t100_owned_emergency_close_intents.sql',
   '054_v40_guardian_retirement_monitoring_grants.sql',
   '055_v40_guardian_connection_isolation.sql'
 );

@@ -23,23 +23,15 @@
     "stop_amendment_terminal_reconciliation_verified",
     "four_slot_positive_close_and_funding_reconciliation_verified"
   ],
-  "reported_production_status_not_independently_verified": [
-    "migration 055 applied",
-    "guardian scope 012 healthy and unlatched",
-    "account UID binding and API-key permissions pass",
-    "database role isolation and retirement consistency pass",
-    "private WebSocket connectivity passes",
-    "sole preflight blocker artifact_path_or_digest_missing"
-  ],
   "package_files": [
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/README.md",
-      "sha256": "08bec1322db47879853369eb5d7b3cc7978e63cd3360a842b35d241e8b09e442",
+      "sha256": "171f739bc2d2af1e1c54ddb36e300dd25282ad13b194ed046ff35cb211604da2",
       "role": "human-readable inventory, exact reconciliation, focused contract/recovery reviews, blockers and read-only input list"
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/field-map.json",
-      "sha256": "98c15713cb6496a96b312163fcb349cf955f765d6d7274b71c3ab06a95821c6c",
+      "sha256": "0c4c22c4215940919d0add73e561ac85530c70ad9de9a32a6e21ba255cfef020",
       "role": "machine-readable artifact field/status/evidence map"
     },
     {
@@ -54,12 +46,12 @@
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json",
-      "sha256": "6cd146d7337d297a3a60dc7783620befe90fafc6ea7ad823c87d35d9383ca486",
+      "sha256": "f029a182bbb6be7b8b851e26df2b6a8a160bc0c54e23ad5524b1dd4b8902c328",
       "role": "exact Decimal position-level equity/quantity reconciliation for all 108 positions and 67 quantity differences"
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md",
-      "sha256": "ca63ceee85a58c72ae77cce19c62de3b8ae70adf95ad57ba8b8c086d9d47f71c",
+      "sha256": "e8b4b23437229195b40a259401aec540eef1e8902de5ed86a5e4802188589564",
       "role": "non-executing production evidence collection procedure with controls, endpoints, SQL and stop conditions"
     }
   ],
@@ -117,7 +109,8 @@
     "emergency/orphan recovery drill and incident-responder acknowledgement",
     "independent release/security review",
     "account-owner authorization of exact signals, slots, caps and window",
-    "current deployed SHA and procedure/migration consistency"
+    "current deployed SHA and procedure/migration consistency",
+    "controlled review/redeploy of the Stage2 fail-closed fix before relying on it"
   ],
   "explicitly_not_evidence": [
     "environment flags",
@@ -146,9 +139,15 @@
       "delta_funding_usdt": "0.38497727"
     },
     "stage2_source": {
-      "epoch_lower_bound": "strict p2_at > activated_at when a valid CURRENT epoch exists",
+      "epoch_lower_bound": "strict p2_at > activated_at when exactly one valid CURRENT epoch exists",
       "boundary_signal_excluded": true,
-      "missing_current_row_behavior": "legacy unbounded SIGNALS_SQL with replay_boundary_applied=false; reviewer must treat as blocker",
+      "unbounded_fallback_removed": true,
+      "missing_epoch_table_error": "SOURCE_EXECUTION_EPOCH_REQUIRED",
+      "missing_current_row_error": "SOURCE_EXECUTION_EPOCH_CURRENT_MISSING",
+      "duplicate_current_rows_error": "SOURCE_EXECUTION_EPOCH_DUPLICATE_CURRENT",
+      "invalid_or_future_epoch_error": "SOURCE_EXECUTION_EPOCH_INVALID",
+      "research_replay_preservation": "disposable test schema seeds a pre-window CURRENT epoch only when none exists; retirement-created epochs are preserved",
+      "verified_deployed_revision_predates_fail_closed_fix": true,
       "live_row_for_row_proof": "outstanding"
     },
     "native_stop_contract": {
@@ -169,7 +168,9 @@
       ],
       "venue_lifecycle_certified": false,
       "position_id_to_stopPlanOrderId_mapping_witnessed": false,
-      "entry_to_stop_atomicity_verified": false
+      "entry_to_stop_atomicity_verified": false,
+      "base_transport_direct_second_post_blocked": true,
+      "post_exception_redacted_no_retry": true
     },
     "emergency_recovery": {
       "owned_exact_position_close_only": true,
@@ -177,23 +178,32 @@
       "orphan_adoption_supported": false,
       "isolated_live_worker_deployed": false,
       "genuine_drill_witnessed": false,
-      "incident_responder_acknowledged": false
+      "incident_responder_acknowledged": false,
+      "migration_033_applied": true,
+      "migration_055_applied": true,
+      "schema_presence_is_not_worker_or_drill": true
     },
     "offline_regression": {
-      "modules": [
-        "tests/test_t100_live_v40_stage2_source.py",
-        "tests/test_t100_live_native_stop_execution_audit.py",
-        "tests/test_t100_v40_native_stop_amend_transport.py",
-        "tests/test_t100_v40_portfolio_native_stop_transport.py",
-        "tests/test_t100_v40_emergency_close.py",
-        "tests/test_t100_v40_emergency_runner.py",
-        "tests/test_t100_v40_emergency_postflight.py",
-        "tests/test_t100_v40_emergency_completion.py",
-        "tests/test_t100_v40_emergency_watch.py"
-      ],
-      "passed": 156,
-      "subtests_passed": 79,
+      "scope": "Stage2, native-stop, emergency and consumers",
+      "passed": 417,
+      "subtests_passed": 129,
+      "real_postgres_integrated_application_and_replay_defects_passed": 19,
+      "real_postgres_legacy_retirement_passed": 10,
       "venue_or_production_certification": false
     }
-  }
+  },
+  "independently_confirmed_production_status": [
+    "guardian and portfolio deployed at 5824d1fca18fc03ae4dee4a09b375868b93079d5",
+    "exactly one CURRENT execution epoch with activated_at 2026-12-12T11:56:06.530934Z",
+    "live_execution_activated_at is NULL",
+    "migration 033_t100_owned_emergency_close_intents.sql applied",
+    "migration 055_v40_guardian_connection_isolation.sql applied"
+  ],
+  "operator_reported_status_not_independently_verified": [
+    "guardian scope 012 healthy and unlatched; scope 011 remains history",
+    "account UID binding and API-key permissions pass",
+    "database role isolation and retirement consistency pass",
+    "private WebSocket connectivity passes",
+    "sole preflight blocker artifact_path_or_digest_missing"
+  ]
 }

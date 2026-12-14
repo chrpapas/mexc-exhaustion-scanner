@@ -187,6 +187,10 @@ class V40DocumentedNativeStopAmendTransport:
         self.target_signal_id=target_signal_id
         self.preflight=preflight
         self.guardian_reader=guardian_reader
+        # Defense in depth behind the durable executor: even a direct caller
+        # cannot issue a second POST after an ACK, timeout or process-local
+        # ambiguous outcome. This flag is NOT a substitute for the journal.
+        self._post_attempted=False
 
     async def _require_fresh_guardian(self) -> None:
         try:
@@ -273,6 +277,10 @@ class V40DocumentedNativeStopAmendTransport:
             raise V40StopAmendmentContractHalted(
                 "V40_NATIVE_STOP_CURRENT_PROVENANCE_UNVERIFIED"
             )
+        if self._post_attempted:
+            raise V40StopAmendmentContractHalted(
+                "V40_NATIVE_STOP_PREVIOUS_POST_MAY_HAVE_OCCURRED_NO_RETRY"
+            )
         # A cached guardian dataclass would be unsafe: re-read the
         # independent database/outbox scope now and again after both venue
         # snapshots, immediately before one possible POST.
@@ -300,4 +308,16 @@ class V40DocumentedNativeStopAmendTransport:
         }
         # At most ONE call. Durable executor already marked SUBMITTING;
         # result cannot be treated as finality without independent GET.
-        await self.client._private_post(ENDPOINT,body)
+        if self._post_attempted:
+            raise V40StopAmendmentContractHalted(
+                "V40_NATIVE_STOP_PREVIOUS_POST_MAY_HAVE_OCCURRED_NO_RETRY"
+            )
+        self._post_attempted=True
+        try:
+            await self.client._private_post(ENDPOINT,body)
+        except BaseException:
+            # A timeout/rejection may still have changed the venue stop.
+            # Never leak signer/HTTP details and never retry automatically.
+            raise V40StopAmendmentContractHalted(
+                "V40_NATIVE_STOP_POST_OUTCOME_UNKNOWN_GET_RECONCILE_NO_RETRY"
+            ) from None

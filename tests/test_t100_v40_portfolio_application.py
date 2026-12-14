@@ -89,9 +89,27 @@ async def add_contracts(conn):
             ON CONFLICT DO NOTHING""", symbol, symbol.split("_")[0])
 
 
+async def ensure_research_execution_epoch(conn):
+    """Test-only pre-signal epoch; never used by production role provisioning.
+
+    The live source requires one CURRENT epoch. Research fixtures that apply
+    the real retirement first already have one; otherwise seed a boundary one
+    second before the fixture's first aligned signal, leaving admission
+    decisions unchanged. The disposable schema is dropped after each test.
+    """
+    await conn.execute("""
+        INSERT INTO public.t100_v40_execution_epochs(activated_at,reason)
+        SELECT $1,$2
+        WHERE NOT EXISTS (
+          SELECT 1 FROM public.t100_v40_execution_epochs WHERE status='CURRENT'
+        )
+    """, T - timedelta(seconds=1), "V40_APPLICATION_REPLAY_RESEARCH_EPOCH")
+
+
 async def add_stage2(conn, signal_id, symbol, *, closes=None, amount=100000.0,
                      offset_s=0):
     """One genuine Stage2 row plus its 49 prior completed Min30 candles."""
+    await ensure_research_execution_epoch(conn)
     closes = closes or [100.0] * 49
     at = T + timedelta(seconds=offset_s)
     for i in range(1, 50):

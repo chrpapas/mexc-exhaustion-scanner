@@ -64,6 +64,16 @@ async def run_replay(*, start=START, end=END, log=print):
     source = await role_pool("t100_v40_signal_reader", readonly=True)
     runtime = await role_pool("t100_live_executor_runtime", readonly=False, size=3)
     owner = await asyncpg.connect(OWNER_DSN)
+    # The live source now REQUIRES exactly one valid CURRENT execution epoch.
+    # Seed a research-only boundary before the frozen window in this disposable
+    # schema: every replayed signal is strictly after it, so candidate selection
+    # is byte-for-byte the historical behavior while production stays fail-closed.
+    await owner.execute(
+        "INSERT INTO public.t100_v40_execution_epochs(activated_at,reason) "
+        "VALUES ($1,$2)",
+        datetime.fromtimestamp(START - BAR, timezone.utc),
+        "V40_HISTORICAL_REPLAY_RESEARCH_EPOCH",
+    )
     clock = {"now": float(start)}
     venue = ReplayVenue(clock=clock, api_key=KEY, api_secret=SECRET, uid=UID,
                         cash=str(CAPITAL), leverage=LEVERAGE,
