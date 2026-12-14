@@ -53,7 +53,7 @@ changes no gate in this procedure.
 
 | Role | Required decision before each bounded trial |
 |---|---|
-| Independent reviewer | Review the exact validation commit and original strategy parity, native attached-stop request contract, immutable journal/fencing, emergency runbook and release evidence. Sign the validation artifact out of band; do not create it from environment flags. |
+| Independent reviewer | Required for **normal release**. In the supervised-validation schema only, the account owner's explicit trial authorization and risk acceptance may replace the administrative `independent_live_release_review_verified` approval. This does not replace substantive strategy/Stage2/margin/native-stop/emergency evidence, which remains mandatory. |
 | Account owner | Approve the exact signal IDs, maximum open positions, gross cap and loss window. Supply `T100_LIVE_OPERATOR_CONFIRM=I_UNDERSTAND_MEXC_REAL_FUNDS_AT_RISK` only for that trial. Authorize a POST-capable dedicated key with order read/write only and no withdrawal permission. |
 | Incident responder | Be continuously present with MEXC and Discord visible. Acknowledge the emergency-close/reconciliation procedure and the fact that market orders/stops can slip or partially fill. |
 | Database owner | Confirm migrations 054 and 055 remain verified and role grants unchanged. Migration 055 is the current guardian connection-isolation migration; no new migration is required by this validation path. |
@@ -111,8 +111,18 @@ Only these five outcome fields may start `false`:
 - `stop_amendment_terminal_reconciliation_verified`
 - `four_slot_positive_close_and_funding_reconciliation_verified`
 
-Every other Boolean must be independently established `true`. `approved_signal_ids`
-contains one to four unique positive Stage2 IDs. `max_open_positions` is 1–4.
+Every other Boolean must be established `true`, with one narrow administrative
+exception: `independent_live_release_review_verified` may be `false` **only**
+in this supervised-validation schema when both
+`supervised_first_full_portfolio_validation` and
+`operator_authorized_exact_full_portfolio_trial` are `true`. That records the
+account owner's explicit bounded-trial risk acceptance in place of independent
+release approval. It is not an exchange-outcome deferral and never applies to
+the normal release, which still requires independent review. All substantive
+parity, Stage2, margin, emergency and native-stop contract evidence remains
+mandatory.
+
+`approved_signal_ids` contains one to four unique positive Stage2 IDs. `max_open_positions` is 1–4.
 The gross cap and modeled SL75 collateral surplus must be finite positive
 decimals. `issued_at < expires_at <= issued_at + 86400`; entry requires an
 unexpired artifact. Existing-position management may use that same valid

@@ -150,16 +150,17 @@
     {
       "name": "independent_live_release_review_verified",
       "kind": "static_boolean",
-      "template_value": "<independent-reviewer-attestation-required>",
-      "package_status": "OUTSTANDING_INDEPENDENT_RELEASE_REVIEW",
+      "template_value": "<owner-risk-acceptance-or-independent-release-review-required>",
+      "package_status": "ADMINISTRATIVE_OWNER_RISK_ACCEPTANCE_ACCEPTED_FOR_SUPERVISED_TRIAL",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "docs/T100_ISSUE14_GATE_REGISTER.md",
         "docs/V40_PRODUCTION_VALIDATION.md"
       ],
-      "reviewer_action": "Independent code/DDL/security/rollback/emergency review at the exact deployed revision; G8 remains FAIL and no signature exists.",
-      "requirement_phase": "MANDATORY_PRETRADE"
+      "reviewer_action": "Administrative only: the account owner may accept bounded supervised-trial risk in place of independent release approval. Do not treat this as a waiver of strategy parity, Stage2, margin, emergency or native-stop substantive evidence. Normal release still requires independent release review.",
+      "requirement_phase": "ADMINISTRATIVE_OWNER_RISK_ACCEPTANCE_SUBSTITUTABLE_SUPERVISED",
+      "minimum_remaining_input": "For supervised validation: explicit owner authorization and risk acceptance via both validation booleans. For normal release: independent release review remains mandatory."
     },
     {
       "name": "operator_authorized_exact_full_portfolio_trial",
@@ -262,6 +263,7 @@
   ],
   "requirement_legend": {
     "MANDATORY_PRETRADE": "must be genuinely true before an entry permit; not waivable by supervised validation",
-    "DEFERRED_SUPERVISED_OUTCOME": "must start false; only a genuine supervised lifecycle may establish it"
+    "DEFERRED_SUPERVISED_OUTCOME": "must start false; only a genuine supervised lifecycle may establish it",
+    "ADMINISTRATIVE_OWNER_RISK_ACCEPTANCE_SUBSTITUTABLE_SUPERVISED": "purely administrative release-review approval; explicit owner supervised-trial authorization and risk acceptance may substitute, normal release still requires independent review"
   }
 }

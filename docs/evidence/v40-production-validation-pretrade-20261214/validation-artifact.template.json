@@ -16,7 +16,7 @@
     "stop_amendment_terminal_reconciliation_verified": false,
     "four_slot_positive_close_and_funding_reconciliation_verified": false,
     "emergency_exit_and_orphan_position_recovery_verified": "<independent-reviewer-attestation-required>",
-    "independent_live_release_review_verified": "<independent-reviewer-attestation-required>",
+    "independent_live_release_review_verified": "<owner-risk-acceptance-or-independent-release-review-required>",
     "operator_authorized_exact_full_portfolio_trial": "<account-owner-authorization-required>",
     "modeled_sl75_stress_collateral_surplus_usdt": "<positive-decimal-from-current-independent-margin-review>",
     "native_attached_market_stop_request_contract_reviewed": "<independent-reviewer-attestation-required>",

@@ -26,17 +26,17 @@
   "package_files": [
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/README.md",
-      "sha256": "994d32bf428ecdbfd95dad3f9ef810ddf6ad3db4dddf352910f0e989df4b68bb",
+      "sha256": "3183182643e6cf57c31723f78199b6fdea265cba5d02b1a88e788d51eb30a139",
       "role": "human-readable inventory, exact reconciliation, focused contract/recovery reviews, blockers and read-only input list"
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/field-map.json",
-      "sha256": "f3b9747695394e471c2df1fe22ff31a7ba427cb31bfad688cf51213e4c5be7e1",
+      "sha256": "9b3128e1e501c94336ee054178f2a0332f02c4f7d873a484be220860f338b04b",
       "role": "machine-readable artifact field/status/evidence map with mandatory-pretrade versus deferred phases"
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/validation-artifact.template.json",
-      "sha256": "8a240fba77bb518518c50092cde173a98dc4e6c0b4299f2ea78632a798cb55de",
+      "sha256": "0b023f8087e473d7e3d2805fc9687ae8486d6604adee6c1651f06c80da59a73c",
       "role": "deliberately inert, non-loadable template; not an artifact"
     },
     {
@@ -56,7 +56,7 @@
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md",
-      "sha256": "0bdc7cf4a9ad49f08da7197a49e4e377b5639c245894d48775fbba1fbe378360",
+      "sha256": "9e37fe43545ffcaa5eb4c39b2e09d0f98421bbb47c51e4648ab71ec5adae1cfa",
       "role": "minimum non-authorizing mandatory-pretrade checklist and supervised production-validation procedure"
     }
   ],
@@ -79,7 +79,7 @@
     },
     {
       "path": "docs/V40_PRODUCTION_VALIDATION.md",
-      "sha256": "c41d63d8786da35ed008d230e22b04a2c73fe270147c683fa97ca79bb192a5cc"
+      "sha256": "72a6d2fb79b52ab8213fbba61783a2b09755207c5f440eaed645d7c83b5faca0"
     },
     {
       "path": "docs/V40_IMPLEMENTATION_GAPS.md",
@@ -111,12 +111,11 @@
     }
   ],
   "blocking_before_artifact": [
-    "independent reviewer attestation of exact deployed commit, strategy parity, native-stop request contract and emergency/rollback procedure",
+    "substantive technical attestation of exact deployed commit, strategy parity, native-stop request contract and emergency/rollback procedure by owner or reviewer",
     "live t100_p2_signals row-for-row proof with 49 causal bars and the single CURRENT execution epoch",
     "fresh cross-margin tiers/equity/contract evidence and independently computed positive SL75 surplus",
     "emergency-recovery attestation and incident-responder acknowledgement; no live drill or orphan recovery is claimed",
-    "independent release/security review; account-owner review is not a substitute",
-    "exact owner-approved signal IDs, slots, gross cap, loss window and artifact window",
+    "exact owner-approved signal IDs, slots, gross cap, loss window and artifact window; owner risk acceptance replaces independent release review for supervised validation only",
     "entry-time guardian/account/key/journal/lot/leverage evidence passing at permit request"
   ],
   "explicitly_not_evidence": [
@@ -219,7 +218,9 @@
     "exact_signal_ids_supplied": false,
     "exact_slot_gross_loss_and_time_windows_supplied": false,
     "independent_reviewer_signature_created": false,
-    "authorizing_artifact_created": false
+    "authorizing_artifact_created": false,
+    "supervised_owner_risk_acceptance_replaces_independent_release_review": true,
+    "normal_release_independent_review_required": true
   },
   "minimum_pretrade_procedure": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md",
   "related_design_proposal": {

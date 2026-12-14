@@ -350,6 +350,57 @@ async def test_supervised_validation_defers_only_outcomes_and_marks_permit(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_owner_authorized_supervised_trial_can_replace_independent_review(tmp_path):
+    document = _validation_artifact()
+    # This is the ONLY administrative substitution: the account owner accepts
+    # the bounded-trial risk. All substantive evidence remains true.
+    document["evidence"]["independent_live_release_review_verified"] = False
+    env = _env_with_artifact(tmp_path, document)
+    review = review_release_artifact(env, clock_s=lambda: NOW)
+    assert review.verified is True, review.failures
+    provider = _provider(env)
+    permit = await _entry(provider)
+    assert permit is not None, (provider.last_status, provider.last_failures)
+    assert permit.supervised_validation is True
+    assert permit.management_only is False
+    assert authorization.require_certified_transport_permit(permit) is permit
+    managed = await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    )
+    assert managed is not None and managed.management_only is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", [
+    "full_strategy_108_trade_parity_verified",
+    "genuine_stage2_ordering_and_candidate_selection_verified",
+    "independent_current_cross_margin_tiers_verified",
+    "emergency_exit_and_orphan_position_recovery_verified",
+])
+async def test_owner_risk_acceptance_never_waives_substantive_safety_evidence(tmp_path, field):
+    document = _validation_artifact()
+    document["evidence"]["independent_live_release_review_verified"] = False
+    document["evidence"][field] = False
+    provider = _provider(_env_with_artifact(tmp_path, document))
+    assert await _entry(provider) is None
+    assert provider.last_status == "V40_SUPERVISED_VALIDATION_REVIEW_INCOMPLETE"
+    assert field in provider.last_failures
+
+
+@pytest.mark.asyncio
+async def test_normal_release_still_requires_independent_release_review(tmp_path):
+    document = _artifact()
+    document["evidence"]["independent_live_release_review_verified"] = False
+    env = _env_with_artifact(tmp_path, document)
+    review = review_release_artifact(env, clock_s=lambda: NOW)
+    assert review.verified is False
+    assert "independent_live_release_review_verified" in review.failures
+    provider = _provider(env)
+    assert await _entry(provider) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("field", [
     "native_attached_market_stop_request_contract_reviewed",
     "supervised_first_full_portfolio_validation",

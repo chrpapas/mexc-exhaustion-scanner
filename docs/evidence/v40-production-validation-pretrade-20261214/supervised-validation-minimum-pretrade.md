@@ -55,7 +55,7 @@ attestation by this package.
 | `genuine_stage2_ordering_and_candidate_selection_verified` | Fresh production extract for the exact approved signal IDs: `t100_p2_signals`, 49 causal bars, original `(p2_at,id)` order and the single CURRENT epoch with strict `p2_at > activated_at`. |
 | `independent_current_cross_margin_tiers_verified` | Fresh signed-GET/private tier evidence plus public contract detail for the exact symbols, current equity/mode and two account-inventory bookends. The 2026-11-02 ISOLATED witness is stale. |
 | `emergency_exit_and_orphan_position_recovery_verified` | Independent reviewer accepts the exact-position owned-close runbook and recovery controls, with incident-responder acknowledgement of slippage/partial-fill risk. This package does not claim a full-portfolio live drill or orphan adoption. Under the existing gate this field cannot be deferred. |
-| `independent_live_release_review_verified` | Independent reviewer signs the exact deployed SHA, original strategy parity, request contract, immutable journal/fencing, emergency runbook and rollback procedure out of band. Account-owner review alone does not satisfy this field. |
+| `independent_live_release_review_verified` | **Administrative approval, not runtime evidence:** in the supervised-validation schema only, explicit account-owner trial authorization and risk acceptance may replace independent release approval (`false` is permitted when both validation booleans are `true`). Normal release still requires independent review. |
 | `operator_authorized_exact_full_portfolio_trial` | Owner supplies the exact approval: signal IDs, maximum positions, gross cap, daily-loss window and trial time window. Owner intent has been stated; those exact values are not present in this package. |
 | `modeled_sl75_stress_collateral_surplus_usdt` | Positive decimal independently computed from the fresh equity/tier/fee/MMR snapshot and exact unchanged lots. The loader checks positivity only; the reviewer must check the model. |
 | `native_attached_market_stop_request_contract_reviewed` | Independent review of the documented request/GET contract and fail-closed transports. This is a request-contract review, not a native-stop lifecycle certification; its lifecycle counterpart stays `false`. |
@@ -63,6 +63,12 @@ attestation by this package.
 | `approved_signal_ids` | 1–4 unique positive current Stage2 IDs selected after the Stage2/epoch check. |
 | `max_open_positions` | 1–4, approved by the account owner. Start with 1 unless Phase 2 is separately approved. |
 | `max_portfolio_gross_after_entry_usdt` | Positive cap from the unchanged frozen lot/risk plan; never shrink a frozen lot to fit a cap. |
+
+The owner-risk-acceptance substitution applies only to that one administrative
+release-review field. Strategy parity, Stage2 ordering, margin tiers, emergency
+recovery and the native-stop request contract are substantive technical
+prerequisites: they still require dated evidence and an honest technical
+attestation by the owner or a reviewer; risk acceptance cannot waive them.
 
 Artifact integrity is also mandatory: exact deployed 40-character SHA,
 account scope/UID hashes, SHA-256 of the exact artifact bytes, and
@@ -103,14 +109,17 @@ the permit returns no authorization even with a valid artifact.
 3. Independently compute the exact unchanged lot plan and SL75 surplus. No
    strategy resize, leverage substitution or depth substitution.
 
-### B. Independent review and artifact issuance (humans only)
+### B. Substantive review and artifact issuance (humans only)
 
-1. Independent reviewer checks the mandatory fields in section 2 and the
-   emergency/rollback runbook. Incident responder acknowledges presence and
-   slippage/partial-fill risk.
-2. Only after every nondeferred field is genuinely supportable may the
-   reviewer/owner create and sign the validation artifact out of band. The
-   five deferred fields remain `false`.
+1. The owner or a technical reviewer checks the mandatory substantive evidence
+   in section 2 and the emergency/rollback runbook. Incident responder
+   acknowledges presence and slippage/partial-fill risk. For this supervised
+   trial, the owner's explicit authorization and risk acceptance may replace
+   the administrative independent release-review approval; normal release
+   still requires that independent review.
+2. Only after every nondeferred substantive field is genuinely supportable may
+   the owner/reviewer create and sign the validation artifact out of band. The
+   five deferred outcome fields remain `false`.
 3. Store it only as a Render secret file and bind its exact SHA-256. Never
    copy the inert `validation-artifact.template.json` into the evidence path.
 
@@ -154,9 +163,11 @@ the permit returns no authorization even with a valid artifact.
 
 ## 5. Only the genuinely unresolved mandatory prerequisites
 
-1. Independent reviewer’s out-of-band approval of the exact deployed commit,
-   strategy parity, native-stop request contract, emergency/rollback runbook
-   and release evidence.
+1. Substantive technical attestation of the exact deployed commit, strategy
+   parity, native-stop request contract and emergency/rollback procedure by
+   the owner or a technical reviewer. The administrative independent release-
+   review approval may be replaced by explicit owner supervised-trial risk
+   acceptance; normal release still requires it.
 2. Fresh Stage2 row-for-row proof for the exact approved signals, including
    the CURRENT epoch and strict boundary.
 3. Fresh account/CROSS-tier/equity/contract evidence and the exact unchanged

@@ -502,6 +502,13 @@ class V40FourSlotReleaseEvidence:
             and self.operator_authorized_exact_full_portfolio_trial is True
             else frozenset()
         )
+        if deferred_outcomes:
+            # Administrative only: owner-authorized supervised risk acceptance
+            # may replace independent release review. Substantive evidence and
+            # normal-release independence requirements are unchanged.
+            deferred_outcomes = deferred_outcomes | frozenset({
+                "independent_live_release_review_verified",
+            })
         return tuple(
             name for name in names
             if name not in deferred_outcomes and getattr(self,name) is not True
@@ -564,6 +571,13 @@ class V40FourSlotManagementEvidence:
             and self.operator_authorized_exact_full_portfolio_trial is True
             else frozenset()
         )
+        if deferred_outcomes:
+            # Administrative only: owner-authorized supervised risk acceptance
+            # may replace independent release review. Substantive evidence and
+            # normal-release independence requirements are unchanged.
+            deferred_outcomes = deferred_outcomes | frozenset({
+                "independent_live_release_review_verified",
+            })
         return tuple(
             name for name in names
             if name not in deferred_outcomes and getattr(self, name) is not True

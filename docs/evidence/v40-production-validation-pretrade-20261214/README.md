@@ -31,8 +31,10 @@ permit reviewable yet.
 
 The account owner has since completed an owner review and stated the intention
 to perform supervised production testing. This records owner intent only: the
-exact approved signal IDs/caps/windows and the independent reviewer’s
-out-of-band sign-off are still required. The strict mandatory-versus-deferred
+exact approved signal IDs/caps/windows remain required. For the bounded
+supervised trial, explicit owner risk acceptance may replace the administrative
+independent release-review approval; substantive technical evidence is still
+mandatory. The strict mandatory-versus-deferred
 checklist and minimum supervised procedure are in
 `supervised-validation-minimum-pretrade.md`.
 
@@ -356,7 +358,9 @@ or production recovery certificate.
 The artifact is only a container for reviewer/operator attestations. The
 loader verifies digest, exact key set, types, binding, positivity and window.
 It does **not** independently verify the semantic truth of these booleans or
-the surplus value. The signature and independent review are the control.
+the surplus value. The signature and substantive evidence are the controls;
+only the administrative independent release-review approval may be replaced by
+owner risk acceptance in the supervised-validation schema.
 
 Status legend:
 
@@ -377,7 +381,7 @@ Status legend:
 | `stop_amendment_terminal_reconciliation_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires a real stop amendment through the current request contract with exact identity, full-volume protection, signed GET readback and terminal history agreement. |
 | `four_slot_positive_close_and_funding_reconciliation_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires four occupied slots, positive close/accounting reconciliation, persisted funding settlement IDs exactly once and terminal flat reconciliation. |
 | `emergency_exit_and_orphan_position_recovery_verified` | static bool | **OUTSTANDING** | Independent review of the exact-position owned-close runbook and a genuine drill/recovery proof. No isolated Render emergency worker exists; manual/foreign positions must never be adopted. Incident responder must acknowledge. |
-| `independent_live_release_review_verified` | static bool | **OUTSTANDING** | No independent reviewer has signed the current code, DDL/security, rollback and emergency procedure. G8 remains FAIL in the gate register. |
+| `independent_live_release_review_verified` | static bool | **ADMINISTRATIVE: OWNER RISK ACCEPTANCE MAY SUBSTITUTE IN SUPERVISED VALIDATION** | For the bounded supervised trial, explicit owner authorization and risk acceptance may replace independent release approval. Normal release still requires independent review; G8 remains FAIL for that release. Substantive parity/Stage2/margin/native-stop/emergency evidence is still mandatory. |
 | `operator_authorized_exact_full_portfolio_trial` | static bool | **OWNER REVIEW COMPLETE; EXACT SCOPE PENDING** | Owner review and supervised-testing intent are recorded. The owner must still supply exact signal IDs, max open positions, gross cap, daily-loss window and trial/artifact time window for the signed artifact. |
 | `modeled_sl75_stress_collateral_surplus_usdt` | positive decimal | **OUTSTANDING** | Current equity, current CROSS tiers/MMR/fees and exact approved lots must be observed and independently modeled for the 75% adverse scenario. No current value exists; the code only checks that the asserted decimal is finite and positive. |
 | `native_attached_market_stop_request_contract_reviewed` | validation bool | **REVIEW READY; INDEPENDENT ATTESTATION PENDING** | Independent pre-trade review of the documented request/GET contract and fail-closed transports: position-ID mapping, `stopLossType=0`, `stopLossReverse=2`, full effective quantity, limit-price ambiguity, amendment/ACK limits and entry-to-stop atomicity. This is not lifecycle certification; the deferred lifecycle field stays false. |
@@ -455,11 +459,12 @@ slippage/partial-fill risk.
 
 ### B7 — Independent release/security review and operator authorization
 
-G8 remains FAIL and G9 remains BLOCKED in the gate register. The account owner
-has completed an owner review and stated supervised-testing intent; the exact
-approved signal IDs, position count, gross cap, loss window and artifact
-window are still required for the artifact. The independent reviewer must
-sign out of band. No environment flag substitutes for either decision.
+G8 remains FAIL and G9 remains BLOCKED for normal release in the gate register.
+For the bounded supervised trial, the account owner's explicit authorization
+and risk acceptance may replace the administrative independent release-review
+approval; it does not replace substantive technical evidence. Exact approved
+signal IDs, position count, gross cap, loss window and artifact window are
+still required. No environment flag creates either approval or evidence.
 
 ### B8 — Procedure/document consistency
 

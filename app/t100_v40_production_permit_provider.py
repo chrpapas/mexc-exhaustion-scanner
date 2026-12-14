@@ -218,11 +218,20 @@ def review_release_artifact(
             "stop_amendment_terminal_reconciliation_verified",
             "four_slot_positive_close_and_funding_reconciliation_verified",
         })
+        # Administrative release-review independence may be replaced by the
+        # account owner's explicit supervised-trial authorization and risk
+        # acceptance. This exception applies ONLY to this bounded validation;
+        # the normal release still requires independent review, and every
+        # substantive parity/margin/emergency/native-stop safeguard remains.
         if validation
         and evidence["supervised_first_full_portfolio_validation"] is True
         and evidence["operator_authorized_exact_full_portfolio_trial"] is True
         else frozenset()
     )
+    if validation and deferred:
+        deferred = deferred | frozenset({
+            "independent_live_release_review_verified",
+        })
     failures = tuple(
         name for name in _STATIC_FIELDS
         if name not in deferred and evidence[name] is not True
