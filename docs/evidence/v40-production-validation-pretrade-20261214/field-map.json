@@ -21,7 +21,8 @@
         "docs/V40_IMPLEMENTATION_GAPS.md",
         "docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json"
       ],
-      "reviewer_action": "Review current-baseline application replay, exact position-level reconciliation (67 quantity differences across 32 positions plus 27 sub-tick price-rounding positions; bridge residual -0.0000058013098 USDT), frozen entry parity, V6 128/128 exit evidence and code drift since 0c80e1b9. Attest or reject; do not describe the tolerance replay as exact full-path parity."
+      "reviewer_action": "Review current-baseline application replay, exact position-level reconciliation (67 quantity differences across 32 positions plus 27 sub-tick price-rounding positions; bridge residual -0.0000058013098 USDT), frozen entry parity, V6 128/128 exit evidence and code drift since 0c80e1b9. Attest or reject; do not describe the tolerance replay as exact full-path parity.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "genuine_stage2_ordering_and_candidate_selection_verified",
@@ -36,7 +37,8 @@
         "docs/V40_PRODUCTION_VALIDATION.md",
         "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md"
       ],
-      "reviewer_action": "Obtain current production t100_p2_signals rows, 49 causal bars and the single CURRENT execution epoch for the approved signal(s); verify strict p2_at > activated_at, ordering and frozen candidate identity. Current source fails closed on missing table, zero/duplicate CURRENT rows and invalid/future epochs, but the verified 5824d1f deployment predates that correction; review/redeploy the actual SHA and do not rely on the 0c80e1b9 audit alone."
+      "reviewer_action": "Obtain current production t100_p2_signals rows, 49 causal bars and the single CURRENT execution epoch for the approved signal(s); verify strict p2_at > activated_at, ordering and frozen candidate identity. Current source fails closed on missing table, zero/duplicate CURRENT rows and invalid/future epochs, but the verified 5824d1f deployment predates that correction; review/redeploy the actual SHA and do not rely on the 0c80e1b9 audit alone.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "exact_native_market_stop_lifecycle_verified",
@@ -49,7 +51,9 @@
         "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
         "docs/V40_PRODUCTION_VALIDATION.md"
       ],
-      "reviewer_action": "Keep false pre-trade. Establish only from a genuine native stop trigger/placement/amendment/terminal sequence on the exact protected position with signed GET reconciliation."
+      "reviewer_action": "Keep false pre-trade. Establish only from a genuine native stop trigger/placement/amendment/terminal sequence on the exact protected position with signed GET reconciliation.",
+      "requirement_phase": "DEFERRED_SUPERVISED_OUTCOME",
+      "minimum_remaining_input": "None before the artifact; keep false and change only from genuine observed lifecycle evidence."
     },
     {
       "name": "independent_current_cross_margin_tiers_verified",
@@ -64,7 +68,8 @@
         "app/t100_v40_unreleased_current_portfolio_risk.py",
         "app/t100_live_risk_tier_witness.py"
       ],
-      "reviewer_action": "Collect fresh signed-GET current private/public CROSS tiers, mode, equity and positions for the exact approved symbols; the 2026-11-02 ISOLATED witness is stale and explicitly non-corroborating."
+      "reviewer_action": "Collect fresh signed-GET current private/public CROSS tiers, mode, equity and positions for the exact approved symbols; the 2026-11-02 ISOLATED witness is stale and explicitly non-corroborating.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "live_liquidation_survival_through_sl75_verified",
@@ -77,7 +82,9 @@
         "app/t100_live_cross_margin_stress.py",
         "app/t100_v40_unreleased_current_portfolio_risk.py"
       ],
-      "reviewer_action": "Keep false pre-trade. Model output is research-only and never a venue liquidation certificate; establish only from genuine current-risk evidence and the supervised lifecycle."
+      "reviewer_action": "Keep false pre-trade. Model output is research-only and never a venue liquidation certificate; establish only from genuine current-risk evidence and the supervised lifecycle.",
+      "requirement_phase": "DEFERRED_SUPERVISED_OUTCOME",
+      "minimum_remaining_input": "None before the artifact; keep false and change only from genuine observed lifecycle evidence."
     },
     {
       "name": "per_position_trailing_and_delayed_exit_verified",
@@ -90,7 +97,9 @@
         "app/t100_v40_unreleased_exit_policy.py",
         "docs/V40_PRODUCTION_VALIDATION.md"
       ],
-      "reviewer_action": "Keep false pre-trade. Establish only from a genuine completed-bar trailing activation/gap, per-position revision identity, real partial native exit and residual delayed-exit completion."
+      "reviewer_action": "Keep false pre-trade. Establish only from a genuine completed-bar trailing activation/gap, per-position revision identity, real partial native exit and residual delayed-exit completion.",
+      "requirement_phase": "DEFERRED_SUPERVISED_OUTCOME",
+      "minimum_remaining_input": "None before the artifact; keep false and change only from genuine observed lifecycle evidence."
     },
     {
       "name": "stop_amendment_terminal_reconciliation_verified",
@@ -103,7 +112,9 @@
         "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
         "app/t100_live_v40_stop_completion_handoff.py"
       ],
-      "reviewer_action": "Keep false pre-trade. Establish only from a real stop amendment under the current request contract, full-volume identity, signed GET readback and terminal history agreement."
+      "reviewer_action": "Keep false pre-trade. Establish only from a real stop amendment under the current request contract, full-volume identity, signed GET readback and terminal history agreement.",
+      "requirement_phase": "DEFERRED_SUPERVISED_OUTCOME",
+      "minimum_remaining_input": "None before the artifact; keep false and change only from genuine observed lifecycle evidence."
     },
     {
       "name": "four_slot_positive_close_and_funding_reconciliation_verified",
@@ -116,7 +127,9 @@
         "docs/V40_PRODUCTION_VALIDATION.md",
         "docs/V40_IMPLEMENTATION_GAPS.md"
       ],
-      "reviewer_action": "Keep false pre-trade. Establish only from four occupied slots, positive close/accounting reconciliation, persisted funding settlement IDs exactly once and terminal flat reconciliation."
+      "reviewer_action": "Keep false pre-trade. Establish only from four occupied slots, positive close/accounting reconciliation, persisted funding settlement IDs exactly once and terminal flat reconciliation.",
+      "requirement_phase": "DEFERRED_SUPERVISED_OUTCOME",
+      "minimum_remaining_input": "None before the artifact; keep false and change only from genuine observed lifecycle evidence."
     },
     {
       "name": "emergency_exit_and_orphan_position_recovery_verified",
@@ -131,7 +144,8 @@
         "app/t100_v40_emergency_runner.py",
         "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md"
       ],
-      "reviewer_action": "Review the exact-position owned-close runbook and its single-position/zero-other-inventory limitation. Migration 033 is confirmed applied, but schema presence is not a worker or drill: obtain a genuine recovery record including restart, partial-fill and foreign-position handling. Confirm no orphan/manual adoption and incident-responder acknowledgement. No isolated live emergency worker exists."
+      "reviewer_action": "Review the exact-position owned-close runbook and its single-position/zero-other-inventory limitation. Migration 033 is confirmed applied, but schema presence is not a worker or drill: obtain a genuine recovery record including restart, partial-fill and foreign-position handling. Confirm no orphan/manual adoption and incident-responder acknowledgement. No isolated live emergency worker exists.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "independent_live_release_review_verified",
@@ -144,19 +158,21 @@
         "docs/T100_ISSUE14_GATE_REGISTER.md",
         "docs/V40_PRODUCTION_VALIDATION.md"
       ],
-      "reviewer_action": "Independent code/DDL/security/rollback/emergency review at the exact deployed revision; G8 remains FAIL and no signature exists."
+      "reviewer_action": "Independent code/DDL/security/rollback/emergency review at the exact deployed revision; G8 remains FAIL and no signature exists.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "operator_authorized_exact_full_portfolio_trial",
       "kind": "static_boolean",
       "template_value": "<account-owner-authorization-required>",
-      "package_status": "OUTSTANDING_OPERATOR_AUTHORIZATION",
+      "package_status": "OWNER_REVIEW_COMPLETED_EXACT_SCOPE_VALUES_PENDING",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "docs/V40_PRODUCTION_VALIDATION.md"
       ],
-      "reviewer_action": "Account owner must approve exact signal IDs, max open positions, gross cap, daily-loss window and trial time window. No exact approved signal exists."
+      "reviewer_action": "Account-owner review and intent for supervised production testing are recorded. The owner must still supply the exact approved signal IDs, maximum positions, gross cap, daily-loss window and trial/artifact time window for the signed artifact.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "modeled_sl75_stress_collateral_surplus_usdt",
@@ -170,33 +186,36 @@
         "app/t100_v40_unreleased_current_portfolio_risk.py",
         "docs/evidence/issue-14/current-candidate-margin-witness.json"
       ],
-      "reviewer_action": "Compute from a fresh current equity/tier/lot snapshot for the 75% adverse scenario and record the calculation. The loader only checks finite positive decimal; it does not verify the model."
+      "reviewer_action": "Compute from a fresh current equity/tier/lot snapshot for the 75% adverse scenario and record the calculation. The loader only checks finite positive decimal; it does not verify the model.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "native_attached_market_stop_request_contract_reviewed",
       "kind": "validation_boolean",
       "template_value": "<independent-reviewer-attestation-required>",
-      "package_status": "OUTSTANDING_NATIVE_STOP_CONTRACT_REVIEW",
+      "package_status": "REVIEW_READY_INDEPENDENT_ATTESTATION_PENDING",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
         "docs/T100_POSITION_STOP_PILOT.md"
       ],
-      "reviewer_action": "Separate documented request/GET fields and fail-closed transport behavior from venue outcomes. Review position-stop id to change_plan_price.stopPlanOrderId mapping, market fields, full-volume equality/contradictory prose, limit-price ambiguity, ACK limits, amendment/cancel/terminal history, entry-to-stop gap and CROSS scope. Documentation and the scoped BTC pilot alone are not a pass."
+      "reviewer_action": "Pre-trade request-contract review only: independently review documented request/GET fields, position-ID mapping, full-volume semantics, ACK limits and fail-closed transports. This does not certify venue lifecycle; the lifecycle field remains false.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "supervised_first_full_portfolio_validation",
       "kind": "validation_boolean",
       "template_value": "<reviewer-and-operator-scope-approval-required>",
-      "package_status": "OUTSTANDING_SCOPE_DECLARATION",
+      "package_status": "OWNER_INTENT_CONFIRMED_REVIEWER_SCOPE_SIGNOFF_PENDING",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "docs/V40_PRODUCTION_VALIDATION.md",
         "app/t100_live_authorization.py"
       ],
-      "reviewer_action": "Declare this as the separately approved first full-portfolio validation with exact signal/caps/window. It cannot waive any other required attestation."
+      "reviewer_action": "Use only for the separately approved first full-portfolio supervised validation with exact signal/caps/window. It cannot waive any mandatory pre-trade field or certify a deferred outcome before observation.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "approved_signal_ids",
@@ -204,38 +223,45 @@
       "template_value": [
         "<exact-positive-stage2-id>"
       ],
-      "package_status": "OUTSTANDING_EXACT_SIGNAL_SELECTION",
+      "package_status": "OUTSTANDING_EXACT_OWNER_SCOPE_AND_STAGE2_PROOF",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "app/t100_v40_production_permit_provider.py",
         "docs/V40_PRODUCTION_VALIDATION.md"
       ],
-      "reviewer_action": "Select 1-4 unique positive current Stage2 IDs after fresh eligibility/order/epoch checks; operator must approve the exact list."
+      "reviewer_action": "Select 1-4 unique positive current Stage2 IDs after fresh eligibility/order/epoch checks; operator must approve the exact list.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "max_open_positions",
       "kind": "max_open_positions",
       "template_value": "<1-4>",
-      "package_status": "OUTSTANDING_OPERATOR_CAP",
+      "package_status": "OUTSTANDING_EXACT_OWNER_SLOT_CAP",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "docs/V40_PRODUCTION_VALIDATION.md"
       ],
-      "reviewer_action": "Account owner approves 1-4 slots for this trial."
+      "reviewer_action": "Account owner approves 1-4 slots for this trial.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     },
     {
       "name": "max_portfolio_gross_after_entry_usdt",
       "kind": "positive_decimal_limit",
       "template_value": "<positive-decimal-cap>",
-      "package_status": "OUTSTANDING_OPERATOR_CAP",
+      "package_status": "OUTSTANDING_EXACT_OWNER_GROSS_CAP_AND_LOT_PLAN",
       "blocking_before_artifact": true,
       "deferred": false,
       "evidence": [
         "docs/V40_PRODUCTION_VALIDATION.md"
       ],
-      "reviewer_action": "Derive a positive cap from the unchanged frozen lot/risk model; never shrink a frozen lot to fit the cap."
+      "reviewer_action": "Derive a positive cap from the unchanged frozen lot/risk model; never shrink a frozen lot to fit the cap.",
+      "requirement_phase": "MANDATORY_PRETRADE"
     }
-  ]
+  ],
+  "requirement_legend": {
+    "MANDATORY_PRETRADE": "must be genuinely true before an entry permit; not waivable by supervised validation",
+    "DEFERRED_SUPERVISED_OUTCOME": "must start false; only a genuine supervised lifecycle may establish it"
+  }
 }

@@ -29,6 +29,13 @@ The package is complete as an inventory of what exists and what is missing.
 It is **not** sufficient for artifact signing and does not make the production
 permit reviewable yet.
 
+The account owner has since completed an owner review and stated the intention
+to perform supervised production testing. This records owner intent only: the
+exact approved signal IDs/caps/windows and the independent reviewer’s
+out-of-band sign-off are still required. The strict mandatory-versus-deferred
+checklist and minimum supervised procedure are in
+`supervised-validation-minimum-pretrade.md`.
+
 Production verification supplied on 2026-12-14 independently confirms:
 
 - Guardian and portfolio are both deployed at
@@ -54,9 +61,9 @@ operator report says they passed. This package treats that as reported
 operational status, not as independent evidence.
 
 Independent pre-trade review is still blocked by the items in section 6. The
-actual artifact cannot yet be honestly created: six required attestations,
-the exact approved signal/caps, and the current margin/surplus value do not
-exist.
+actual artifact cannot yet be honestly created: the mandatory independent
+attestations, exact approved scope, and current margin/surplus value do not
+yet exist.
 
 ## 2. Code baseline and drift since the audited parity commit
 
@@ -371,9 +378,9 @@ Status legend:
 | `four_slot_positive_close_and_funding_reconciliation_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires four occupied slots, positive close/accounting reconciliation, persisted funding settlement IDs exactly once and terminal flat reconciliation. |
 | `emergency_exit_and_orphan_position_recovery_verified` | static bool | **OUTSTANDING** | Independent review of the exact-position owned-close runbook and a genuine drill/recovery proof. No isolated Render emergency worker exists; manual/foreign positions must never be adopted. Incident responder must acknowledge. |
 | `independent_live_release_review_verified` | static bool | **OUTSTANDING** | No independent reviewer has signed the current code, DDL/security, rollback and emergency procedure. G8 remains FAIL in the gate register. |
-| `operator_authorized_exact_full_portfolio_trial` | static bool | **OUTSTANDING** | Account owner must approve the exact signal IDs, max open positions, gross cap, daily loss window and trial time window. No exact approved signal exists yet. |
+| `operator_authorized_exact_full_portfolio_trial` | static bool | **OWNER REVIEW COMPLETE; EXACT SCOPE PENDING** | Owner review and supervised-testing intent are recorded. The owner must still supply exact signal IDs, max open positions, gross cap, daily-loss window and trial/artifact time window for the signed artifact. |
 | `modeled_sl75_stress_collateral_surplus_usdt` | positive decimal | **OUTSTANDING** | Current equity, current CROSS tiers/MMR/fees and exact approved lots must be observed and independently modeled for the 75% adverse scenario. No current value exists; the code only checks that the asserted decimal is finite and positive. |
-| `native_attached_market_stop_request_contract_reviewed` | validation bool | **OUTSTANDING** | Independent review of the current MEXC position-stop request contract: position-ID mapping, `stopLossType=0` market semantics, `stopLossReverse=2`, full effective quantity, limit-price field ambiguity, amendment endpoint, acknowledgement limits and entry-to-stop atomicity. Documentation alone is not a pass. |
+| `native_attached_market_stop_request_contract_reviewed` | validation bool | **REVIEW READY; INDEPENDENT ATTESTATION PENDING** | Independent pre-trade review of the documented request/GET contract and fail-closed transports: position-ID mapping, `stopLossType=0`, `stopLossReverse=2`, full effective quantity, limit-price ambiguity, amendment/ACK limits and entry-to-stop atomicity. This is not lifecycle certification; the deferred lifecycle field stays false. |
 | `supervised_first_full_portfolio_validation` | validation bool | **OUTSTANDING** | Reviewer/operator scope declaration that this is the separately approved first full-portfolio validation, with the exact signal/caps/window. It cannot be used to waive the other required attestations. |
 | `approved_signal_ids` | limit list | **OUTSTANDING** | 1–4 unique positive current Stage2 IDs, selected after a fresh eligible signal and exact order check. |
 | `max_open_positions` | limit int | **OUTSTANDING** | 1–4, approved by the account owner for this trial. |
@@ -449,9 +456,10 @@ slippage/partial-fill risk.
 ### B7 — Independent release/security review and operator authorization
 
 G8 remains FAIL and G9 remains BLOCKED in the gate register. The account owner
-must approve exact signal IDs, position count, gross cap, loss window and time
-window. The independent reviewer must sign out of band. No environment flag
-substitutes for either decision.
+has completed an owner review and stated supervised-testing intent; the exact
+approved signal IDs, position count, gross cap, loss window and artifact
+window are still required for the artifact. The independent reviewer must
+sign out of band. No environment flag substitutes for either decision.
 
 ### B8 — Procedure/document consistency
 
@@ -522,7 +530,9 @@ SQL/GET endpoints, stop conditions and hashing steps are in
 The package becomes sufficient for artifact review only when B2–B8 are closed
 and the reviewer/operator can fill every nondeferred field from dated,
 hashed, independently reviewed evidence. The five deferred fields stay false
-in the pre-trade artifact. The actual artifact is then created and signed out
+in the pre-trade artifact; they are not prerequisites for the bounded
+supervised one-position trial, but they can be changed only by genuine
+observed outcomes. The actual artifact is then created and signed out
 of band, stored only as a Render secret file, and bound by its exact SHA-256.
 No step in this package authorizes an order, stop, amendment, migration, role
 change, deployment or release.
@@ -537,3 +547,5 @@ See:
   equity/quantity bridge and all 67 quantity-difference explanations.
 - `read-only-production-evidence-procedure.md` — non-executing production
   evidence collection procedure.
+- `supervised-validation-minimum-pretrade.md` — strict mandatory-pre-trade
+  versus deferred-outcome checklist and minimum supervised procedure.

@@ -26,13 +26,13 @@
   "package_files": [
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/README.md",
-      "sha256": "171f739bc2d2af1e1c54ddb36e300dd25282ad13b194ed046ff35cb211604da2",
+      "sha256": "63cae5043d339cdc71d50dff7747dd37d8869e0733256a3566904728179711ae",
       "role": "human-readable inventory, exact reconciliation, focused contract/recovery reviews, blockers and read-only input list"
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/field-map.json",
-      "sha256": "0c4c22c4215940919d0add73e561ac85530c70ad9de9a32a6e21ba255cfef020",
-      "role": "machine-readable artifact field/status/evidence map"
+      "sha256": "f3b9747695394e471c2df1fe22ff31a7ba427cb31bfad688cf51213e4c5be7e1",
+      "role": "machine-readable artifact field/status/evidence map with mandatory-pretrade versus deferred phases"
     },
     {
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/validation-artifact.template.json",
@@ -53,6 +53,11 @@
       "path": "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md",
       "sha256": "e8b4b23437229195b40a259401aec540eef1e8902de5ed86a5e4802188589564",
       "role": "non-executing production evidence collection procedure with controls, endpoints, SQL and stop conditions"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md",
+      "sha256": "0bdc7cf4a9ad49f08da7197a49e4e377b5639c245894d48775fbba1fbe378360",
+      "role": "minimum non-authorizing mandatory-pretrade checklist and supervised production-validation procedure"
     }
   ],
   "source_hashes": [
@@ -102,15 +107,13 @@
     }
   ],
   "blocking_before_artifact": [
-    "independent strategy/parity review at current code",
-    "live t100_p2_signals row-for-row and epoch-bound proof",
-    "current cross-margin tiers/equity and independently computed SL75 surplus",
-    "native attached-stop request contract and lifecycle review",
-    "emergency/orphan recovery drill and incident-responder acknowledgement",
-    "independent release/security review",
-    "account-owner authorization of exact signals, slots, caps and window",
-    "current deployed SHA and procedure/migration consistency",
-    "controlled review/redeploy of the Stage2 fail-closed fix before relying on it"
+    "independent reviewer attestation of exact deployed commit, strategy parity, native-stop request contract and emergency/rollback procedure",
+    "live t100_p2_signals row-for-row proof with 49 causal bars and the single CURRENT execution epoch",
+    "fresh cross-margin tiers/equity/contract evidence and independently computed positive SL75 surplus",
+    "emergency-recovery attestation and incident-responder acknowledgement; no live drill or orphan recovery is claimed",
+    "independent release/security review; account-owner review is not a substitute",
+    "exact owner-approved signal IDs, slots, gross cap, loss window and artifact window",
+    "entry-time guardian/account/key/journal/lot/leverage evidence passing at permit request"
   ],
   "explicitly_not_evidence": [
     "environment flags",
@@ -205,5 +208,14 @@
     "database role isolation and retirement consistency pass",
     "private WebSocket connectivity passes",
     "sole preflight blocker artifact_path_or_digest_missing"
-  ]
+  ],
+  "account_owner_review": {
+    "owner_review_completed": true,
+    "stated_intent": "supervised production testing of actual exchange behavior",
+    "exact_signal_ids_supplied": false,
+    "exact_slot_gross_loss_and_time_windows_supplied": false,
+    "independent_reviewer_signature_created": false,
+    "authorizing_artifact_created": false
+  },
+  "minimum_pretrade_procedure": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md"
 }
