@@ -60,6 +60,7 @@ jobs:
           --ignore=tests/test_t100_v40_application_defects.py
           --ignore=tests/test_t100_v40_application_replay_defects.py
           --ignore=tests/test_t100_v40_legacy_retirement_postgres.py
+          --ignore=tests/test_t100_v40_guardian_connection_limits_postgres.py
           --ignore=tests/test_t100_v40_logical_guardian.py
           --ignore=tests/test_t100_v40_logical_position_execution.py
           --ignore=tests/test_t100_v40_portfolio_application.py

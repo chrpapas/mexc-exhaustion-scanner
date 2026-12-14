@@ -277,6 +277,21 @@ def test_connection_exception_reports_safe_database_connect_stage():
     assert "SUPER_SECRET" not in str(e.value)
 
 
+def test_incident_writer_reconnects_once_after_connection_limit():
+    import asyncpg
+    attempts=[]
+    async def limited(_dsn,_ca):
+        attempts.append(1)
+        if len(attempts)==1:
+            raise asyncpg.exceptions.TooManyConnectionsError("role-secret")
+        return FakeConnection()
+    async def observer(_):
+        return flat()
+    result=asyncio.run(m.run(env(),connect=limited,observe=observer,max_cycles=1))
+    assert result.status=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+    assert attempts==[1,1]
+
+
 def test_role_failure_reports_secret_free_privilege_stage():
     class WrongRole:
         async def fetchrow(self,_sql):
@@ -291,8 +306,7 @@ def test_role_failure_reports_secret_free_privilege_stage():
     assert "PRIVATE" not in str(e.value)
 
 
-def test_shared_runtime_failure_identifies_missing_grants_without_disclosing_dsn(monkeypatch):
-    import app.t100_v40_guardian_shared_db as shared
+def test_shared_runtime_is_forbidden_before_any_connection(monkeypatch):
     cfg=env(
         T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB="true",
         T100_V40_GUARDIAN_SHARED_DB_DSN=(
@@ -301,39 +315,12 @@ def test_shared_runtime_failure_identifies_missing_grants_without_disclosing_dsn
         T100_V40_GUARDIAN_CROSS_PROTECTION_REQUIRED="true",
     )
     async def get_connection(_dsn,_ca):
-        return FakeConnection()
-    async def deny_permissions(_connection):
-        raise shared.V40SharedGuardianDatabaseHalted(
-            "V40_SHARED_GUARDIAN_INCIDENT_GRANTS_NOT_APPLIED"
-        )
-    monkeypatch.setattr(
-        shared,"verify_existing_runtime_for_guardian",deny_permissions
-    )
+        raise AssertionError("shared runtime must not be contacted")
     with pytest.raises(m.V40DurableGuardianHalted) as e:
         asyncio.run(m.run(cfg,connect=get_connection,max_cycles=1))
-    assert str(e.value)=="V40_SHARED_GUARDIAN_INCIDENT_GRANTS_NOT_APPLIED"
+    assert str(e.value)=="V40_DURABLE_SHARED_RUNTIME_DB_FORBIDDEN"
     assert "SECRET_PASSWORD" not in str(e.value)
     assert m._redacted_startup_status(e.value)==str(e.value)
-
-
-def test_shared_runtime_unknown_exception_remains_generic_redacted(monkeypatch):
-    import app.t100_v40_guardian_shared_db as shared
-    cfg=env(
-        T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB="true",
-        T100_V40_GUARDIAN_SHARED_DB_DSN=(
-            "postgresql://restricted:SECRET_PASSWORD@private.invalid/mexc_exhaustion"
-        ),
-        T100_V40_GUARDIAN_CROSS_PROTECTION_REQUIRED="true",
-    )
-    async def get_connection(_dsn,_ca):
-        return FakeConnection()
-    async def fail(_connection):
-        raise ValueError("SECRET_PASSWORD hidden in driver message")
-    monkeypatch.setattr(shared,"verify_existing_runtime_for_guardian",fail)
-    with pytest.raises(m.V40DurableGuardianHalted) as e:
-        asyncio.run(m.run(cfg,connect=get_connection,max_cycles=1))
-    assert str(e.value)=="V40_DURABLE_INCIDENT_WRITER_ROLE_FAILED_SAFE_HALT"
-    assert "SECRET_PASSWORD" not in str(e.value)
 
 
 def test_guardian_status_reports_only_fixed_safe_observer_details():
@@ -618,6 +605,57 @@ def test_independent_retirement_diagnostic_preserves_historical_halt(
     assert result.account_flat_two_get is False
     assert result.legacy_retirement_archive_verified is expected
     assert json.loads(logs[0])["legacy_retirement_archive_verified"] is expected
+
+
+def test_transient_heartbeat_retries_with_fresh_attempts_and_capped_backoff():
+    import asyncpg
+    from app.t100_v40_guardian_db_resilience import retry_transient_db_call
+    attempts=[]
+    delays=[]
+    async def factory():
+        attempts.append(len(attempts)+1)
+        if len(attempts)<3:
+            return V40CanaryGuardianHeartbeat(
+                "V40_GUARDIAN_DB_CONNECTION_LIMIT_TRANSIENT_HALT"
+            )
+        return flat()
+    async def pause(seconds):
+        delays.append(seconds)
+    result=asyncio.run(retry_transient_db_call(factory,retries=3,pause=pause))
+    assert result.status==flat().status
+    assert attempts==[1,2,3] and delays==[0.5,1.0]
+
+
+def test_connection_exception_retries_once_but_permission_never_retries():
+    import asyncpg
+    from app.t100_v40_guardian_db_resilience import retry_transient_db_call
+    attempts=[]
+    async def transient():
+        attempts.append("transient")
+        if len(attempts)==1:
+            raise asyncpg.exceptions.TooManyConnectionsError("secret-role-name")
+        return object()
+    result=asyncio.run(retry_transient_db_call(transient,retries=2,pause=lambda _:asyncio.sleep(0)))
+    assert type(result) is object and attempts==["transient","transient"]
+
+    denied=[]
+    async def permission():
+        denied.append(1)
+        raise asyncpg.exceptions.InsufficientPrivilegeError("secret-grant")
+    with pytest.raises(asyncpg.exceptions.InsufficientPrivilegeError):
+        asyncio.run(retry_transient_db_call(permission,retries=3,pause=lambda _:asyncio.sleep(0)))
+    assert denied==[1]
+
+
+def test_invalid_retry_count_and_shared_observer_mode_fail_before_io():
+    from app.t100_v40_guardian_db_resilience import retry_count
+    with pytest.raises(ValueError,match="RETRY_CONFIG_INVALID"):
+        retry_count({"T100_V40_GUARDIAN_DB_TRANSIENT_RETRIES":"99"})
+    from app.t100_v40_guardian_account_and_owned import observe_v40_account_and_owned_network
+    result=asyncio.run(observe_v40_account_and_owned_network({
+        **ENV,"T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB":"true",
+    }))
+    assert result.status=="V40_GUARDIAN_SHARED_RUNTIME_DB_FORBIDDEN"
 
 
 def test_retirement_diagnostic_reader_substitution_is_rejected():

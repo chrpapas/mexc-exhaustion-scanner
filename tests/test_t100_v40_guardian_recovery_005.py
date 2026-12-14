@@ -185,7 +185,7 @@ def test_existing_fifth_scope_invalid_never_overwritten():
     assert db.inserts==[]
 
 
-def test_all_twelve_scope_ids_are_distinct_and_current_gates_pin_011():
+def test_all_thirteen_scope_ids_are_distinct_and_current_gates_pin_012():
     from app.t100_v40_guardian_post_gate import ACTIVE_REVIEWED_SCOPE as flat_gate
     from app.t100_v40_unreleased_nonflat_guardian_evidence import (
         ACTIVE_REVIEWED_SCOPE as nonflat_gate,
@@ -199,8 +199,9 @@ def test_all_twelve_scope_ids_are_distinct_and_current_gates_pin_011():
     from app.t100_v40_guardian_recovery_009 import RECOVERY_SCOPE_009
     from app.t100_v40_guardian_recovery_010 import RECOVERY_SCOPE_010
     from app.t100_v40_guardian_recovery_011 import RECOVERY_SCOPE_011
+    from app.t100_v40_guardian_recovery_012 import RECOVERY_SCOPE_012
     predecessors={scope for scope,_ in m._PREDECESSORS}
-    all_scopes=predecessors|{m.RECOVERY_SCOPE_005,RECOVERY_SCOPE_006,RECOVERY_SCOPE_007,RECOVERY_SCOPE_008,RECOVERY_SCOPE_009,RECOVERY_SCOPE_010,RECOVERY_SCOPE_011}
+    all_scopes=predecessors|{m.RECOVERY_SCOPE_005,RECOVERY_SCOPE_006,RECOVERY_SCOPE_007,RECOVERY_SCOPE_008,RECOVERY_SCOPE_009,RECOVERY_SCOPE_010,RECOVERY_SCOPE_011,RECOVERY_SCOPE_012}
     assert len(predecessors)==5
-    assert len(all_scopes)==12
-    assert flat_gate==nonflat_gate==emergency_gate==RECOVERY_SCOPE_011
+    assert len(all_scopes)==13
+    assert flat_gate==nonflat_gate==emergency_gate==RECOVERY_SCOPE_012

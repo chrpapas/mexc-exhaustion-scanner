@@ -104,7 +104,9 @@ Services:
 | `T100_V40_GUARDIAN_RECOVERY_008_OPERATOR_APPROVED` | `true` | Existing reviewed predecessor approval; required for 011. |
 | `T100_V40_GUARDIAN_RECOVERY_009_OPERATOR_APPROVED` | `true` | Existing reviewed predecessor approval; required for 011. |
 | `T100_V40_GUARDIAN_RECOVERY_010_OPERATOR_APPROVED` | `true` | Existing reviewed predecessor approval; required for 011. |
-| `T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED` | `true` | Creates 011 only after exact delivered history and two retired-flat observations. Existing 011 remains sticky even if later set `false`. |
+| `T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED` | `true` | Historical retirement recovery scope; retained for the predecessor chain. |
+| `T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED` | `true` | Creates 012 only after delivered history and two retired-flat observations with isolated database roles. Existing 012 remains sticky even if later set `false`. |
+| `T100_V40_GUARDIAN_DB_TRANSIENT_RETRIES` | `2` | Integer `0`–`3`; fresh bounded reconnects only for connection-limit/transport failures, never auth/permission/config failures. |
 | `T100_V40_GUARDIAN_TRANSIENT_INVENTORY_GET_RETRIES` | `0` (default) | Bounded integer retries for transient inventory GETs; zero disables extra retries. |
 | `T100_V40_GUARDIAN_TRANSIENT_POSITIONS_RETRY_ENABLED` | `false` (default) | `true` enables only documented transient position GET retry, never auth/drift recovery. |
 | `T100_V40_GUARDIAN_TRANSIENT_STOPS_RETRY_ENABLED` | `false` (default) | Same boundary for stop GETs. |
@@ -172,8 +174,11 @@ CLI option, not an environment variable.
    Stage2/candles are absent, monitoring waits or halts according to the
    original rules; never insert synthetic signals or candles.
 
-Migration 054 is additive SELECT-only DDL/grant activity. Scope 011 is durable
-incident evidence. Neither is rolled back by changing environment variables.
+Migration 054 is additive SELECT-only DDL/grant activity. Migration 055 pins
+role-local connection limits. Scope 012 is durable incident evidence. None is
+rolled back by changing environment variables. See
+`docs/V40_CONNECTION_ISOLATION_RECOVERY.md` for the connection budget and
+scope-012 procedure.
 
 ### 1. Keep every execution control closed
 
@@ -259,11 +264,11 @@ executor mode), keep `T100_V40_GUARDIAN_AUDITED_ROLLOVER=true`, retain the
 reviewed 005–010 approvals, and explicitly set:
 
 ```sh
-T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED=true
+T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED=true
 ```
 
 Deploy the same reviewed commit to the guardian first. The existing trader's
-old gate remains closed during this step. Scope 011 is created only after two
+old gate remains closed during this step. Scope 012 is created only after two
 fresh flat account + immutable-ledger observations, each with independent
 retirement proof. Scopes 000–010, their sticky latches and outbox rows are never
 updated or deleted. If 011 already exists, its sticky incident rules apply and
@@ -342,7 +347,7 @@ these requirements may be satisfied by environment flags alone.
 
 ## Conditions that still prevent recovery
 
-Do not create or continue scope 011 when any of these is present: undelivered or
+Do not create or continue scope 012 when any of these is present: undelivered or
 unexpected historical critical incidents; an altered old latch/state; a
 non-flat/unowned account; orphan stops; hedge-mode/inventory drift; unresolved
 stop amendments or legacy intents; wrong database/role/read-only isolation;
@@ -376,7 +381,7 @@ design.
   assessment. Rolling back the guardian to the historical-audit defect will
   predictably restore its critical historical halt; that is fail-closed, not a
   reason to delete incidents or force a healthy status.
-* Do not drop retirement/epoch tables, delete scope 011, clear scope 010, revoke
+* Do not drop retirement/epoch tables, delete scope 012, clear scope 011 or 010, revoke
   claims, or edit archived rows. Migration 054 only adds a SELECT grant and has
   no data-plane rollback requirement. Reverting that grant while the corrected
   guardian is active simply disables its independent audit and must be treated

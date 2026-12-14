@@ -86,6 +86,12 @@ _SAFE_STARTUP_REASONS=frozenset({
     "V40_DURABLE_DISCORD_WEBHOOK_INVALID",
     "V40_DURABLE_CYCLE_LIMIT_INVALID",
     "V40_DURABLE_DATABASE_CONNECT_FAILED_SAFE_HALT",
+    "V40_DURABLE_SHARED_RUNTIME_DB_FORBIDDEN",
+    "V40_GUARDIAN_DB_CONNECTION_LIMIT_TRANSIENT_HALT",
+    "V40_GUARDIAN_DB_TRANSIENT_CONNECTION_HALT",
+    "V40_GUARDIAN_DB_AUTHENTICATION_HALT",
+    "V40_GUARDIAN_DB_ROLE_OR_PERMISSION_HALT",
+    "V40_GUARDIAN_DB_RETRY_CONFIG_INVALID",
     "V40_DURABLE_INCIDENT_WRITER_ROLE_FAILED_SAFE_HALT",
     "V40_DURABLE_INCIDENT_SINGLETON_FAILED_SAFE_HALT",
     "V40_DURABLE_NOTIFIER_CONSTRUCT_FAILED_SAFE_HALT",
@@ -216,6 +222,15 @@ _SAFE_STARTUP_REASONS=frozenset({
     "V40_RECOVERY_011_CURRENT_FLAT_RETIREMENT_NOT_VERIFIED",
     "V40_RECOVERY_011_NEW_SCOPE_NOT_CLEAN",
     "V40_RECOVERY_011_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
+    "V40_RECOVERY_012_EXPLICIT_OPERATOR_APPROVAL_MISSING",
+    "V40_RECOVERY_012_EXISTING_SCOPE_UNKNOWN",
+    "V40_RECOVERY_012_OLD_STATE_OR_STICKY_LATCH_CHANGED",
+    "V40_RECOVERY_012_CRITICAL_HISTORY_OR_DELIVERY_MISMATCH",
+    "V40_RECOVERY_012_DISCORD_PENDING_INCIDENT",
+    "V40_RECOVERY_012_SIGNED_GET_FAILED",
+    "V40_RECOVERY_012_CURRENT_FLAT_LEDGER_NOT_VERIFIED",
+    "V40_RECOVERY_012_NEW_SCOPE_NOT_CLEAN",
+    "V40_RECOVERY_012_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
 })
 
 
@@ -223,6 +238,12 @@ _SAFE_OBSERVER_DETAILS=frozenset({
     "V40_GUARDIAN_INDEPENDENT_CREDENTIAL_SCOPE_HALT",
     "V40_GUARDIAN_DISTINCT_LEDGER_READER_NOT_PROVISIONED_HALT",
     "V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT",
+    "V40_GUARDIAN_DB_CONNECTION_LIMIT_TRANSIENT_HALT",
+    "V40_GUARDIAN_DB_TRANSIENT_CONNECTION_HALT",
+    "V40_GUARDIAN_DB_AUTHENTICATION_HALT",
+    "V40_GUARDIAN_DB_ROLE_OR_PERMISSION_HALT",
+    "V40_GUARDIAN_DB_RETRY_CONFIG_INVALID",
+    "V40_GUARDIAN_SHARED_RUNTIME_DB_FORBIDDEN",
     "V40_GUARDIAN_INDEPENDENT_READER_OR_GET_INVALID_HALT",
     "V40_GUARDIAN_ACCOUNT_HEDGE_MODE_UNVERIFIED_HALT",
     "V40_GUARDIAN_ACCOUNT_LEDGER_OR_GET_UNAVAILABLE_HALT",
@@ -327,6 +348,10 @@ def config(env:Mapping[str,str])->tuple[str,str,str,int]:
     if env.get("T100_V40_GUARDIAN_DURABLE_ALERTS_ENABLED")!="true":
         raise V40DurableGuardianHalted("V40_DURABLE_ALERTS_NOT_ENABLED")
     shared=env.get("T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB")=="true"
+    if shared:
+        raise V40DurableGuardianHalted(
+            "V40_DURABLE_SHARED_RUNTIME_DB_FORBIDDEN"
+        )
     dsn=env.get(
         "T100_V40_GUARDIAN_SHARED_DB_DSN" if shared
         else "T100_V40_GUARDIAN_INCIDENT_DB_DSN",""
@@ -516,6 +541,9 @@ async def run(
         from app.t100_v40_guardian_recovery_011 import (
             select_eleventh_reviewed_scope,V40GuardianRecovery011Halted,
         )
+        from app.t100_v40_guardian_recovery_012 import (
+            select_twelfth_reviewed_scope,V40GuardianRecovery012Halted,
+        )
     if shared:
         from app.t100_v40_guardian_shared_db import (
             V40SharedGuardianDatabaseHalted,
@@ -545,7 +573,12 @@ async def run(
             if shared and connect is default_alert_connection
             else connect
         )
-        conn=await connector(dsn,ca)
+        from app.t100_v40_guardian_db_resilience import (
+            retry_count,retry_transient_db_call,
+        )
+        conn=await retry_transient_db_call(
+            lambda:connector(dsn,ca),retries=retry_count(env),pause=pause,
+        )
         stage="INCIDENT_WRITER_ROLE"
         if shared:
             await verify_existing_runtime_for_guardian(conn)
@@ -576,6 +609,12 @@ async def run(
             # No opt-in -> unchanged 004 behavior and no release.
             stage="AUDITED_ROLLOVER_REVIEW"
             if env.get(
+                "T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED"
+            )=="true":
+                reviewed_scope,reviewed_reason=await select_twelfth_reviewed_scope(
+                    conn,env=env,observe=observer,pause=pause,
+                )
+            elif env.get(
                 "T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED"
             )=="true":
                 reviewed_scope,reviewed_reason=await select_eleventh_reviewed_scope(
@@ -764,6 +803,7 @@ async def run(
             V40GuardianRecovery007Halted,
             V40GuardianRecovery008Halted,V40GuardianRecovery009Halted,
             V40GuardianRecovery010Halted,V40GuardianRecovery011Halted,
+            V40GuardianRecovery012Halted,
         )):
             reason=str(error)
             if reason in _SAFE_STARTUP_REASONS:
@@ -772,6 +812,14 @@ async def run(
             reason=str(error)
             if reason in _SAFE_STARTUP_REASONS:
                 raise V40DurableGuardianHalted(reason) from None
+        if str(error)=="V40_GUARDIAN_DB_RETRY_CONFIG_INVALID":
+            raise V40DurableGuardianHalted(
+                "V40_GUARDIAN_DB_RETRY_CONFIG_INVALID"
+            ) from None
+        from app.t100_v40_guardian_db_resilience import safe_db_halt
+        reason=safe_db_halt(error,"")
+        if reason in _SAFE_STARTUP_REASONS:
+            raise V40DurableGuardianHalted(reason) from None
         raise V40DurableGuardianHalted(
             "V40_DURABLE_"+stage+"_FAILED_SAFE_HALT"
         ) from None

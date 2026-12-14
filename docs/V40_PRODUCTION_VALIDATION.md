@@ -263,7 +263,7 @@ Validation is not release. After all outcomes are genuinely evidenced:
 | `T100_V40_PORTFOLIO_RELEASE_EVIDENCE_SHA256` | unset | exact artifact-byte digest |
 | `RENDER_GIT_COMMIT` | deployed read-only commit | exact validation commit; required by artifact |
 | `T100_V40_DISCORD_WEBHOOK_URL` | existing V40 hook | same lifecycle/incident channel; verify actual delivery |
-| Guardian scope 011 | healthy and unlatched | must remain fresh and clear before every permit |
+| Guardian scope 012 | healthy and unlatched after `docs/V40_CONNECTION_ISOLATION_RECOVERY.md` | must remain fresh and clear before every permit; scope 011 remains preserved history |
 
 Configuration switches never replace missing production evidence. Any failed
 criterion restores the read-only baseline and blocks release.

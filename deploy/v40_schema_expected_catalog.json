@@ -1694,6 +1694,14 @@
    },
    "source_sha256": "a5e3d802dd5c84a5710a12216d904b5d3ec3d362d1f315c75dffd97d348f2334"
   },
+  "055_v40_guardian_connection_isolation.sql": {
+   "items": {
+    "role:t100_live_executor_runtime|connection_limit": "4",
+    "role:t100_v40_guardian_incident_writer|connection_limit": "2",
+    "role:t100_v40_guardian_reader|connection_limit": "2"
+   },
+   "source_sha256": "f3549efe9a6b953dd59fcab00a0f8f127cf1067c140d89bbc4959405e9c0eda7"
+  },
   "20261009_t100_allow_high_225.sql": {
    "items": {
     "constraint:t100_stage_state.t100_stage_state_t100_tier_check": "CHECK (((t100_tier IS NULL) OR (t100_tier = ANY (ARRAY['LOW_100'::text, 'HIGH_200'::text])) OR (t100_tier = 'HIGH_225'::text)))"
@@ -1860,6 +1868,7 @@
   "052_t100_v40_legacy_retirement_epoch.sql",
   "053_v40_guardian_retirement_readonly_grants.sql",
   "054_v40_guardian_retirement_monitoring_grants.sql",
+  "055_v40_guardian_connection_isolation.sql",
   "20261009_t100_allow_high_225.sql",
   "20261009_z_t100_p2_allow_high_225.sql",
   "zz_20261011_allow_high225_positions.sql",

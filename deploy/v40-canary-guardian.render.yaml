@@ -53,7 +53,9 @@ services:
         sync: false
       - key: T100_V40_GUARDIAN_INCIDENT_DB_CA_FILE
         sync: false
-      # Reviewed historical scope chain plus EUL789 retirement recovery 011.
+      # Reviewed historical scope chain plus connection-isolation recovery 012.
+      - key: T100_V40_GUARDIAN_DB_TRANSIENT_RETRIES
+        value: "2"
       - key: T100_V40_GUARDIAN_AUDITED_ROLLOVER
         value: "true"
       - key: T100_V40_GUARDIAN_RECOVERY_005_OPERATOR_APPROVED
@@ -69,6 +71,8 @@ services:
       - key: T100_V40_GUARDIAN_RECOVERY_010_OPERATOR_APPROVED
         value: "true"
       - key: T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED
+        value: "true"
+      - key: T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED
         value: "true"
       # Durable, redacted alert delivery. Never shares the trading key.
       - key: T100_V40_GUARDIAN_DISCORD_WEBHOOK_URL

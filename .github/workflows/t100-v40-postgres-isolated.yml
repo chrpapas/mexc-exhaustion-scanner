@@ -62,7 +62,8 @@ on:
       - 'tests/test_t100_live_readiness_bundle.py'
       - 'tests/test_t100_v40_guardian_post_gate.py'
       - 'tests/test_t100_v40_canary_durable_guardian.py'
-      - 'tests/test_t100_v40_guardian_recovery_011.py'
+      - 'tests/test_t100_v40_guardian_recovery_01*.py'
+      - 'tests/test_t100_v40_guardian_connection_limits_postgres.py'
       - 'tests/test_t100_v40_render_four_slot_portfolio_worker.py'
       - 'tests/test_t100_v40_four_slot_release_policy.py'
       - 'tests/test_t100_v40_tag756_venue_history_readonly.py'
@@ -152,3 +153,5 @@ jobs:
           tests/test_t100_v40_guardian_post_gate.py
           tests/test_t100_v40_canary_durable_guardian.py
           tests/test_t100_v40_guardian_recovery_011.py
+          tests/test_t100_v40_guardian_recovery_012.py
+          tests/test_t100_v40_guardian_connection_limits_postgres.py

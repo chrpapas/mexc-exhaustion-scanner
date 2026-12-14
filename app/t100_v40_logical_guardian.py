@@ -95,8 +95,11 @@ class V40LogicalGuardianReader:
                     return count > 0
         except V40LogicalGuardianHalted:
             raise
-        except Exception:
-            raise V40LogicalGuardianHalted("V40_LOGICAL_GUARDIAN_PRESENCE_READ_FAILED") from None
+        except Exception as error:
+            from app.t100_v40_guardian_db_resilience import safe_db_halt
+            raise V40LogicalGuardianHalted(
+                safe_db_halt(error,"V40_LOGICAL_GUARDIAN_PRESENCE_READ_FAILED")
+            ) from None
 
     async def read_snapshot(self) -> V40LogicalLedgerSnapshot:
         try:

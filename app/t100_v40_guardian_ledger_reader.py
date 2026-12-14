@@ -132,9 +132,10 @@ class PostgresV40GuardianLedgerReader:
                     )
         except V40GuardianLedgerHalted:
             raise
-        except Exception:
+        except Exception as error:
+            from app.t100_v40_guardian_db_resilience import safe_db_halt
             raise V40GuardianLedgerHalted(
-                "V40_GUARDIAN_RESTRICTED_DB_READ_FAILED"
+                safe_db_halt(error,"V40_GUARDIAN_RESTRICTED_DB_READ_FAILED")
             ) from None
 
     async def audit_archived_close_history(

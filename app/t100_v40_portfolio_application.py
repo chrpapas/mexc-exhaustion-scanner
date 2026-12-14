@@ -937,8 +937,11 @@ async def run_application_monitor(
             dsn=env[SOURCE_DSN], ssl="require", min_size=1, max_size=1,
             server_settings={"default_transaction_read_only": "on"},
         )
+        # One runtime connection per application worker. Two rolling instances
+        # fit within the role's limit of four without starving the guardian,
+        # which always uses its own dedicated reader/incident-writer roles.
         runtime = await asyncpg.create_pool(dsn=env[WRITER_DSN], ssl="require",
-                                            min_size=1, max_size=2)
+                                            min_size=1, max_size=1)
     except Exception:
         print(json.dumps({
             "status": "V40_APP_STARTUP_SQL_CONNECTION_FAILED",

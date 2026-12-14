@@ -137,6 +137,8 @@ def test_render_blueprints_preserve_complete_read_only_monitoring_controls():
     assert "T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB\n        value: \"false\"" in guardian
     assert "T100_V40_GUARDIAN_LEDGER_READONLY_DSN\n        sync: false" in guardian
     assert "T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED\n        value: \"true\"" in guardian
+    assert "T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED\n        value: \"true\"" in guardian
+    assert "T100_V40_GUARDIAN_DB_TRANSIENT_RETRIES\n        value: \"2\"" in guardian
     assert "T100_V40_PORTFOLIO_APPLICATION_ENABLED\n        value: \"true\"" in application
     assert "T100_V40_FOUR_SLOT_PORTFOLIO_WORKER_ENABLED\n        value: \"true\"" in application
     assert "EXECUTION_ENABLED\n        value: \"false\"" in application

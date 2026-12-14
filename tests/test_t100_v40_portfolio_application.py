@@ -422,6 +422,7 @@ async def test_monitor_halt_notice_reaches_mocked_discord_transport(monkeypatch)
     from app import t100_v40_portfolio_application as module
     from app.t100_v40_position_events import V40PositionEventChannel
 
+    pool_options=[]
     class Pool:
         def acquire(self):
             raise AssertionError("notification test must not use SQL")
@@ -430,6 +431,7 @@ async def test_monitor_halt_notice_reaches_mocked_discord_transport(monkeypatch)
             return None
 
     async def create_pool(**kwargs):
+        pool_options.append(kwargs)
         return Pool()
 
     class Events:
@@ -473,6 +475,7 @@ async def test_monitor_halt_notice_reaches_mocked_discord_transport(monkeypatch)
     )
     assert code == 2
     assert type(captured["client"]) is module.V40ReadOnlyMexcClient
+    assert pool_options and all(o["max_size"]==1 for o in pool_options)
     assert len(delivered) == 1
     notice = delivered[0][1]
     assert notice.severity == "error"

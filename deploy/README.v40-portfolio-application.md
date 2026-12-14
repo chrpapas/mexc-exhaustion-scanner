@@ -39,7 +39,9 @@ and the Stage2 replay boundary; `053_v40_guardian_retirement_readonly_grants.sql
 covers its independent proof tables. Migration
 `054_v40_guardian_retirement_monitoring_grants.sql` completes the separate
 closed-history and fenced-staged audits with SELECT-only final-accounting,
-executor-lease and legacy VOL30 access. None authorizes orders.
+executor-lease and legacy VOL30 access. `055_v40_guardian_connection_isolation.sql`
+separates guardian connections from rolling runtime exhaustion. None authorizes
+orders.
 Always take a fresh `--verify` before deployment; do not rerun adopted
 create-only migrations or let the scanner reach an unreconciled
 `Database.migrate()` state.
@@ -59,13 +61,14 @@ Use the reconciliation procedure `app/t100_v40_schema_reconciliation.py`
    migrations 027–030 are adoptable: unrecorded `PRESENT` -> **RECORD**
    without re-running SQL. Wholly `ABSENT` -> **APPLY**. `PARTIAL`,
    `RECORDED_DRIFT`, unprovable DML-only steps, and `BLOCKED` -> **HALT**. The
-   sole grant-specific exception is 054: a PARTIAL containing only missing
-   expected SELECT grants may APPLY its idempotent GRANT statements; any
-   differing privilege still HALTs. No populated data table is repaired. Effective
+   sole grant/role-limit exceptions are 054 and 055: a PARTIAL containing only
+   missing expected SELECT grants or unset role connection limits may APPLY
+   those idempotent statements; any differing privilege still HALTs. No
+   populated data table is repaired. Effective
    privilege checks reject runtime scanner reads, reader writes (including PUBLIC
    or inherited grants), unsafe role attributes, and reader CREATE privileges.
-2. Review the JSON plan. With production already verified through 053, the only
-   expected new action is APPLY for 054, followed by `"verified": true`. Older
+2. Review the JSON plan. With production already verified through 054, the only
+   expected new action is APPLY for 055, followed by `"verified": true`. Older
    databases must instead show only their genuinely missing reviewed steps. Any
    unexpected migration, new HALT, BLOCKED, PARTIAL, drift or isolation violation stops the
    deployment for an owner decision; do not mark partial objects as applied,
@@ -91,8 +94,11 @@ sequence usage); the signal reader receives SELECT only on the epoch. Migration
 053 grants the guardian SELECT only on the retirement proof, reservation, claim
 and incident tables. Migration 054 adds SELECT only on final position accounting,
 the executor lease and both legacy VOL30 tables, which the independent
-closed-history and fenced-staged audits require. None grants DELETE, UPDATE,
-scanner reads or exchange permissions.
+closed-history and fenced-staged audits require. Migration 055 pins runtime,
+guardian-reader and incident-writer connection limits for rolling deployments;
+portfolio writer pools are separately capped at one. None grants DELETE, UPDATE,
+scanner reads or exchange permissions. See
+`docs/V40_CONNECTION_ISOLATION_RECOVERY.md` for the budget and scope-012 recovery.
 
 For the one-time owner migration from the portfolio worker's Render Shell,
 provide the existing owner DSN only through a hidden prompt (do not put it in
@@ -438,8 +444,9 @@ The closed-history audit distinguishes those normal closes from independently
 verified retired completed trades and retired nontrades. Genuine unresolved
 intents/stops, altered claims/archives and unowned positions remain critical.
 A healthy retired-flat heartbeat is nonauthorizing and does not clear any old
-incident scope. Guardian scope 011 is a separate reviewed operational recovery
-requiring delivered incident history and two fresh retired-flat observations.
+incident scope. Guardian scope 012 is a separate reviewed operational recovery
+requiring delivered incident history, dedicated database roles and two fresh
+retired-flat observations. Scope 011 remains preserved history.
 
 Migration 053 supplies the retirement-proof grants. Migration 054 supplies the
 additional SELECT-only final-accounting grant needed by the pre-existing normal

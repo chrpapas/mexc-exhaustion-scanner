@@ -28,7 +28,7 @@ UNRECORDED = [s for s in ordered_steps()
               if s in OLDER_CREATE_ONLY_ADOPTION
               or (s[:3].isdigit() and "031" <= s[:3] <= "047")]
 ABSENT = [s for s in ordered_steps()
-          if s[:3] in ("048", "049", "050", "051", "052", "053", "054")]
+          if s[:3] in ("048", "049", "050", "051", "052", "053", "054", "055")]
 
 
 @pytest.mark.asyncio
@@ -62,6 +62,14 @@ async def test_expected_catalog_is_current():
         "t100_v40_guardian_reader|SELECT": "grantable=false",
         "grant:t100_live_vol30_children|"
         "t100_v40_guardian_reader|SELECT": "grantable=false",
+    }
+    role_limits=expected["steps"][
+        "055_v40_guardian_connection_isolation.sql"
+    ]["items"]
+    assert role_limits=={
+        "role:t100_live_executor_runtime|connection_limit":"4",
+        "role:t100_v40_guardian_reader|connection_limit":"2",
+        "role:t100_v40_guardian_incident_writer|connection_limit":"2",
     }
 
 
@@ -148,6 +156,65 @@ async def test_verified_through053_applies_only054():
         ]
         assert done["verified"] is True
         assert (await apply(conn))["executed"]==[]
+    finally:
+        await conn.close()
+        await reset_public_schema()
+
+
+@pytest.mark.asyncio
+async def test_verified_through054_applies_only_missing_guardian_limits():
+    await reset_public_schema()
+    conn=await _owner()
+    try:
+        await create_login_roles(conn)
+        await apply_steps(conn,ordered_steps())
+        await conn.execute(
+            "ALTER ROLE t100_v40_guardian_reader CONNECTION LIMIT -1"
+        )
+        await conn.execute(
+            "ALTER ROLE t100_v40_guardian_incident_writer CONNECTION LIMIT -1"
+        )
+        await conn.execute(
+            "DELETE FROM schema_migrations WHERE filename=$1",
+            "055_v40_guardian_connection_isolation.sql",
+        )
+        before=await verify(conn)
+        actions={p["step"]:p["action"] for p in before["plan"]}
+        assert actions=={"055_v40_guardian_connection_isolation.sql":"APPLY"}
+        step=next(s for s in before["steps"]
+                  if s["step"]=="055_v40_guardian_connection_isolation.sql")
+        assert step["status"]=="PARTIAL"  # runtime limit 4 already exists
+        done=await apply(conn)
+        assert [e["step"] for e in done["executed"]]==[
+            "055_v40_guardian_connection_isolation.sql",
+        ]
+        assert done["verified"] is True
+        assert (await apply(conn))["executed"]==[]
+    finally:
+        await conn.close()
+        await reset_public_schema()
+
+
+@pytest.mark.asyncio
+async def test_055_conflicting_runtime_limit_still_halts():
+    await reset_public_schema()
+    conn=await _owner()
+    try:
+        await create_login_roles(conn)
+        await apply_steps(conn,ordered_steps())
+        await conn.execute("ALTER ROLE t100_live_executor_runtime CONNECTION LIMIT 8")
+        await conn.execute(
+            "DELETE FROM schema_migrations WHERE filename=$1",
+            "055_v40_guardian_connection_isolation.sql",
+        )
+        before=await verify(conn)
+        step=next(s for s in before["steps"]
+                  if s["step"]=="055_v40_guardian_connection_isolation.sql")
+        assert step["status"]=="PARTIAL" and step["action"]=="HALT"
+        done=await apply(conn)
+        assert done["verified"] is False
+        assert not any(e["step"]=="055_v40_guardian_connection_isolation.sql"
+                       for e in done["executed"])
     finally:
         await conn.close()
         await reset_public_schema()

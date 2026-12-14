@@ -28,7 +28,6 @@ from app.t100_v40_canary_account_guardian import (
 from app.t100_v40_guardian_ledger_reader import (
     PostgresV40GuardianLedgerReader,V40_GUARDIAN_READER_ROLE,
 )
-from app.t100_live_role_preflight import TARGET_ROLE
 from app.t100_v40_guardian_owned_cross import (
     assess_v40_owned_cross_guardian,
 )
@@ -388,37 +387,21 @@ async def observe_v40_account_and_owned(
     )
 
 
-async def observe_v40_account_and_owned_network(
+async def _observe_v40_account_and_owned_once(
     env:Mapping[str,str],
 ) -> V40CanaryGuardianHeartbeat:
-    """Production mandatory distinct read-only Postgres role and GET-only key."""
-    try:
-        verify_guardian_environment(env)
-    except Exception:
-        return _halt("V40_GUARDIAN_INDEPENDENT_CREDENTIAL_SCOPE_HALT")
-    shared=env.get("T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB")=="true"
-    dsn=env.get(
-        "T100_V40_GUARDIAN_SHARED_DB_DSN" if shared
-        else "T100_V40_GUARDIAN_LEDGER_READONLY_DSN",""
-    )
+    """One fresh dedicated-role pool and GET client; every resource closes."""
+    dsn=env.get("T100_V40_GUARDIAN_LEDGER_READONLY_DSN","")
     cafile=env.get("T100_V40_GUARDIAN_LEDGER_CA_FILE","")
     if (
         type(dsn) is not str or not dsn.startswith(
             ("postgresql://","postgres://")
         )
-        or (
-            not shared and
-            (type(cafile) is not str or not cafile.startswith("/"))
-        )
-        or (
-            not shared and dsn in (
-                env.get("T100_V40_EXECUTOR_RUNTIME_DSN"),
-                env.get("T100_V40_SIGNAL_READER_DSN"),
-            )
-        )
-        or (
-            shared and dsn==env.get("T100_V40_SIGNAL_READER_DSN")
-            and dsn
+        or type(cafile) is not str or not cafile.startswith("/")
+        or dsn in (
+            env.get("T100_V40_EXECUTOR_RUNTIME_DSN"),
+            env.get("T100_V40_SIGNAL_READER_DSN"),
+            env.get("T100_V40_GUARDIAN_INCIDENT_DB_DSN"),
         )
     ):
         return _halt("V40_GUARDIAN_DISTINCT_LEDGER_READER_NOT_PROVISIONED_HALT")
@@ -426,16 +409,9 @@ async def observe_v40_account_and_owned_network(
     import httpx
     pool=None
     try:
-        if shared:
-            # Actual runtime role identity and a READ ONLY repeatable-read
-            # snapshot are independently rechecked on EVERY journal query.
-            context="require"
-            reader_class=PostgresFourSlotLedgerReader
-        else:
-            context=ssl.create_default_context(cafile=cafile)
-            context.check_hostname=True
-            context.verify_mode=ssl.CERT_REQUIRED
-            reader_class=PostgresV40GuardianLedgerReader
+        context=ssl.create_default_context(cafile=cafile)
+        context.check_hostname=True
+        context.verify_mode=ssl.CERT_REQUIRED
         pool=await asyncpg.create_pool(
             dsn=dsn,ssl=context,min_size=1,max_size=1,
             timeout=9,command_timeout=12,
@@ -464,17 +440,11 @@ async def observe_v40_account_and_owned_network(
                 ),
             )
             async def _observe_current_ledger():
-                # Same guardian worker and signed account bookends. Once 048
-                # contains a logical row, use the 048-050-aware observation
-                # path; an unused/absent table keeps the reviewed legacy path.
                 from app.t100_v40_logical_guardian import (
                     V40LogicalGuardianReader, observe_v40_logical_guardian,
                 )
-                role=(
-                    TARGET_ROLE if shared else V40_GUARDIAN_READER_ROLE
-                )
                 logical_reader=V40LogicalGuardianReader(
-                    pool,expected_role=role,
+                    pool,expected_role=V40_GUARDIAN_READER_ROLE,
                 )
                 if await logical_reader.has_integrated_positions():
                     return await observe_v40_logical_guardian(
@@ -485,7 +455,7 @@ async def observe_v40_account_and_owned_network(
                         ),
                     )
                 return await observe_v40_account_and_owned(
-                    ledger=reader_class(pool),signed_get=get_only,
+                    ledger=PostgresV40GuardianLedgerReader(pool),signed_get=get_only,
                     retry_transient_mode_get=(
                         env.get("T100_V40_GUARDIAN_TRANSIENT_MODE_RETRY_ENABLED")
                         =="true"
@@ -494,8 +464,38 @@ async def observe_v40_account_and_owned_network(
             return await asyncio.wait_for(
                 _observe_current_ledger(),timeout=45,
             )
-    except Exception:
-        return _halt("V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT")
+    except Exception as error:
+        from app.t100_v40_guardian_db_resilience import safe_db_halt
+        return _halt(safe_db_halt(
+            error,"V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT",
+        ))
     finally:
         if pool is not None:
             await pool.close()
+
+
+async def observe_v40_account_and_owned_network(
+    env:Mapping[str,str],*,pause:Any=asyncio.sleep,
+) -> V40CanaryGuardianHeartbeat:
+    """Dedicated guardian role only, with bounded fresh-connection retries."""
+    try:
+        verify_guardian_environment(env)
+        if env.get("T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB")=="true":
+            return _halt("V40_GUARDIAN_SHARED_RUNTIME_DB_FORBIDDEN")
+        from app.t100_v40_guardian_db_resilience import (
+            retry_count,retry_transient_db_call,
+        )
+        retries=retry_count(env)
+        if not callable(pause):
+            raise ValueError("V40_GUARDIAN_DB_RETRY_CONFIG_INVALID")
+        return await retry_transient_db_call(
+            lambda:_observe_v40_account_and_owned_once(env),
+            retries=retries,pause=pause,
+        )
+    except Exception as error:
+        from app.t100_v40_guardian_db_resilience import safe_db_halt
+        if str(error)=="V40_GUARDIAN_DB_RETRY_CONFIG_INVALID":
+            return _halt("V40_GUARDIAN_DB_RETRY_CONFIG_INVALID")
+        return _halt(safe_db_halt(
+            error,"V40_GUARDIAN_INDEPENDENT_CREDENTIAL_SCOPE_HALT",
+        ))

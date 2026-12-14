@@ -23,12 +23,10 @@ SHARED={
 }
 
 
-def test_one_v40_runtime_dsn_replaces_two_new_db_logins_and_two_ca_paths():
-    dsn,ca,hook,period=config(env(**SHARED))
-    assert dsn==SHARED["T100_V40_GUARDIAN_SHARED_DB_DSN"]
-    assert ca=="USE_EXISTING_V40_RUNTIME_TLS"
-    assert period==5
-    assert hook.startswith("https://discord.com/api/webhooks/")
+def test_shared_runtime_dsn_is_permanently_forbidden():
+    with pytest.raises(V40DurableGuardianHalted) as error:
+        config(env(**SHARED))
+    assert str(error.value)=="V40_DURABLE_SHARED_RUNTIME_DB_FORBIDDEN"
 
 
 @pytest.mark.parametrize("bad",[

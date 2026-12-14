@@ -160,6 +160,9 @@ CATALOG_QUERIES = {
                'grantable='||a.is_grantable::text AS v
         FROM pg_namespace s, aclexplode(s.nspacl) a
         WHERE s.nspname='public' AND a.grantee::regrole::text = ANY({_ROLE_LIST})""",
+    "role": f"""
+        SELECT rolname||'|connection_limit' AS k, rolconnlimit::text AS v
+        FROM pg_roles WHERE rolname = ANY({_ROLE_LIST})""",
 }
 
 
@@ -260,7 +263,11 @@ async def assess(conn: Any, expected: dict[str, Any], *, bootstrap: bool = False
         spec = expected["steps"][name]
         items: dict[str, str] = spec["items"]
         present = [k for k, v in items.items() if live.get(k) == v]
-        differing = [k for k, v in items.items() if k in live and live[k] != v]
+        differing = [
+            k for k, v in items.items()
+            if k in live and live[k] != v
+            and not (k.startswith("role:") and live[k] == "-1")
+        ]
         missing_roles = sorted(_roles_for(items) - roles)
         is_operator = name.startswith("operator:")
         if not is_operator and name in recorded:
@@ -289,13 +296,16 @@ async def assess(conn: Any, expected: dict[str, Any], *, bootstrap: bool = False
         elif status == "PRESENT" and adoptable and items:
             action = "RECORD"
         elif status == "ABSENT" or (
-            name=="054_v40_guardian_retirement_monitoring_grants.sql"
+            name in (
+                "054_v40_guardian_retirement_monitoring_grants.sql",
+                "055_v40_guardian_connection_isolation.sql",
+            )
             and status=="PARTIAL" and not differing
         ):
-            # This step contains only idempotent GRANT statements. A database
-            # may already have a manually provisioned subset of these SELECT
-            # privileges; reissuing the reviewed GRANTs cannot mutate data or
-            # weaken an existing privilege. Any differing privilege still HALTS.
+            # These steps contain only idempotent GRANT/ALTER ROLE limits.
+            # A database may already have a manually provisioned subset;
+            # reissuing the reviewed values cannot mutate data or weaken an
+            # existing privilege. Any differing privilege still HALTS.
             action = "APPLY"
         else:
             action = "HALT"

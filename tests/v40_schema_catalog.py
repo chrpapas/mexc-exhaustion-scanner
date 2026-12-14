@@ -47,7 +47,7 @@ async def create_login_roles(conn: Any) -> None:
                   NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
               END IF;
               ALTER ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
-                NOREPLICATION NOINHERIT NOBYPASSRLS;
+                NOREPLICATION NOINHERIT NOBYPASSRLS CONNECTION LIMIT -1;
             END $role$""")
 
 
