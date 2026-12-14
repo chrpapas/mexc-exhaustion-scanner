@@ -1,0 +1,30 @@
+{
+  "_NONAUTHORIZING_TEMPLATE": "DO NOT LOAD. This marker and the non-boolean placeholders make load_release_artifact() reject this file. The real artifact must be created and signed out of band only after every nondeferred field has independently reviewed evidence. Never copy this template to the Render secret path.",
+  "schema": "t100-v40-four-slot-supervised-validation-evidence/v1",
+  "code_revision": "<exact-40-lowercase-hex-deployed-commit>",
+  "account_scope_sha256": "<64-lowercase-hex-account-scope-pin>",
+  "account_uid_sha256": "<64-lowercase-hex-account-uid-pin>",
+  "issued_at": "<unix-seconds-integer>",
+  "expires_at": "<unix-seconds-integer-at-most-issued-plus-86400>",
+  "evidence": {
+    "full_strategy_108_trade_parity_verified": "<independent-reviewer-attestation-required>",
+    "genuine_stage2_ordering_and_candidate_selection_verified": "<independent-reviewer-attestation-required>",
+    "exact_native_market_stop_lifecycle_verified": false,
+    "independent_current_cross_margin_tiers_verified": "<independent-reviewer-attestation-required>",
+    "live_liquidation_survival_through_sl75_verified": false,
+    "per_position_trailing_and_delayed_exit_verified": false,
+    "stop_amendment_terminal_reconciliation_verified": false,
+    "four_slot_positive_close_and_funding_reconciliation_verified": false,
+    "emergency_exit_and_orphan_position_recovery_verified": "<independent-reviewer-attestation-required>",
+    "independent_live_release_review_verified": "<independent-reviewer-attestation-required>",
+    "operator_authorized_exact_full_portfolio_trial": "<account-owner-authorization-required>",
+    "modeled_sl75_stress_collateral_surplus_usdt": "<positive-decimal-from-current-independent-margin-review>",
+    "native_attached_market_stop_request_contract_reviewed": "<independent-reviewer-attestation-required>",
+    "supervised_first_full_portfolio_validation": "<reviewer-and-operator-scope-approval-required>",
+    "approved_signal_ids": [
+      "<exact-positive-stage2-id>"
+    ],
+    "max_open_positions": "<1-4>",
+    "max_portfolio_gross_after_entry_usdt": "<positive-decimal-cap>"
+  }
+}

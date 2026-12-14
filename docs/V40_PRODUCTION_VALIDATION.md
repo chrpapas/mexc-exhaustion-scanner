@@ -13,6 +13,11 @@ specific evidence still has to be collected in the authorized Render/MEXC
 environment. No credentials are available in the development environment used
 to prepare this procedure.
 
+A non-authorizing inventory of pre-trade evidence, field status and remaining
+blockers is maintained at
+`docs/evidence/v40-production-validation-pretrade-20261214/README.md`. It is
+not an artifact and cannot load, sign or authorize anything.
+
 Public, non-executing observations on 2026-12-13 confirmed that MEXC returned
 current contract/ticker/depth data for EUL_USDT and TAG_USDT. TAG's public depth
 WebSocket produced a contiguous update with matching REST top levels. EUL's
@@ -46,7 +51,7 @@ portfolio authorization is granted by the validation path.
 | Independent reviewer | Review the exact validation commit and original strategy parity, native attached-stop request contract, immutable journal/fencing, emergency runbook and release evidence. Sign the validation artifact out of band; do not create it from environment flags. |
 | Account owner | Approve the exact signal IDs, maximum open positions, gross cap and loss window. Supply `T100_LIVE_OPERATOR_CONFIRM=I_UNDERSTAND_MEXC_REAL_FUNDS_AT_RISK` only for that trial. Authorize a POST-capable dedicated key with order read/write only and no withdrawal permission. |
 | Incident responder | Be continuously present with MEXC and Discord visible. Acknowledge the emergency-close/reconciliation procedure and the fact that market orders/stops can slip or partially fill. |
-| Database owner | Confirm migration 054 remains verified and role grants unchanged. No new migration is required by this validation path. |
+| Database owner | Confirm migrations 054 and 055 remain verified and role grants unchanged. Migration 055 is the current guardian connection-isolation migration; no new migration is required by this validation path. |
 
 The single-slot and four-slot trials require separate artifacts and separate
 operator approvals. An artifact is valid for at most 24 hours; use the shortest
@@ -128,8 +133,8 @@ writer privileges are true; dedicated UID and current key identity are true;
 guardian state is fresh, unlatched and outbox-clear; legacy recovery and
 retirement consistency are true; application composition is wired; and private
 WebSocket connectivity succeeds. The account must remain flat through two
-signed inventory bookends with zero unowned stops/orders. Migration 054 and the
-independent retirement proof remain verified.
+signed inventory bookends with zero unowned stops/orders. Migrations 054 and
+055 and the independent retirement proof remain verified.
 
 Missing release evidence may intentionally keep aggregate preflight blocked.
 That does not justify enabling execution. Record every individual blocker and

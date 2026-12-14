@@ -1,0 +1,236 @@
+{
+  "package_status": "NONAUTHORIZING_EVIDENCE_INVENTORY",
+  "artifact_schema": "t100-v40-four-slot-supervised-validation-evidence/v1",
+  "reviewed_code_revision": "5824d1fca18fc03ae4dee4a09b375868b93079d5",
+  "artifact_created": false,
+  "artifact_digest_created": false,
+  "live_authorization": false,
+  "mexc_orders_sent": 0,
+  "fields": [
+    {
+      "name": "full_strategy_108_trade_parity_verified",
+      "kind": "static_boolean",
+      "template_value": "<independent-reviewer-attestation-required>",
+      "package_status": "ENGINEERING_EVIDENCE_READY_FOR_INDEPENDENT_REVIEW",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/evidence/v40-production-validation-pretrade-20261214/application-historical-replay-5824d1f.json",
+        "app/v40_frozen_entry_parity_evidence.json",
+        "docs/evidence/issue-14/fresh-replay-comparison.json",
+        "docs/V40_IMPLEMENTATION_GAPS.md"
+      ],
+      "reviewer_action": "Review current-baseline application replay, frozen entry parity, V6 128/128 exit evidence, nonzero quantity tolerances and code drift since 0c80e1b9; attest or reject."
+    },
+    {
+      "name": "genuine_stage2_ordering_and_candidate_selection_verified",
+      "kind": "static_boolean",
+      "template_value": "<independent-reviewer-attestation-required>",
+      "package_status": "OUTSTANDING_LIVE_ROW_PROOF",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/V40_SIGNAL_PARITY_AUDIT.md",
+        "app/t100_live_v40_stage2_source.py",
+        "docs/V40_PRODUCTION_VALIDATION.md"
+      ],
+      "reviewer_action": "Obtain current production t100_p2_signals rows and 49 causal bars for the approved signal(s); compare order, epoch boundary and frozen candidate identity; do not rely on the 0c80e1b9 audit alone."
+    },
+    {
+      "name": "exact_native_market_stop_lifecycle_verified",
+      "kind": "deferred_outcome_boolean",
+      "template_value": false,
+      "package_status": "DEFERRED_FALSE_UNTIL_GENUINE_TRIAL",
+      "blocking_before_artifact": false,
+      "deferred": true,
+      "evidence": [
+        "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
+        "docs/V40_PRODUCTION_VALIDATION.md"
+      ],
+      "reviewer_action": "Keep false pre-trade. Establish only from a genuine native stop trigger/placement/amendment/terminal sequence on the exact protected position with signed GET reconciliation."
+    },
+    {
+      "name": "independent_current_cross_margin_tiers_verified",
+      "kind": "static_boolean",
+      "template_value": "<independent-reviewer-attestation-required>",
+      "package_status": "OUTSTANDING_CURRENT_ACCOUNT_EVIDENCE",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/evidence/issue-14/current-candidate-margin-witness.json",
+        "docs/evidence/issue-14/current-account-inventory.json",
+        "app/t100_v40_unreleased_current_portfolio_risk.py",
+        "app/t100_live_risk_tier_witness.py"
+      ],
+      "reviewer_action": "Collect fresh signed-GET current private/public CROSS tiers, mode, equity and positions for the exact approved symbols; the 2026-11-02 ISOLATED witness is stale and explicitly non-corroborating."
+    },
+    {
+      "name": "live_liquidation_survival_through_sl75_verified",
+      "kind": "deferred_outcome_boolean",
+      "template_value": false,
+      "package_status": "DEFERRED_FALSE_UNTIL_GENUINE_TRIAL",
+      "blocking_before_artifact": false,
+      "deferred": true,
+      "evidence": [
+        "app/t100_live_cross_margin_stress.py",
+        "app/t100_v40_unreleased_current_portfolio_risk.py"
+      ],
+      "reviewer_action": "Keep false pre-trade. Model output is research-only and never a venue liquidation certificate; establish only from genuine current-risk evidence and the supervised lifecycle."
+    },
+    {
+      "name": "per_position_trailing_and_delayed_exit_verified",
+      "kind": "deferred_outcome_boolean",
+      "template_value": false,
+      "package_status": "DEFERRED_FALSE_UNTIL_GENUINE_TRIAL",
+      "blocking_before_artifact": false,
+      "deferred": true,
+      "evidence": [
+        "app/t100_v40_unreleased_exit_policy.py",
+        "docs/V40_PRODUCTION_VALIDATION.md"
+      ],
+      "reviewer_action": "Keep false pre-trade. Establish only from a genuine completed-bar trailing activation/gap, per-position revision identity, real partial native exit and residual delayed-exit completion."
+    },
+    {
+      "name": "stop_amendment_terminal_reconciliation_verified",
+      "kind": "deferred_outcome_boolean",
+      "template_value": false,
+      "package_status": "DEFERRED_FALSE_UNTIL_GENUINE_TRIAL",
+      "blocking_before_artifact": false,
+      "deferred": true,
+      "evidence": [
+        "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
+        "app/t100_live_v40_stop_completion_handoff.py"
+      ],
+      "reviewer_action": "Keep false pre-trade. Establish only from a real stop amendment under the current request contract, full-volume identity, signed GET readback and terminal history agreement."
+    },
+    {
+      "name": "four_slot_positive_close_and_funding_reconciliation_verified",
+      "kind": "deferred_outcome_boolean",
+      "template_value": false,
+      "package_status": "DEFERRED_FALSE_UNTIL_GENUINE_TRIAL",
+      "blocking_before_artifact": false,
+      "deferred": true,
+      "evidence": [
+        "docs/V40_PRODUCTION_VALIDATION.md",
+        "docs/V40_IMPLEMENTATION_GAPS.md"
+      ],
+      "reviewer_action": "Keep false pre-trade. Establish only from four occupied slots, positive close/accounting reconciliation, persisted funding settlement IDs exactly once and terminal flat reconciliation."
+    },
+    {
+      "name": "emergency_exit_and_orphan_position_recovery_verified",
+      "kind": "static_boolean",
+      "template_value": "<independent-reviewer-attestation-required>",
+      "package_status": "OUTSTANDING_INDEPENDENT_DRILL_AND_INCIDENT_ACK",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/T100_PLAN_B_OWNED_EMERGENCY_CLOSE_20261105.md",
+        "app/t100_v40_emergency_nonflat_gate.py",
+        "app/t100_v40_emergency_runner.py"
+      ],
+      "reviewer_action": "Review the exact-position owned-close runbook and obtain a recovery drill/record; confirm no manual/foreign position adoption and incident-responder acknowledgement. No isolated live emergency worker currently exists."
+    },
+    {
+      "name": "independent_live_release_review_verified",
+      "kind": "static_boolean",
+      "template_value": "<independent-reviewer-attestation-required>",
+      "package_status": "OUTSTANDING_INDEPENDENT_RELEASE_REVIEW",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/T100_ISSUE14_GATE_REGISTER.md",
+        "docs/V40_PRODUCTION_VALIDATION.md"
+      ],
+      "reviewer_action": "Independent code/DDL/security/rollback/emergency review at the exact deployed revision; G8 remains FAIL and no signature exists."
+    },
+    {
+      "name": "operator_authorized_exact_full_portfolio_trial",
+      "kind": "static_boolean",
+      "template_value": "<account-owner-authorization-required>",
+      "package_status": "OUTSTANDING_OPERATOR_AUTHORIZATION",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/V40_PRODUCTION_VALIDATION.md"
+      ],
+      "reviewer_action": "Account owner must approve exact signal IDs, max open positions, gross cap, daily-loss window and trial time window. No exact approved signal exists."
+    },
+    {
+      "name": "modeled_sl75_stress_collateral_surplus_usdt",
+      "kind": "positive_decimal",
+      "template_value": "<positive-decimal-from-current-independent-margin-review>",
+      "package_status": "OUTSTANDING_CURRENT_MARGIN_REVIEW",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "app/t100_live_cross_margin_stress.py",
+        "app/t100_v40_unreleased_current_portfolio_risk.py",
+        "docs/evidence/issue-14/current-candidate-margin-witness.json"
+      ],
+      "reviewer_action": "Compute from a fresh current equity/tier/lot snapshot for the 75% adverse scenario and record the calculation. The loader only checks finite positive decimal; it does not verify the model."
+    },
+    {
+      "name": "native_attached_market_stop_request_contract_reviewed",
+      "kind": "validation_boolean",
+      "template_value": "<independent-reviewer-attestation-required>",
+      "package_status": "OUTSTANDING_NATIVE_STOP_CONTRACT_REVIEW",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
+        "docs/T100_POSITION_STOP_PILOT.md"
+      ],
+      "reviewer_action": "Review position-ID mapping to change_plan_price, market stop fields, full-volume equality, limit-price ambiguity, acknowledgement limits, amendment/cancel/terminal history and entry-to-stop atomicity. Documentation alone is not a pass."
+    },
+    {
+      "name": "supervised_first_full_portfolio_validation",
+      "kind": "validation_boolean",
+      "template_value": "<reviewer-and-operator-scope-approval-required>",
+      "package_status": "OUTSTANDING_SCOPE_DECLARATION",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/V40_PRODUCTION_VALIDATION.md",
+        "app/t100_live_authorization.py"
+      ],
+      "reviewer_action": "Declare this as the separately approved first full-portfolio validation with exact signal/caps/window. It cannot waive any other required attestation."
+    },
+    {
+      "name": "approved_signal_ids",
+      "kind": "approved_signal_ids",
+      "template_value": ["<exact-positive-stage2-id>"],
+      "package_status": "OUTSTANDING_EXACT_SIGNAL_SELECTION",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "app/t100_v40_production_permit_provider.py",
+        "docs/V40_PRODUCTION_VALIDATION.md"
+      ],
+      "reviewer_action": "Select 1-4 unique positive current Stage2 IDs after fresh eligibility/order/epoch checks; operator must approve the exact list."
+    },
+    {
+      "name": "max_open_positions",
+      "kind": "max_open_positions",
+      "template_value": "<1-4>",
+      "package_status": "OUTSTANDING_OPERATOR_CAP",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/V40_PRODUCTION_VALIDATION.md"
+      ],
+      "reviewer_action": "Account owner approves 1-4 slots for this trial."
+    },
+    {
+      "name": "max_portfolio_gross_after_entry_usdt",
+      "kind": "positive_decimal_limit",
+      "template_value": "<positive-decimal-cap>",
+      "package_status": "OUTSTANDING_OPERATOR_CAP",
+      "blocking_before_artifact": true,
+      "deferred": false,
+      "evidence": [
+        "docs/V40_PRODUCTION_VALIDATION.md"
+      ],
+      "reviewer_action": "Derive a positive cap from the unchanged frozen lot/risk model; never shrink a frozen lot to fit the cap."
+    }
+  ]
+}

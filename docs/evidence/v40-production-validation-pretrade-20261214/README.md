@@ -1,0 +1,298 @@
+# V40 supervised-validation pre-trade evidence package
+
+**Status: NON-AUTHORIZING EVIDENCE INVENTORY. NO VALIDATION ARTIFACT WAS
+CREATED, DIGESTED, SIGNED OR ISSUED. NO LIVE ORDER OR STOP WAS SENT.**
+
+Prepared: 2026-12-14. Reviewer code baseline:
+`5824d1fca18fc03ae4dee4a09b375868b93079d5`
+(`integration/t100-v40-live-signal-intake-20261108`).
+
+This package is not an attestation and cannot be loaded as the validation
+artifact. Its template contains a deliberate non-schema marker and
+non-boolean placeholders, so `load_release_artifact()` fails closed. It must
+never be copied to `T100_V40_PORTFOLIO_RELEASE_EVIDENCE_PATH`.
+
+The repository release controls remain locked:
+
+- `V40_PORTFOLIO_RELEASE_STATUS = "NOT_CERTIFIED"`
+- `LIVE_ADAPTER_STATUS = "NOT_IMPLEMENTED"`
+- `LIVE_NATIVE_STOP_AMENDMENT_STATUS = "UNVERIFIED_CURRENT_DOCS"`
+
+The five outcome fields remain `false` until a genuine supervised lifecycle
+produces evidence: native-stop trigger, live liquidation survival through
+SL75, per-position trailing/delayed exit, stop-amendment terminal
+reconciliation, and four-slot positive close/funding reconciliation.
+
+## 1. Disposition
+
+The package is complete as an inventory of what exists and what is missing.
+It is **not** sufficient for artifact signing and does not make the production
+permit reviewable yet.
+
+Operator-reported production status on 2026-12-14 (not independently verified
+from this development environment):
+
+- Migration `055_v40_guardian_connection_isolation.sql` is applied.
+- Guardian scope 012 is healthy and unlatched; scope 011 remains history.
+- Account UID binding, current API-key permissions, database role isolation,
+  retirement consistency and private WebSocket checks pass.
+- The sole reported production preflight blocker is
+  `artifact_path_or_digest_missing`.
+
+That code means the evidence path is not an absolute path or the digest is not
+64 lowercase hexadecimal characters. It does not mean the other artifact
+fields were reviewed. The preflight still runs the remaining checks and this
+operator report says they passed. This package treats that as reported
+operational status, not as independent evidence.
+
+Independent pre-trade review is still blocked by the items in section 6. The
+actual artifact cannot yet be honestly created: six required attestations,
+the exact approved signal/caps, and the current margin/surplus value do not
+exist.
+
+## 2. Code baseline and drift since the audited parity commit
+
+The prior strategy/parity documents were generated at
+`0c80e1b9f776195464aa2a4af66378f80716ec99`. The current review baseline is
+`5824d1fca18fc03ae4dee4a09b375868b93079d5`.
+
+| Area | Current status relative to `0c80e1b9` |
+|---|---|
+| `app/signals.py`, `app/t100_200_strategy.py`, `app/t100_v40_admission.py`, `app/t100_v40_unreleased_full_portfolio.py`, frozen replay identity | No diff. Core signal/admission/sizing math is unchanged. |
+| `app/t100_live_v40_stage2_source.py` | Changed: an optional current execution-epoch lower bound now excludes Stage2 rows at or before the operator-approved retirement boundary. Live row-for-row proof is still absent. |
+| `app/t100_v40_unreleased_exit_policy.py` | Changed: a fresh market price can convert an already-crossed trailing level into `FROZEN_V40_TRAIL_CROSSED_EXIT_AT_MARKET` instead of a stop amendment. Historical application replay passes at the current baseline; live behavior is deferred/outcome-dependent. |
+| `app/t100_live_authorization.py` | Changed: separate supervised-validation and management-only permit paths were added. Normal release constants remain locked. |
+| `app/t100_v40_emergency_nonflat_gate.py` | Only the active recovery scope changed to 012. Emergency-close mechanics are unchanged and still not live-drilled. |
+| Native-stop, emergency-close, close-completion and handoff modules | No diff since the audit. Their documented contract/lifecycle gaps therefore remain open. |
+
+Consequence: the older `0c80e1b9` parity documents cannot be cited alone for
+the current live source or exit path. The fresh replay in section 3 covers the
+current application code for historical data, but not the live Stage2 SQL
+source or live venue behavior.
+
+## 3. Fresh engineering evidence executed against this baseline
+
+On 2026-12-14 the real `V40PortfolioApplication` was replayed through the
+frozen 146-candidate HYBRID history at current `HEAD`. This was not a mock-only
+unit test: it used a disposable local PostgreSQL 16 database, the real
+application logic, and an isolated non-executing venue. Controls were paper
+mode, order API disabled, kill switch enabled, `DATABASE_URL` and MEXC
+credentials unset, and test-only in-process release certification.
+
+Evidence file:
+`application-historical-replay-5824d1f.json`
+SHA-256: `f9b3b56ceba6999fa78388e77330db9aac4a3f07b46a91d5752079f2f791ef07`
+
+| Measurement | Result |
+|---|---|
+| Candidate decisions | 146 candidates: 108 entries, 24 VOL30 skips, 12 capacity rejects, 2 duplicates, 0 unexplained reference rejects |
+| Closed/open | 105 closed, 3 open (`BR_USDT`, `B_USDT`, `MYX_USDT`) |
+| Exit bars | 128 application / 128 HYBRID |
+| Partial exits | 23 / 23 |
+| Delayed exits | 16 completed / 16; max delay 3 bars; 0 pending |
+| Funding | 2,536 events / 2,536; 2,536 persisted settlements |
+| Trims | 0 executed / 0 required / 0 HYBRID |
+| Final equity | 14,472.3167098113 vs 14,476.81238416; relative difference `3.105431105551e-4` |
+| Return multiple | 7.2361583549 vs 7.238406 |
+| High-envelope drawdown | -54.872234% vs -54.8664% |
+| Fee and slippage | relative difference `7.5532362976e-5` |
+| Worst entry/exit price | every exit within one venue tick of the frozen trigger/open |
+| Tick-aware known-symbol exits | 0 quantity mismatches, 0 price mismatches |
+| Quantity differences | 28 entry, 39 exit; worst relative entry `7.158196e-4`, exit `5.115090e-3`; pass-through exit `1.555225e-5` |
+| Native-stop journal | 49 positive filled rows out of 52 journal rows |
+| Controls | `real_exchange_orders_sent=0`, `live_authorization=false`, `historical_venue_executable_certified=false`, `production_infrastructure_modified=false` |
+
+This is engineering evidence that the current application reproduces the
+frozen historical decision/count/accounting shape within the test's stated
+tolerances. It is **not** an independent implementation certificate, a live
+venue certificate, or proof that the current live Stage2 source emits the same
+rows. The nonzero quantity differences and the entry-only frozen parity
+evidence must be reviewed rather than described as exact full-path parity.
+
+## 4. Existing evidence inventory
+
+Hashes below were re-verified locally on 2026-12-14. Files without a hash are
+narrative/audit documents whose content can change; cite them by path and
+section, not by an assumed immutable hash.
+
+| Evidence | What it establishes | What it does not establish |
+|---|---|---|
+| `~/v40_parity_for_live.zip`, SHA-256 `2918f4589e8d564ca55b6f24aa2e9a868b5d214653ad7d92acaf1729fd1e4cb5` (local-only, not in Git) | Pinned frozen V40 archive identity and metrics. | Live execution, current code, venue fills, margin or liquidation. |
+| `app/v40_frozen_entry_parity_evidence.json`, SHA-256 `68dea6e0884a5b7500c4e29bab795b2da51924c7df68fb9b2280edcfd4fabcd0`; byte-identical to `evidence/v40_original_frozen_entry_parity_20261023.json` | 146 candidates, 7,154 prior bars, 648 exact reference entry notionals, zero entry discrepancies at the audited commit. | Full exit/fill/funding path, live `t100_p2_signals`, venue execution or release. |
+| `docs/evidence/issue-14/fresh-replay-comparison.json`, SHA-256 `6ad207fdb8585e5a7cabd5c888456e6dc56f2e21821501c41af8d660af5399cd` | Fresh baseline replay: 108 entries, $14,476.81 equity, 7.2384x; `venue_execution_certified=false`. | Current code baseline, independent strategy certification, live venue behavior. |
+| `docs/V40_IMPLEMENTATION_GAPS.md` | Independent V6 replay: 128/128 exit events, zero mismatches; component inventory; explicit certification flags remain false. | Full independent strategy/venue certification; historical point-in-time tiers/lots; liquidation. |
+| `docs/V40_SIGNAL_PARITY_AUDIT.md` | Feature/reset/Stage1 equivalence at `0c80e1b9`; 146-candidate identity (symbol, timestamp, episode). | Live PostgreSQL `t100_p2_signals` row-for-row equivalence; current epoch-bound source. |
+| `docs/T100_MEXC_2026_API_CONTRACT_DELTA.md` | Current documented stop request fields (`sideType`, `positionType`, `stopLossType=0`, `stopLossReverse=2`, etc.). | Position-stop ID mapping to `change_plan_price`, full-volume acceptance, amendment/terminal lifecycle, entry-to-stop atomicity. |
+| `docs/T100_PLAN_B_OWNED_EMERGENCY_CLOSE_20261105.md` | Limited exact-position, owned-only emergency close design and claim rules. | Isolated live emergency worker, full-portfolio recovery, manual-position isolation drill, live liquidation/amendment safety. |
+| `docs/T100_ISSUE14_GATE_REGISTER.md` | Gate history and dispositions: G1 FAIL, G5 BLOCKED, G8 FAIL, G9 BLOCKED among others. | Closure of those gates; no later artifact in this package claims closure. |
+| `docs/evidence/issue-14/current-candidate-margin-witness.json`, SHA-256 `60041989ddeccc8ad30eec507f0b91c41c17ab3fdca612a53225b381ff873df8` | 2026-11-02 observation: current mode **ISOLATED**; `private_cross_mode_corroborated=false`; no sizing, collateral, ownership, stop or liquidation certification. | Current CROSS tiers, current equity, exact approved signal or SL75 surplus. **Stale and unusable for this artifact.** |
+| `docs/evidence/issue-14/current-account-inventory.json`, SHA-256 `46feb7c9702764c0627e283f32d790dc3b10cef7e6a9a371d6798f7f1a5c3725` | 2026-11-02 non-atomic inventory: one nonflat position, no observed current TP/SL, one unrelated limit order, `account_reconciled=false`, `durable_nonflat_recovery_verified=false`. | Current account state, ownership, protection or trial readiness. **Stale.** |
+| `docs/V40_CONNECTION_ISOLATION_RECOVERY.md` | Migration 055 connection isolation, role limits, scope-012 recovery procedure, preserved scope-011 history. | That production applied it; that is operator-reported only. |
+| `docs/V40_PRODUCTION_VALIDATION.md` | Authoritative artifact schema, roles, phases, gates, emergency shutdown and release boundary. Phase 0 now names migrations 054 and 055. | Any production evidence; the production state remains operator-reported. |
+
+## 5. Artifact field map
+
+The artifact is only a container for reviewer/operator attestations. The
+loader verifies digest, exact key set, types, binding, positivity and window.
+It does **not** independently verify the semantic truth of these booleans or
+the surplus value. The signature and independent review are the control.
+
+Status legend:
+
+- **ENGINEERING READY**: engineering evidence exists, but an independent
+  reviewer must still attest.
+- **OUTSTANDING**: required evidence/decision does not yet exist.
+- **DEFERRED**: must start `false`; only a genuine supervised lifecycle can
+  establish it.
+
+| Artifact field | Kind | Status | Required evidence / action |
+|---|---|---|---|
+| `full_strategy_108_trade_parity_verified` | static bool | **ENGINEERING READY** | Current-baseline application replay in section 3, frozen entry parity, V6 128/128 exit evidence. Independent reviewer must decide whether the tolerances and nonzero quantity differences satisfy `verified`, and must not cite the old commit alone. |
+| `genuine_stage2_ordering_and_candidate_selection_verified` | static bool | **OUTSTANDING** | Read-only extraction of the actual current `public.t100_p2_signals` rows and 49-bar history for the approved signal(s), including the current execution-epoch boundary; independent row-for-row comparison to the frozen candidate order. The audit at `0c80e1b9` is not a live-row proof. |
+| `exact_native_market_stop_lifecycle_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires a genuine native stop trigger/placement/amendment/terminal sequence on the exact protected position, with signed GET reconciliation and no ambiguous origin. |
+| `independent_current_cross_margin_tiers_verified` | static bool | **OUTSTANDING** | Fresh signed-GET current private risk tiers and public contract/tier data for the exact approved symbols, two bookends, independent review of mode, tier schedule and full-position/stop inventory. The 2026-11-02 ISOLATED witness is stale. |
+| `live_liquidation_survival_through_sl75_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires observed venue behavior/current risk data supporting survival through the adverse SL75 scenario; a model projection is not a certificate. |
+| `per_position_trailing_and_delayed_exit_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires genuine completed-bar trailing activation/gap, per-position revision identity, a real partial native exit and residual delayed-exit completion. |
+| `stop_amendment_terminal_reconciliation_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires a real stop amendment through the current request contract with exact identity, full-volume protection, signed GET readback and terminal history agreement. |
+| `four_slot_positive_close_and_funding_reconciliation_verified` | deferred bool | **DEFERRED** | Must remain `false`. Requires four occupied slots, positive close/accounting reconciliation, persisted funding settlement IDs exactly once and terminal flat reconciliation. |
+| `emergency_exit_and_orphan_position_recovery_verified` | static bool | **OUTSTANDING** | Independent review of the exact-position owned-close runbook and a genuine drill/recovery proof. No isolated Render emergency worker exists; manual/foreign positions must never be adopted. Incident responder must acknowledge. |
+| `independent_live_release_review_verified` | static bool | **OUTSTANDING** | No independent reviewer has signed the current code, DDL/security, rollback and emergency procedure. G8 remains FAIL in the gate register. |
+| `operator_authorized_exact_full_portfolio_trial` | static bool | **OUTSTANDING** | Account owner must approve the exact signal IDs, max open positions, gross cap, daily loss window and trial time window. No exact approved signal exists yet. |
+| `modeled_sl75_stress_collateral_surplus_usdt` | positive decimal | **OUTSTANDING** | Current equity, current CROSS tiers/MMR/fees and exact approved lots must be observed and independently modeled for the 75% adverse scenario. No current value exists; the code only checks that the asserted decimal is finite and positive. |
+| `native_attached_market_stop_request_contract_reviewed` | validation bool | **OUTSTANDING** | Independent review of the current MEXC position-stop request contract: position-ID mapping, `stopLossType=0` market semantics, `stopLossReverse=2`, full effective quantity, limit-price field ambiguity, amendment endpoint, acknowledgement limits and entry-to-stop atomicity. Documentation alone is not a pass. |
+| `supervised_first_full_portfolio_validation` | validation bool | **OUTSTANDING** | Reviewer/operator scope declaration that this is the separately approved first full-portfolio validation, with the exact signal/caps/window. It cannot be used to waive the other required attestations. |
+| `approved_signal_ids` | limit list | **OUTSTANDING** | 1–4 unique positive current Stage2 IDs, selected after a fresh eligible signal and exact order check. |
+| `max_open_positions` | limit int | **OUTSTANDING** | 1–4, approved by the account owner for this trial. |
+| `max_portfolio_gross_after_entry_usdt` | limit decimal | **OUTSTANDING** | Positive cap derived from the unchanged frozen lot/risk model; never shrink the frozen lot to fit a cap. |
+
+Every other Boolean in the validation schema must be independently true. Only
+the five listed deferred outcome fields may start false. If
+`supervised_first_full_portfolio_validation` or
+`operator_authorized_exact_full_portfolio_trial` is false, the loader does not
+defer anything and requires all outcome fields true.
+
+## 6. Exact remaining blockers
+
+### B1 — No validation artifact can yet be created
+
+The reported production blocker `artifact_path_or_digest_missing` is expected:
+there is intentionally no artifact, path or digest. The artifact must not be
+created until B2–B8 are resolved; a syntactically valid artifact with invented
+`true` values would be a fabricated attestation.
+
+### B2 — Independent strategy/parity review
+
+Engineering evidence exists at the current baseline, but no independent
+reviewer has certified the implementation, tolerances, quantity differences or
+the `0c80e1b9..5824d1f` drift. The old parity documents alone are insufficient.
+
+### B3 — Live Stage2 row-for-row and ordering proof
+
+The current source adds an execution-epoch bound. No production read-only
+extract of `t100_p2_signals` plus 49 causal bars has been diffed against the
+frozen candidate identity/order. This is required before
+`genuine_stage2_ordering_and_candidate_selection_verified`.
+
+### B4 — Current cross-margin tiers, equity and SL75 surplus
+
+The only margin witness is a 2026-11-02 ISOLATED observation that explicitly
+lacks CROSS corroboration and collateral/liquidation certification. A fresh
+signed-GET snapshot is required for the exact approved symbols and account,
+including current private risk tiers, public contract specs, equity, positions,
+stops, fees and MMR. The surplus decimal must then be independently computed;
+no value is supplied by this package.
+
+### B5 — Native attached-stop request contract and lifecycle
+
+The current contract review is still open: position stop `id` to
+`change_plan_price` mapping, full-volume equality, acknowledgement meaning,
+amendment/cancel/terminal history, and entry-to-stop protection gap. No real
+venue lifecycle has been witnessed.
+
+### B6 — Emergency/orphan recovery and incident responder
+
+The existing emergency path is a limited exact-position owned close. No
+isolated live emergency worker or full-portfolio recovery drill exists.
+Manual/foreign positions remain operator-managed and must not be adopted.
+An incident responder must acknowledge the procedure and slippage/partial-fill
+risk.
+
+### B7 — Independent release/security review and operator authorization
+
+G8 remains FAIL and G9 remains BLOCKED in the gate register. The account owner
+must approve exact signal IDs, position count, gross cap, loss window and time
+window. The independent reviewer must sign out of band. No environment flag
+substitutes for either decision.
+
+### B8 — Procedure/document consistency
+
+`docs/V40_PRODUCTION_VALIDATION.md` Phase 0 now names migrations 054 and 055,
+matching the operator-reported 055 application. The integrated application is
+the intended validation worker, while the older four-slot worker has a
+one-order limitation and unresolved native-stop amendment dependency. A
+reviewer must confirm which worker/flags are authoritative and record the
+deployed SHA before signing. This is a documentation/scope correction, not
+permission to skip evidence.
+
+### B9 — Exact deployed revision binding
+
+The artifact `code_revision` must equal `RENDER_GIT_COMMIT` exactly. The code
+tree at `5824d1f` is the reviewed runtime baseline. Any docs-only commit after
+it has an identical `app/` tree, but if Render deploys that new SHA, the
+artifact must bind the deployed SHA, not `5824d1f`. Confirm the running SHA in
+Phase 0 and record it.
+
+## 7. Read-only production inputs still required
+
+These must be collected in the trusted Render/Mac environment with paper mode,
+order API disabled and kill switch enabled. Raw account payloads, credentials
+and secret files must stay out of Git.
+
+1. Deployed revision: exact `RENDER_GIT_COMMIT` or `T100_V40_CODE_REVISION`
+   and confirmation that the deployed `app/` tree matches the reviewed tree.
+2. Account binding: `T100_V40_ACCOUNT_SCOPE_SHA256`, `T100_V40_ACCOUNT_UID_SHA256`,
+   signed UID binding result and current key permission result.
+3. Stage2 proof: the exact eligible `public.t100_p2_signals` rows for the
+   approved signal(s), their 49 causal Min30 bars, current execution-epoch
+   boundary and frozen candidate order.
+4. Full account snapshot: two signed inventory bookends with positions, open
+   orders, current TP/SL rows, account assets/equity and zero unowned
+   stops/orders.
+5. Margin proof: current private short-side risk tiers and public contract
+   detail/tier data for each exact approved symbol; current leverage/mode;
+   contract size, tick, min/max volume and fee/MMR schedule.
+6. Exact lot plan: frozen notional, lot quantization, child split, CROSS
+   initial-margin feasibility and displayed-depth check for the approved
+   signal(s). Do not resize a frozen lot to fit a cap.
+7. SL75 review: independent 75% adverse fair-price stress using the current
+   snapshot and exact lots, producing the positive collateral-surplus decimal
+   and its calculation record.
+8. Native-stop contract: current endpoint documentation plus a separately
+   authorized, reviewer-witnessed placement/amendment/cancel/GET lifecycle on
+   the exact test position. Until then, keep the field false.
+9. Emergency proof: current guardian scope 012 state/outbox, migration 055
+   grants/limits, exact-position close claim history and a recovery drill
+   record; incident responder acknowledgement.
+10. Phase 0: `python -m app.t100_v40_portfolio_application --preflight --once --websocket`
+    plus the read-only retirement verifier from
+    `docs/V40_PRODUCTION_VALIDATION.md`. Record every field and blocker, not
+    only the artifact failure.
+11. After any trial: exact order/deal/fill/stop/funding history and terminal
+    journal reconciliation for the five deferred outcomes.
+
+## 8. What would make this package sufficient
+
+The package becomes sufficient for artifact review only when B2–B8 are closed
+and the reviewer/operator can fill every nondeferred field from dated,
+hashed, independently reviewed evidence. The five deferred fields stay false
+in the pre-trade artifact. The actual artifact is then created and signed out
+of band, stored only as a Render secret file, and bound by its exact SHA-256.
+No step in this package authorizes an order, stop, amendment, migration, role
+change, deployment or release.
+
+See:
+
+- `field-map.json` — machine-readable field/status/evidence map.
+- `package-manifest.json` — package status, baseline and source hashes.
+- `validation-artifact.template.json` — deliberately inert, non-loadable
+  artifact template.

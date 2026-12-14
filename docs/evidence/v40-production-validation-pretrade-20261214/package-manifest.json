@@ -1,0 +1,121 @@
+{
+  "package": "v40-production-validation-pretrade-20261214",
+  "package_status": "NONAUTHORIZING_EVIDENCE_INVENTORY",
+  "prepared_utc": "2026-12-14",
+  "prepared_by": "AI engineering agent; not an independent reviewer",
+  "reviewed_code_revision": "5824d1fca18fc03ae4dee4a09b375868b93079d5",
+  "reviewed_branch": "integration/t100-v40-live-signal-intake-20261108",
+  "artifact_created": false,
+  "artifact_digest_created": false,
+  "artifact_signature_created": false,
+  "live_authorization": false,
+  "mexc_orders_sent": 0,
+  "production_credentials_accessed": false,
+  "runtime_constants": {
+    "V40_PORTFOLIO_RELEASE_STATUS": "NOT_CERTIFIED",
+    "LIVE_ADAPTER_STATUS": "NOT_IMPLEMENTED",
+    "LIVE_NATIVE_STOP_AMENDMENT_STATUS": "UNVERIFIED_CURRENT_DOCS"
+  },
+  "deferred_outcome_fields": [
+    "exact_native_market_stop_lifecycle_verified",
+    "live_liquidation_survival_through_sl75_verified",
+    "per_position_trailing_and_delayed_exit_verified",
+    "stop_amendment_terminal_reconciliation_verified",
+    "four_slot_positive_close_and_funding_reconciliation_verified"
+  ],
+  "reported_production_status_not_independently_verified": [
+    "migration 055 applied",
+    "guardian scope 012 healthy and unlatched",
+    "account UID binding and API-key permissions pass",
+    "database role isolation and retirement consistency pass",
+    "private WebSocket connectivity passes",
+    "sole preflight blocker artifact_path_or_digest_missing"
+  ],
+  "package_files": [
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/README.md",
+      "sha256": "a2831be395057319c07c6a04a9a517660a19aaa0478f5e83ca1ce636740ff24f",
+      "role": "human-readable inventory, blockers and read-only input list"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/field-map.json",
+      "sha256": "a4c8421b6e08f9a0cb1bc7c8cb8e5f38083cd71aaf7ff1bae20aecbca253f936",
+      "role": "machine-readable artifact field/status/evidence map"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/validation-artifact.template.json",
+      "sha256": "8a240fba77bb518518c50092cde173a98dc4e6c0b4299f2ea78632a798cb55de",
+      "role": "deliberately inert, non-loadable template; not an artifact"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/application-historical-replay-5824d1f.json",
+      "sha256": "f9b3b56ceba6999fa78388e77330db9aac4a3f07b46a91d5752079f2f791ef07",
+      "role": "fresh current-baseline application historical replay evidence"
+    }
+  ],
+  "source_hashes": [
+    {
+      "path": "app/v40_frozen_entry_parity_evidence.json",
+      "sha256": "68dea6e0884a5b7500c4e29bab795b2da51924c7df68fb9b2280edcfd4fabcd0"
+    },
+    {
+      "path": "docs/evidence/issue-14/fresh-replay-comparison.json",
+      "sha256": "6ad207fdb8585e5a7cabd5c888456e6dc56f2e21821501c41af8d660af5399cd"
+    },
+    {
+      "path": "docs/evidence/issue-14/current-candidate-margin-witness.json",
+      "sha256": "60041989ddeccc8ad30eec507f0b91c41c17ab3fdca612a53225b381ff873df8"
+    },
+    {
+      "path": "docs/evidence/issue-14/current-account-inventory.json",
+      "sha256": "46feb7c9702764c0627e283f32d790dc3b10cef7e6a9a371d6798f7f1a5c3725"
+    },
+    {
+      "path": "docs/V40_PRODUCTION_VALIDATION.md",
+      "sha256": "0c5e2c03b1387847de3c3287db99089e64c19aa575c00c1f3e826387f03d2c40"
+    },
+    {
+      "path": "docs/V40_IMPLEMENTATION_GAPS.md",
+      "sha256": "c13d20d8f497ceb503329334e8193034b05630fa010648c899b3e131d92950dc"
+    },
+    {
+      "path": "docs/V40_SIGNAL_PARITY_AUDIT.md",
+      "sha256": "0ad7080d26ea30e9555b4762259060bc1fbb181fd0fb3215ffc9d66c7e47c7f9"
+    },
+    {
+      "path": "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
+      "sha256": "bf863ba57aabfcd1da1a6e27451605bb8bf8d62285f567b285c13a0473f64e11"
+    },
+    {
+      "path": "docs/T100_ISSUE14_GATE_REGISTER.md",
+      "sha256": "a1c8ad89ed497a962d127d4df84228ae1c67006b5ab39ef768f48a0717528f9c"
+    },
+    {
+      "path": "docs/T100_PLAN_B_OWNED_EMERGENCY_CLOSE_20261105.md",
+      "sha256": "d87708a82c495ebb764203e3aa2f22935db3a20ba6e5b06a8522773818dc92fa"
+    },
+    {
+      "path": "docs/V40_CONNECTION_ISOLATION_RECOVERY.md",
+      "sha256": "22996a68a4f6010694b12ecf725939faeb4917b19bfa6e4d0eb4bb24bd1b8122"
+    }
+  ],
+  "blocking_before_artifact": [
+    "independent strategy/parity review at current code",
+    "live t100_p2_signals row-for-row and epoch-bound proof",
+    "current cross-margin tiers/equity and independently computed SL75 surplus",
+    "native attached-stop request contract and lifecycle review",
+    "emergency/orphan recovery drill and incident-responder acknowledgement",
+    "independent release/security review",
+    "account-owner authorization of exact signals, slots, caps and window",
+    "current deployed SHA and procedure/migration consistency"
+  ],
+  "explicitly_not_evidence": [
+    "environment flags",
+    "schemas or templates",
+    "mock or offline permits",
+    "2026-11-02 ISOLATED margin witness",
+    "2026-11-02 non-reconciled account inventory",
+    "old 0c80e1b9 audit alone for current live source",
+    "modeled liquidation/surplus arithmetic as a venue certificate"
+  ]
+}
