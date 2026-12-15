@@ -416,11 +416,11 @@ def _snapshot_with_closed_same_symbol():
     return snapshot, positions, stops
 
 
-def test_same_symbol_history_diagnostic_retains_existing_guardian_halt():
+def test_same_symbol_history_is_reconciled_without_authorizing_any_action():
     from app.t100_v40_logical_incident_observation import observe_incident_snapshot
     snapshot, positions, stops = _snapshot_with_closed_same_symbol()
     report = observe_incident_snapshot(snapshot, positions=positions, stops=stops, orders={})
-    assert report.account_status == "V40_GUARDIAN_LOGICAL_CONSERVATION_HALT"
+    assert report.account_status == "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
     assert len(report.slots) == 4
     assert len(report.historical_symbol_observations) == 1
     assert report.historical_symbol_observations[0].issues == ()
@@ -465,5 +465,88 @@ def test_same_symbol_history_reports_actual_unresolved_evidence(fault, issue):
         snapshot.children[-1]["filled_contracts"] = D("NaN")
     report = observe_incident_snapshot(snapshot, positions=positions, stops=stops, orders={})
     assert issue in report.historical_symbol_observations[0].issues
+    assert report.account_status.endswith("_HALT")
     assert report.live_authorization is report.emergency_close_allowed is False
     assert report.database_writes == report.mexc_posts == 0
+
+
+@pytest.mark.parametrize("historical_first", [True, False])
+def test_guardian_distinguishes_closed_and_current_same_symbol_regardless_of_order(historical_first):
+    snapshot, positions, stops = _snapshot_with_closed_same_symbol()
+    if not historical_first:
+        snapshot.positions.reverse()
+    out = _four_slot_assess(snapshot, positions, stops)
+    assert out.status == "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
+    assert out.owned_cross_positions_count == 4
+    assert out.incident_alert is False
+
+
+@pytest.mark.parametrize("fault", [
+    "missing_id", "old_position_live", "old_stop_live", "missing_accounting",
+    "duplicate_accounting", "unresolved_child", "missing_fill_quantity",
+    "native_wrong_identity", "funding_wrong_identity", "negative_native_quantity",
+    "historical_residual", "old_id_reused", "historical_duplicate_id",
+])
+def test_guardian_preserves_halt_for_unresolved_historical_identity(fault):
+    snapshot, positions, stops = _snapshot_with_closed_same_symbol()
+    old = snapshot.positions[0]
+    if fault == "missing_id":
+        old["position_id"] = None
+    elif fault == "old_position_live":
+        positions[0]["positionId"] = 999
+        stops[0]["positionId"] = 999
+    elif fault == "old_stop_live":
+        stops.append(dict(stops[0], id=999, positionId=999))
+    elif fault == "missing_accounting":
+        snapshot.accounting.clear()
+    elif fault == "duplicate_accounting":
+        snapshot.accounting.append(dict(snapshot.accounting[0]))
+    elif fault == "unresolved_child":
+        snapshot.children[-1]["state"] = "SUBMITTING"
+        snapshot.children[-1]["recent_submitting"] = True
+    elif fault == "missing_fill_quantity":
+        snapshot.children[-1]["filled_contracts"] = None
+    elif fault == "native_wrong_identity":
+        snapshot.children[-1]["filled_contracts"] = D("9")
+        snapshot.native_fills.append({
+            "logical_id": "v40l99", "position_id": "101",
+            "symbol": old["symbol"], "filled_contracts": D("1"),
+        })
+    elif fault == "funding_wrong_identity":
+        snapshot.accounting[0]["funding_records"] = 1
+        snapshot.funding.append({
+            "logical_id": "v40l99", "position_id": "101",
+            "symbol": old["symbol"],
+        })
+    elif fault == "negative_native_quantity":
+        snapshot.children[-2]["filled_contracts"] = D("9")
+        snapshot.native_fills.append({
+            "logical_id": "v40l99", "position_id": "999",
+            "symbol": old["symbol"], "filled_contracts": D("-1"),
+        })
+    elif fault == "historical_residual":
+        snapshot.children[-1]["filled_contracts"] = D("9")
+    elif fault == "old_id_reused":
+        old["position_id"] = str(positions[0]["positionId"])
+    elif fault == "historical_duplicate_id":
+        snapshot.positions.append(dict(old, logical_id="v40l98"))
+    out = _four_slot_assess(snapshot, positions, stops)
+    assert out.status.endswith("_HALT")
+    assert out.incident_alert is True
+
+
+def test_guardian_zero_fill_closed_attempt_does_not_own_later_same_symbol_position():
+    snapshot, positions, stops = _four_slot_snapshot()
+    symbol = snapshot.positions[0]["symbol"]
+    snapshot.positions.insert(0, {
+        "logical_id": "v40l99", "symbol": symbol, "state": "CLOSED",
+        "position_id": None, "native_stop_price": D("175"),
+    })
+    snapshot.children.append({
+        "logical_id": "v40l99", "purpose": "ENTRY", "state": "RECONCILED",
+        "planned_contracts": D("10"), "filled_contracts": D("0"),
+    })
+    out = _four_slot_assess(snapshot, positions, stops)
+    assert out.status == "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
+    assert out.owned_cross_positions_count == 4
+    assert not out.incident_alert

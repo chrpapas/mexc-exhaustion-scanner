@@ -23,10 +23,9 @@ slot never clears an account-wide fault.
   missing/contradictory fields without altering that guardian's policy. Passing
   field checks does not prove attached origin, effective aggregate volume,
   execution, liquidation survival or recovery.
-- Closed historical rows sharing an active symbol deserve explicit regression
-  review: the guardian currently indexes venue positions by symbol for every
-  ledger row, including CLOSED rows. Do not use this observation to clear a
-  halt or change admission.
+- Closed historical rows sharing an active symbol now have a proposed
+  exact-position-ID guardian correction in this PR. No existing incident
+  latch is cleared and no production rollout is included.
 - Uncertain POST outcomes remain reconciliation-only; the report never advises
   a second order. Existing operator and independent guardian procedures remain
   in effect. No actual exchange behavior, release approval or recovery
@@ -41,3 +40,7 @@ service or trading setting is modified.
 ## Same-symbol historical rows
 
 A synthetic reproduction confirms that the existing guardian returns a conservation halt when a CLOSED row shares a symbol with a current, separately identified position. The incident report now adds exact-ID historical observations for this situation, including unresolved children, unmatched quantities, accounting and funding mismatches, native-fill identity, reused position IDs and active historical stops. Nine synthetic regression cases preserve the original account-wide halt. An empty issue list is not a venue closure certificate; the live guardian, permit logic and runtime are unchanged. A reviewed correction of the actual guardian policy and independently authenticated finality evidence remain separate work.
+
+## Proposed runtime observer correction
+
+The guardian now verifies CLOSED records separately by their stored exchange position ID. It requires zero residual quantity, reconciled child records with explicit filled quantities, no current venue position or active stop for the historical ID, matching final accounting and native-fill/funding identities, and no ID reuse across ledger rows. Zero-fill closed attempts must have no position ID or native/funding/final accounting records. The original same-symbol synthetic reproduction is updated to expect a non-authorizing observation; negative cases preserve account-wide halts. Sixteen new synthetic regression cases exercise ordering, ID collisions, unresolved records, and zero-fill attempts. This is a proposed read-only observer correction, not an authenticated historical finality certificate. It is not deployed, does not clear any durable latch, and does not change permit issuance or trading configuration.
