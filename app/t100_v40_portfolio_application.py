@@ -126,7 +126,10 @@ class V40AppCycleReport:
     trim_required_usdt: str | None = None
     account_identity_verified: bool = False
     order_post_may_have_occurred: bool = False
+    # No cycle grants blanket live authorization. Report the signal-specific
+    # entry permit separately, without claiming that a venue order was posted.
     live_authorization: bool = False
+    entry_permit_result: str = "NOT_REQUESTED"
 
     @property
     def ordinary(self) -> bool:
@@ -828,6 +831,9 @@ class V40PortfolioApplication:
             projected_open_position_count_after_entry=report.slots_in_use + 1,
             current_contract_lots_ticks_and_liquidity_verified=True,
         )
+        report.entry_permit_result = (
+            "UNAVAILABLE" if permit is None else "RETURNED"
+        )
         if permit is None:
             report.status = "V40_APP_ENTRY_PERMIT_UNAVAILABLE"
             diagnostic = getattr(self.permit_provider, "last_status", None)
@@ -894,6 +900,31 @@ def production_permit_provider(
     )
 
 
+def release_evidence_startup_diagnostic(
+    env: dict[str, str], *, clock_s: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Read local evidence only; never issue permits or touch SQL/exchange."""
+    from app.t100_v40_production_permit_provider import review_release_artifact
+
+    try:
+        review = review_release_artifact(env, clock_s=clock_s)
+        evidence_status = review.status
+        verified = review.verified is True
+        failures = list(review.failures)
+    except Exception:  # noqa: BLE001 - diagnostic must not disrupt management
+        evidence_status = "V40_RELEASE_ARTIFACT_REVIEW_UNAVAILABLE"
+        verified = False
+        failures = ["unexpected_artifact_review_failure"]
+    return {
+        "status": "V40_APP_STARTUP_RELEASE_EVIDENCE_READONLY",
+        "release_evidence_status": evidence_status,
+        "release_evidence_verified": verified,
+        "blockers": failures,
+        "live_authorization": False,
+        "entry_permit_result": "NOT_REQUESTED",
+    }
+
+
 async def run_application_monitor(
     env: dict[str, str], *, max_cycles: int | None = None,
     pause: Callable[[float], Awaitable[Any]] | None = None,
@@ -933,6 +964,7 @@ async def run_application_monitor(
     if not configured.release_config_verified:
         print(json.dumps(asdict(configured), sort_keys=True), flush=True)
         return 2
+    print(json.dumps(release_evidence_startup_diagnostic(env), sort_keys=True), flush=True)
     source = runtime = None
     try:
         source = await asyncpg.create_pool(
