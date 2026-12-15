@@ -1,0 +1,253 @@
+{
+  "package": "v40-production-validation-pretrade-20261214",
+  "package_status": "NONAUTHORIZING_EVIDENCE_INVENTORY",
+  "prepared_utc": "2026-12-14",
+  "prepared_by": "AI engineering agent; not an independent reviewer",
+  "reviewed_code_revision": "5824d1fca18fc03ae4dee4a09b375868b93079d5",
+  "reviewed_branch": "integration/t100-v40-live-signal-intake-20261108",
+  "artifact_created": false,
+  "artifact_digest_created": false,
+  "artifact_signature_created": false,
+  "live_authorization": false,
+  "mexc_orders_sent": 0,
+  "production_credentials_accessed": false,
+  "runtime_constants": {
+    "V40_PORTFOLIO_RELEASE_STATUS": "NOT_CERTIFIED",
+    "LIVE_ADAPTER_STATUS": "NOT_IMPLEMENTED",
+    "LIVE_NATIVE_STOP_AMENDMENT_STATUS": "UNVERIFIED_CURRENT_DOCS"
+  },
+  "deferred_outcome_fields": [
+    "exact_native_market_stop_lifecycle_verified",
+    "live_liquidation_survival_through_sl75_verified",
+    "per_position_trailing_and_delayed_exit_verified",
+    "stop_amendment_terminal_reconciliation_verified",
+    "four_slot_positive_close_and_funding_reconciliation_verified"
+  ],
+  "package_files": [
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/README.md",
+      "sha256": "9f47919bdb2f725956f136adf76627fb1a7cb9d36bfafdda2844bcdc0ece5447",
+      "role": "human-readable inventory, exact reconciliation, focused contract/recovery reviews, blockers and read-only input list"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/field-map.json",
+      "sha256": "64dd57e6bd26d0b70f7394c86a272b49463085cacd5400e2856d5f5fd3030767",
+      "role": "machine-readable artifact field/status/evidence map with mandatory-pretrade versus deferred phases"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/validation-artifact.template.json",
+      "sha256": "0b023f8087e473d7e3d2805fc9687ae8486d6604adee6c1651f06c80da59a73c",
+      "role": "deliberately inert, non-loadable template; not an artifact"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/application-historical-replay-5824d1f.json",
+      "sha256": "f9b3b56ceba6999fa78388e77330db9aac4a3f07b46a91d5752079f2f791ef07",
+      "role": "fresh current-baseline application historical replay evidence"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/application-equity-reconciliation-5824d1f.json",
+      "sha256": "f029a182bbb6be7b8b851e26df2b6a8a160bc0c54e23ad5524b1dd4b8902c328",
+      "role": "exact Decimal position-level equity/quantity reconciliation for all 108 positions and 67 quantity differences"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/read-only-production-evidence-procedure.md",
+      "sha256": "e8b4b23437229195b40a259401aec540eef1e8902de5ed86a5e4802188589564",
+      "role": "non-executing production evidence collection procedure with controls, endpoints, SQL and stop conditions"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md",
+      "sha256": "9e37fe43545ffcaa5eb4c39b2e09d0f98421bbb47c51e4648ab71ec5adae1cfa",
+      "role": "minimum non-authorizing mandatory-pretrade checklist and supervised production-validation procedure"
+    },
+    {
+      "path": "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md",
+      "sha256": "5c3c4dc0c88758232ffe9fda26b2feb8d49864772bb8e119c53339c2ef2dc354",
+      "role": "concrete substantive findings and exact Render service/read-only diagnostic commands with expected outputs"
+    }
+  ],
+  "source_hashes": [
+    {
+      "path": "app/v40_frozen_entry_parity_evidence.json",
+      "sha256": "68dea6e0884a5b7500c4e29bab795b2da51924c7df68fb9b2280edcfd4fabcd0"
+    },
+    {
+      "path": "docs/evidence/issue-14/fresh-replay-comparison.json",
+      "sha256": "6ad207fdb8585e5a7cabd5c888456e6dc56f2e21821501c41af8d660af5399cd"
+    },
+    {
+      "path": "docs/evidence/issue-14/current-candidate-margin-witness.json",
+      "sha256": "60041989ddeccc8ad30eec507f0b91c41c17ab3fdca612a53225b381ff873df8"
+    },
+    {
+      "path": "docs/evidence/issue-14/current-account-inventory.json",
+      "sha256": "46feb7c9702764c0627e283f32d790dc3b10cef7e6a9a371d6798f7f1a5c3725"
+    },
+    {
+      "path": "docs/V40_PRODUCTION_VALIDATION.md",
+      "sha256": "72a6d2fb79b52ab8213fbba61783a2b09755207c5f440eaed645d7c83b5faca0"
+    },
+    {
+      "path": "docs/V40_IMPLEMENTATION_GAPS.md",
+      "sha256": "c13d20d8f497ceb503329334e8193034b05630fa010648c899b3e131d92950dc"
+    },
+    {
+      "path": "docs/V40_SIGNAL_PARITY_AUDIT.md",
+      "sha256": "0ad7080d26ea30e9555b4762259060bc1fbb181fd0fb3215ffc9d66c7e47c7f9"
+    },
+    {
+      "path": "docs/T100_MEXC_2026_API_CONTRACT_DELTA.md",
+      "sha256": "bf863ba57aabfcd1da1a6e27451605bb8bf8d62285f567b285c13a0473f64e11"
+    },
+    {
+      "path": "docs/T100_ISSUE14_GATE_REGISTER.md",
+      "sha256": "a1c8ad89ed497a962d127d4df84228ae1c67006b5ab39ef768f48a0717528f9c"
+    },
+    {
+      "path": "docs/T100_PLAN_B_OWNED_EMERGENCY_CLOSE_20261105.md",
+      "sha256": "d87708a82c495ebb764203e3aa2f22935db3a20ba6e5b06a8522773818dc92fa"
+    },
+    {
+      "path": "docs/V40_CONNECTION_ISOLATION_RECOVERY.md",
+      "sha256": "22996a68a4f6010694b12ecf725939faeb4917b19bfa6e4d0eb4bb24bd1b8122"
+    },
+    {
+      "path": "docs/V40_SUPERVISED_EXPERIMENTAL_MODE_PROPOSAL.md",
+      "sha256": "41b2762a0070c02ed0109f4f2cef67eaab882f6a9870ee302b11860918e24255"
+    }
+  ],
+  "blocking_before_artifact": [
+    "substantive technical attestation of exact deployed commit, strategy parity, native-stop request contract and emergency/rollback procedure by owner or reviewer",
+    "live t100_p2_signals row-for-row proof with 49 causal bars and the single CURRENT execution epoch",
+    "fresh cross-margin tiers/equity/contract evidence and independently computed positive SL75 surplus",
+    "emergency-recovery attestation and incident-responder acknowledgement; no live drill or orphan recovery is claimed",
+    "exact owner-approved signal IDs, slots, gross cap, loss window and artifact window; owner risk acceptance replaces independent release review for supervised validation only",
+    "entry-time guardian/account/key/journal/lot/leverage evidence passing at permit request"
+  ],
+  "explicitly_not_evidence": [
+    "environment flags",
+    "schemas or templates",
+    "mock or offline permits",
+    "2026-11-02 ISOLATED margin witness",
+    "2026-11-02 non-reconciled account inventory",
+    "old 0c80e1b9 audit alone for current live source",
+    "modeled liquidation/surplus arithmetic as a venue certificate"
+  ],
+  "updated_utc": "2026-12-14",
+  "focused_reviews": {
+    "equity_reconciliation": {
+      "actual_final_equity_gap_usdt": "-4.495674348700",
+      "actual_relative_difference": "0.0003105431105551248886248728509",
+      "bridge_residual_usdt": "-0.0000058013098",
+      "positions": 108,
+      "exact_fill_parity_positions": 49,
+      "integer_contract_quantity_rounding_positions": 22,
+      "sub_tick_exit_price_rounding_only_positions": 27,
+      "synthetic_micro_lot_passthrough_positions": 10,
+      "event_level_quantity_differences": 67,
+      "positions_with_event_level_quantity_differences": 32,
+      "open_unrealized_application_usdt": "-706.42440",
+      "open_unrealized_hybrid_usdt": "-706.42440",
+      "delta_funding_usdt": "0.38497727"
+    },
+    "stage2_source": {
+      "epoch_lower_bound": "strict p2_at > activated_at when exactly one valid CURRENT epoch exists",
+      "boundary_signal_excluded": true,
+      "unbounded_fallback_removed": true,
+      "missing_epoch_table_error": "SOURCE_EXECUTION_EPOCH_REQUIRED",
+      "missing_current_row_error": "SOURCE_EXECUTION_EPOCH_CURRENT_MISSING",
+      "duplicate_current_rows_error": "SOURCE_EXECUTION_EPOCH_DUPLICATE_CURRENT",
+      "invalid_or_future_epoch_error": "SOURCE_EXECUTION_EPOCH_INVALID",
+      "research_replay_preservation": "disposable test schema seeds a pre-window CURRENT epoch only when none exists; retirement-created epochs are preserved",
+      "verified_deployed_revision_predates_fail_closed_fix": true,
+      "live_row_for_row_proof": "outstanding"
+    },
+    "native_stop_contract": {
+      "documented_amendment_body": [
+        "stopPlanOrderId",
+        "stopLossPrice",
+        "lossTrend=1",
+        "stopLossReverse=2"
+      ],
+      "documented_placement_fields": [
+        "positionId",
+        "vol",
+        "volType=2",
+        "profitLossVolType=SAME",
+        "stopLossType=0",
+        "stopLossReverse=2",
+        "lossTrend=1"
+      ],
+      "venue_lifecycle_certified": false,
+      "position_id_to_stopPlanOrderId_mapping_witnessed": false,
+      "entry_to_stop_atomicity_verified": false,
+      "base_transport_direct_second_post_blocked": true,
+      "post_exception_redacted_no_retry": true
+    },
+    "emergency_recovery": {
+      "owned_exact_position_close_only": true,
+      "shared_account_or_foreign_position_recovery_certified": false,
+      "orphan_adoption_supported": false,
+      "isolated_live_worker_deployed": false,
+      "genuine_drill_witnessed": false,
+      "incident_responder_acknowledged": false,
+      "migration_033_applied": true,
+      "migration_055_applied": true,
+      "schema_presence_is_not_worker_or_drill": true
+    },
+    "offline_regression": {
+      "scope": "Stage2, native-stop, emergency and consumers",
+      "passed": 417,
+      "subtests_passed": 129,
+      "real_postgres_integrated_application_and_replay_defects_passed": 19,
+      "real_postgres_legacy_retirement_passed": 10,
+      "venue_or_production_certification": false
+    }
+  },
+  "independently_confirmed_production_status": [
+    "guardian and portfolio deployed at 5824d1fca18fc03ae4dee4a09b375868b93079d5",
+    "exactly one CURRENT execution epoch with activated_at 2026-12-12T11:56:06.530934Z",
+    "live_execution_activated_at is NULL",
+    "migration 033_t100_owned_emergency_close_intents.sql applied",
+    "migration 055_v40_guardian_connection_isolation.sql applied"
+  ],
+  "operator_reported_status_not_independently_verified": [
+    "guardian scope 012 healthy and unlatched; scope 011 remains history",
+    "account UID binding and API-key permissions pass",
+    "database role isolation and retirement consistency pass",
+    "private WebSocket connectivity passes",
+    "sole preflight blocker artifact_path_or_digest_missing"
+  ],
+  "account_owner_review": {
+    "owner_review_completed": true,
+    "stated_intent": "supervised production testing of actual exchange behavior",
+    "exact_signal_ids_supplied": false,
+    "exact_slot_gross_loss_and_time_windows_supplied": false,
+    "independent_reviewer_signature_created": false,
+    "authorizing_artifact_created": false,
+    "supervised_owner_risk_acceptance_replaces_independent_release_review": true,
+    "normal_release_independent_review_required": true
+  },
+  "minimum_pretrade_procedure": "docs/evidence/v40-production-validation-pretrade-20261214/supervised-validation-minimum-pretrade.md",
+  "related_design_proposal": {
+    "path": "docs/V40_SUPERVISED_EXPERIMENTAL_MODE_PROPOSAL.md",
+    "sha256": "41b2762a0070c02ed0109f4f2cef67eaab882f6a9870ee302b11860918e24255",
+    "status": "PROPOSAL_ONLY_NO_AUTHORIZATION_OR_IMPLEMENTATION",
+    "addresses": "native-stop amendment circular dependency via experiment-scoped permit; separate SEA/SEP/EOR objects; outcome remains unverified until observed"
+  },
+  "substantive_verification_note": {
+    "path": "docs/evidence/v40-production-validation-pretrade-20261214/substantive-verification-and-render-diagnostics.md",
+    "status": "NONAUTHORIZING_CONCRETE_FINDINGS_AND_READ_ONLY_RENDER_COMMANDS",
+    "verifiable_today": [
+      "strategy replay/reconciliation evidence complete pending owner/reviewer attestation",
+      "documented native-stop request contract reviewed; venue lifecycle remains unverified",
+      "narrow owned-close implementation reviewed; live emergency recovery remains unverified",
+      "owner risk acceptance replaces administrative independent release review only in supervised schema"
+    ],
+    "still_production_dependent": [
+      "exact Stage2 row/49-bar/CURRENT-epoch proof",
+      "current CROSS tiers/equity/contract evidence and positive SL75 surplus",
+      "entry-time guardian/account/key/journal evidence",
+      "exact owner scope values and incident-responder acknowledgement"
+    ]
+  }
+}

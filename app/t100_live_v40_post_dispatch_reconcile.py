@@ -13,7 +13,7 @@ commit cannot form an atomic distributed transaction.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Protocol, Sequence
 
 from app.t100_live_execution import EntryIntent
@@ -139,6 +139,7 @@ async def reconcile_and_commit_protected_v40(
         commit = await commit_writer.persist_claimed(
             batch=batch, pre_attempt_witness=pre_attempt_witness,
             lease=lease, observed_at=observed_at,
+            protection_observed_at=datetime.now(timezone.utc),
             shared_pre_positions=shared_pre_positions,
             shared_pre_stops=shared_pre_stops,
         )

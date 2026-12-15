@@ -46,6 +46,7 @@ class Pool:
         self.sequences = set(REQUIRED_SEQUENCES)
         self.v40_slots_present = True
         self.v40_claims_present = True
+        self.v40_retirements_present = False
         self.v40_role = "t100_live_executor_runtime"
         self.v40_privilege_read_failure = False
         self.v40_privileges = {
@@ -118,6 +119,7 @@ class Pool:
             return {
                 "slots_present": self.v40_slots_present,
                 "claims_present": self.v40_claims_present,
+                "retirements_present": self.v40_retirements_present,
             }
         if "unclaimed_protected_reservations" in sql:
             return dict(self.v40_counts)

@@ -1,0 +1,5736 @@
+{
+ "schema": "v40-application-equity-quantity-reconciliation/v1",
+ "status": "NONAUTHORIZING_ENGINEERING_RECONCILIATION",
+ "generated_utc": "2026-12-14T13:04:35.469566+00:00",
+ "code_revision_at_replay": "5b5fd9274e16e5932d7d3c4bbfc94233",
+ "reviewed_runtime_baseline": "5824d1fca18fc03ae4dee4a09b375868b93079d5",
+ "app_tree_diff_since_baseline": "empty (docs-only commit at replay HEAD)",
+ "live_authorization": false,
+ "real_exchange_orders_sent": 0,
+ "historical_venue_executable_certified": false,
+ "source_replay_summary": {
+  "path": "docs/evidence/v40-production-validation-pretrade-20261214/application-historical-replay-5824d1f.json",
+  "sha256": "f9b3b56ceba6999fa78388e77330db9aac4a3f07b46a91d5752079f2f791ef07"
+ },
+ "method": {
+  "short_gross_pnl": "sum(entry filled USDT) - sum(exit filled USDT) for closed positions; open positions use (volume-weighted entry price - final completed-bar mark) * remaining contracts * contractSize",
+  "fee_and_slippage": "0.0108 * every application/HYBRID filled USDT, entries and exits",
+  "final_equity_bridge": "application_final - hybrid_final = delta_gross_pnl - delta_fee_and_slippage + delta_funding + rounding_residual",
+  "quantity_categories": {
+   "integer_contract_quantity_rounding": "current-spec symbols where application and HYBRID integer contract quantities differ; sub-tick exit-price rounding may also be present",
+   "synthetic_micro_lot_passthrough": "symbols absent from the pinned current-spec snapshot; replay uses a synthetic micro-lot to approximate HYBRID continuous notional, not exact venue parity",
+   "sub_tick_exit_price_rounding_only": "identical entry/exit contract quantities but application exit VWAP is the venue-tick ceiling while HYBRID CSV retains an unrounded trigger/open price",
+   "exact_fill_parity": "entry/exit USDT and contract quantities identical"
+  },
+  "fee_and_slippage_sign_convention": "delta_fee = application fee/slippage minus HYBRID fee/slippage; equity impact is -delta_fee. A negative delta_fee therefore means the application paid less fee/slippage and produces a positive equity offset, not an additional loss."
+ },
+ "totals": {
+  "positions": 108,
+  "positions_with_exact_fill_parity": 49,
+  "positions_with_any_fill_difference": 59,
+  "event_level_quantity_differences": 67,
+  "positions_with_event_level_quantity_differences": 32,
+  "application_final_equity": "14472.316709811300",
+  "hybrid_final_equity": "14476.81238416",
+  "actual_final_equity_gap": "-4.495674348700",
+  "actual_relative_difference": "0.0003105431105551248886248728509",
+  "delta_gross_pnl": "-5.268925278700",
+  "delta_fee_and_slippage": "-0.3882678586902000",
+  "delta_equity_before_funding": "-4.8806574200098000",
+  "application_funding": "-2777.27686273",
+  "hybrid_funding": "-2777.66184",
+  "delta_funding": "0.38497727",
+  "predicted_final_equity_gap": "-4.4956801500098000",
+  "rounding_residual": "-0.0000058013098000",
+  "application_open_unrealized": "-706.42440",
+  "hybrid_open_unrealized": "-706.42440",
+  "application_funding_events": 2536,
+  "hybrid_funding_events": 2536
+ },
+ "category_totals": {
+  "exact_fill_parity": {
+   "positions": 49,
+   "delta_gross": "0.000000",
+   "delta_fee": "0E-10",
+   "delta_equity": "0E-10"
+  },
+  "sub_tick_exit_price_rounding_only": {
+   "positions": 27,
+   "delta_gross": "-2.3457840",
+   "delta_fee": "0.02533446720",
+   "delta_equity": "-2.37111846720"
+  },
+  "synthetic_micro_lot_passthrough": {
+   "positions": 10,
+   "delta_gross": "-0.002597278700",
+   "delta_fee": "-0.0003991210902000",
+   "delta_equity": "-0.0021981576098000"
+  },
+  "integer_contract_quantity_rounding": {
+   "positions": 22,
+   "delta_gross": "-2.920544",
+   "delta_fee": "-0.4132032048",
+   "delta_equity": "-2.5073407952"
+  }
+ },
+ "quantity_difference_details": [
+  {
+   "kind": "delayed_exit",
+   "symbol": "BABY_USDT",
+   "bar": "2026-06-12T08:00:00+00:00",
+   "application": "393",
+   "hybrid": "391",
+   "relative": "0.005115089514066496163682864450",
+   "application_orders": [
+    "3621"
+   ],
+   "position_entry_time": "2026-06-08T04:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.264618",
+   "position_delta_fee_and_slippage": "0.0028578744",
+   "position_delta_equity_before_funding": "-0.2674758744"
+  },
+  {
+   "kind": "delayed_exit",
+   "symbol": "ORCA_USDT",
+   "bar": "2026-02-21T04:00:00+00:00",
+   "application": "250",
+   "hybrid": "251",
+   "relative": "0.003984063745019920318725099602",
+   "application_orders": [
+    "2933"
+   ],
+   "position_entry_time": "2026-02-18T13:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.184",
+   "position_delta_fee_and_slippage": "-0.0254664",
+   "position_delta_equity_before_funding": "-0.1585336"
+  },
+  {
+   "kind": "delayed_exit",
+   "symbol": "ALICE_USDT",
+   "bar": "2026-03-05T02:30:00+00:00",
+   "application": "4805",
+   "hybrid": "4799",
+   "relative": "0.001250260470931444050843925818",
+   "application_orders": [
+    "3023"
+   ],
+   "position_entry_time": "2026-03-01T22:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.073548",
+   "position_delta_fee_and_slippage": "0.0007943184",
+   "position_delta_equity_before_funding": "-0.0743423184"
+  },
+  {
+   "kind": "entry",
+   "symbol": "VVV_USDT",
+   "bar": "2026-09-11T16:00:00+00:00",
+   "application": "1396",
+   "hybrid": "1397",
+   "relative": "0.0007158196134574087329992841804",
+   "position_entry_time": "2026-09-11T16:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.481118",
+   "position_delta_fee_and_slippage": "-0.0492618456",
+   "position_delta_equity_before_funding": "-0.4318561544"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "VVV_USDT",
+   "bar": "2026-09-13T13:30:00+00:00",
+   "application": "1396",
+   "hybrid": "1397",
+   "relative": "0.0007158196134574087329992841804",
+   "application_orders": [
+    "4135"
+   ],
+   "position_entry_time": "2026-09-11T16:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.481118",
+   "position_delta_fee_and_slippage": "-0.0492618456",
+   "position_delta_equity_before_funding": "-0.4318561544"
+  },
+  {
+   "kind": "delayed_exit",
+   "symbol": "ERA_USDT",
+   "bar": "2026-07-26T04:00:00+00:00",
+   "application": "1446",
+   "hybrid": "1445",
+   "relative": "0.0006920415224913494809688581315",
+   "application_orders": [
+    "3835"
+   ],
+   "position_entry_time": "2026-07-22T16:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.028022",
+   "position_delta_fee_and_slippage": "0.0003026376",
+   "position_delta_equity_before_funding": "-0.0283246376"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "BABY_USDT",
+   "bar": "2026-06-12T07:00:00+00:00",
+   "application": "3346",
+   "hybrid": "3348",
+   "relative": "0.0005973715651135005973715651135",
+   "application_orders": [
+    "3616"
+   ],
+   "position_entry_time": "2026-06-08T04:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.264618",
+   "position_delta_fee_and_slippage": "0.0028578744",
+   "position_delta_equity_before_funding": "-0.2674758744"
+  },
+  {
+   "kind": "entry",
+   "symbol": "PIPPIN_USDT",
+   "bar": "2026-02-14T07:00:00+00:00",
+   "application": "1721",
+   "hybrid": "1722",
+   "relative": "0.0005807200929152148664343786295",
+   "position_entry_time": "2026-02-14T07:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.951978",
+   "position_delta_fee_and_slippage": "-0.1182429576",
+   "position_delta_equity_before_funding": "-0.8337350424"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "PIPPIN_USDT",
+   "bar": "2026-02-17T16:30:00+00:00",
+   "application": "1721",
+   "hybrid": "1722",
+   "relative": "0.0005807200929152148664343786295",
+   "application_orders": [
+    "2854"
+   ],
+   "position_entry_time": "2026-02-14T07:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.951978",
+   "position_delta_fee_and_slippage": "-0.1182429576",
+   "position_delta_equity_before_funding": "-0.8337350424"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "ALICE_USDT",
+   "bar": "2026-03-05T02:00:00+00:00",
+   "application": "12232",
+   "hybrid": "12238",
+   "relative": "0.0004902761889197581304134662527",
+   "application_orders": [
+    "3021"
+   ],
+   "position_entry_time": "2026-03-01T22:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.073548",
+   "position_delta_fee_and_slippage": "0.0007943184",
+   "position_delta_equity_before_funding": "-0.0743423184"
+  },
+  {
+   "kind": "entry",
+   "symbol": "LSK_USDT",
+   "bar": "2026-09-24T22:30:00+00:00",
+   "application": "8086",
+   "hybrid": "8089",
+   "relative": "0.0003708740264556805538385461738",
+   "position_entry_time": "2026-09-24T22:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.221138",
+   "position_delta_fee_and_slippage": "-0.0254147976",
+   "position_delta_equity_before_funding": "-0.1957232024"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "LSK_USDT",
+   "bar": "2026-09-25T02:00:00+00:00",
+   "application": "8086",
+   "hybrid": "8089",
+   "relative": "0.0003708740264556805538385461738",
+   "application_orders": [
+    "4333"
+   ],
+   "position_entry_time": "2026-09-24T22:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.221138",
+   "position_delta_fee_and_slippage": "-0.0254147976",
+   "position_delta_equity_before_funding": "-0.1957232024"
+  },
+  {
+   "kind": "entry",
+   "symbol": "ORCA_USDT",
+   "bar": "2026-02-18T13:00:00+00:00",
+   "application": "3456",
+   "hybrid": "3457",
+   "relative": "0.0002892681515765114260919872722",
+   "position_entry_time": "2026-02-18T13:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.184",
+   "position_delta_fee_and_slippage": "-0.0254664",
+   "position_delta_equity_before_funding": "-0.1585336"
+  },
+  {
+   "kind": "entry",
+   "symbol": "GPS_USDT",
+   "bar": "2026-08-18T16:00:00+00:00",
+   "application": "45336",
+   "hybrid": "45349",
+   "relative": "0.0002866656376105316545017530706",
+   "position_entry_time": "2026-08-18T16:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.373750",
+   "position_delta_fee_and_slippage": "-0.0450304920",
+   "position_delta_equity_before_funding": "-0.3287195080"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "GPS_USDT",
+   "bar": "2026-08-19T02:00:00+00:00",
+   "application": "45336",
+   "hybrid": "45349",
+   "relative": "0.0002866656376105316545017530706",
+   "application_orders": [
+    "3990",
+    "3992"
+   ],
+   "position_entry_time": "2026-08-18T16:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.373750",
+   "position_delta_fee_and_slippage": "-0.0450304920",
+   "position_delta_equity_before_funding": "-0.3287195080"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "ERA_USDT",
+   "bar": "2026-07-26T03:00:00+00:00",
+   "application": "4361",
+   "hybrid": "4362",
+   "relative": "0.0002292526364053186611646033929",
+   "application_orders": [
+    "3825"
+   ],
+   "position_entry_time": "2026-07-22T16:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.028022",
+   "position_delta_fee_and_slippage": "0.0003026376",
+   "position_delta_equity_before_funding": "-0.0283246376"
+  },
+  {
+   "kind": "delayed_exit",
+   "symbol": "TLM_USDT",
+   "bar": "2026-07-30T10:00:00+00:00",
+   "application": "139051",
+   "hybrid": "139023",
+   "relative": "0.0002014055228271580961423649324",
+   "application_orders": [
+    "3867"
+   ],
+   "position_entry_time": "2026-07-21T22:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.043336",
+   "position_delta_fee_and_slippage": "0.0004680288",
+   "position_delta_equity_before_funding": "-0.0438040288"
+  },
+  {
+   "kind": "entry",
+   "symbol": "SKYAI_USDT",
+   "bar": "2026-08-05T05:00:00+00:00",
+   "application": "10504",
+   "hybrid": "10506",
+   "relative": "0.0001903674090995621549590710070",
+   "position_entry_time": "2026-08-05T05:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "0.05985",
+   "position_delta_fee_and_slippage": "-0.025058700",
+   "position_delta_equity_before_funding": "0.084908700"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "SKYAI_USDT",
+   "bar": "2026-08-06T20:30:00+00:00",
+   "application": "10504",
+   "hybrid": "10506",
+   "relative": "0.0001903674090995621549590710070",
+   "application_orders": [
+    "3922",
+    "3924"
+   ],
+   "position_entry_time": "2026-08-05T05:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "0.05985",
+   "position_delta_fee_and_slippage": "-0.025058700",
+   "position_delta_equity_before_funding": "0.084908700"
+  },
+  {
+   "kind": "entry",
+   "symbol": "BICO_USDT",
+   "bar": "2026-08-05T10:30:00+00:00",
+   "application": "258896",
+   "hybrid": "258944",
+   "relative": "0.0001853682649530400395452298566",
+   "position_entry_time": "2026-08-05T10:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "0.83808",
+   "position_delta_fee_and_slippage": "-0.033187968",
+   "position_delta_equity_before_funding": "0.871267968"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "BICO_USDT",
+   "bar": "2026-08-06T16:00:00+00:00",
+   "application": "258896",
+   "hybrid": "258944",
+   "relative": "0.0001853682649530400395452298566",
+   "application_orders": [
+    "3911",
+    "3913",
+    "3915",
+    "3917",
+    "3919"
+   ],
+   "position_entry_time": "2026-08-05T10:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "0.83808",
+   "position_delta_fee_and_slippage": "-0.033187968",
+   "position_delta_equity_before_funding": "0.871267968"
+  },
+  {
+   "kind": "entry",
+   "symbol": "STRK_USDT",
+   "bar": "2025-11-20T09:00:00+00:00",
+   "application": "13591",
+   "hybrid": "13593",
+   "relative": "0.0001471345545501360994629588759",
+   "position_entry_time": "2025-11-20T09:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.0700",
+   "position_delta_fee_and_slippage": "-0.01024272",
+   "position_delta_equity_before_funding": "-0.05975728"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "STRK_USDT",
+   "bar": "2025-11-21T03:30:00+00:00",
+   "application": "13591",
+   "hybrid": "13593",
+   "relative": "0.0001471345545501360994629588759",
+   "application_orders": [
+    "2414"
+   ],
+   "position_entry_time": "2025-11-20T09:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.0700",
+   "position_delta_fee_and_slippage": "-0.01024272",
+   "position_delta_equity_before_funding": "-0.05975728"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "TLM_USDT",
+   "bar": "2026-07-30T09:00:00+00:00",
+   "application": "204732",
+   "hybrid": "204760",
+   "relative": "0.0001367454580972846259034967767",
+   "application_orders": [
+    "3862"
+   ],
+   "position_entry_time": "2026-07-21T22:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.043336",
+   "position_delta_fee_and_slippage": "0.0004680288",
+   "position_delta_equity_before_funding": "-0.0438040288"
+  },
+  {
+   "kind": "entry",
+   "symbol": "LUNANEW_USDT",
+   "bar": "2025-12-06T19:00:00+00:00",
+   "application": "62521",
+   "hybrid": "62529",
+   "relative": "0.0001279406355451070703193718115",
+   "position_entry_time": "2025-12-06T19:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.15816",
+   "position_delta_fee_and_slippage": "-0.023168160",
+   "position_delta_equity_before_funding": "-0.134991840"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "LUNANEW_USDT",
+   "bar": "2025-12-07T06:00:00+00:00",
+   "application": "62521",
+   "hybrid": "62529",
+   "relative": "0.0001279406355451070703193718115",
+   "application_orders": [
+    "2531"
+   ],
+   "position_entry_time": "2025-12-06T19:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.15816",
+   "position_delta_fee_and_slippage": "-0.023168160",
+   "position_delta_equity_before_funding": "-0.134991840"
+  },
+  {
+   "kind": "entry",
+   "symbol": "LUNANEW_USDT",
+   "bar": "2025-12-10T07:30:00+00:00",
+   "application": "26282",
+   "hybrid": "26285",
+   "relative": "0.0001141335362373977553737873312",
+   "position_entry_time": "2025-12-10T07:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.05988",
+   "position_delta_fee_and_slippage": "-0.008935272",
+   "position_delta_equity_before_funding": "-0.050944728"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "LUNANEW_USDT",
+   "bar": "2025-12-16T07:30:00+00:00",
+   "application": "26282",
+   "hybrid": "26285",
+   "relative": "0.0001141335362373977553737873312",
+   "application_orders": [
+    "2675"
+   ],
+   "position_entry_time": "2025-12-10T07:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.05988",
+   "position_delta_fee_and_slippage": "-0.008935272",
+   "position_delta_equity_before_funding": "-0.050944728"
+  },
+  {
+   "kind": "entry",
+   "symbol": "SNX_USDT",
+   "bar": "2025-09-29T12:30:00+00:00",
+   "application": "18546",
+   "hybrid": "18548",
+   "relative": "0.0001078283372870390338580979081",
+   "position_entry_time": "2025-09-29T12:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.0870",
+   "position_delta_fee_and_slippage": "-0.00400248",
+   "position_delta_equity_before_funding": "-0.08299752"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "SNX_USDT",
+   "bar": "2025-10-10T21:30:00+00:00",
+   "application": "18546",
+   "hybrid": "18548",
+   "relative": "0.0001078283372870390338580979081",
+   "application_orders": [
+    "2061"
+   ],
+   "position_entry_time": "2025-09-29T12:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.0870",
+   "position_delta_fee_and_slippage": "-0.00400248",
+   "position_delta_equity_before_funding": "-0.08299752"
+  },
+  {
+   "kind": "entry",
+   "symbol": "DASH_USDT",
+   "bar": "2026-01-16T12:30:00+00:00",
+   "application": "10893",
+   "hybrid": "10894",
+   "relative": "0.00009179364787956673398200844502",
+   "position_entry_time": "2026-01-16T12:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.1320",
+   "position_delta_fee_and_slippage": "-0.01737936",
+   "position_delta_equity_before_funding": "-0.11462064"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "DASH_USDT",
+   "bar": "2026-01-17T09:00:00+00:00",
+   "application": "10893",
+   "hybrid": "10894",
+   "relative": "0.00009179364787956673398200844502",
+   "application_orders": [
+    "2792"
+   ],
+   "position_entry_time": "2026-01-16T12:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.1320",
+   "position_delta_fee_and_slippage": "-0.01737936",
+   "position_delta_equity_before_funding": "-0.11462064"
+  },
+  {
+   "kind": "entry",
+   "symbol": "ZKSYNC_USDT",
+   "bar": "2025-11-05T02:30:00+00:00",
+   "application": "11809",
+   "hybrid": "11810",
+   "relative": "0.00008467400508044030482641828959",
+   "position_entry_time": "2025-11-05T02:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.07950",
+   "position_delta_fee_and_slippage": "-0.012168360",
+   "position_delta_equity_before_funding": "-0.067331640"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "ZKSYNC_USDT",
+   "bar": "2025-11-11T19:30:00+00:00",
+   "application": "11809",
+   "hybrid": "11810",
+   "relative": "0.00008467400508044030482641828959",
+   "application_orders": [
+    "2324"
+   ],
+   "position_entry_time": "2025-11-05T02:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.07950",
+   "position_delta_fee_and_slippage": "-0.012168360",
+   "position_delta_equity_before_funding": "-0.067331640"
+  },
+  {
+   "kind": "entry",
+   "symbol": "LSK_USDT",
+   "bar": "2025-11-12T15:30:00+00:00",
+   "application": "25261",
+   "hybrid": "25263",
+   "relative": "0.00007916716146142580057792027867",
+   "position_entry_time": "2025-11-12T15:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.313607",
+   "position_delta_fee_and_slippage": "-0.0101864844",
+   "position_delta_equity_before_funding": "-0.3034205156"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "LSK_USDT",
+   "bar": "2025-11-12T22:30:00+00:00",
+   "application": "25261",
+   "hybrid": "25263",
+   "relative": "0.00007916716146142580057792027867",
+   "application_orders": [
+    "2352"
+   ],
+   "position_entry_time": "2025-11-12T15:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.313607",
+   "position_delta_fee_and_slippage": "-0.0101864844",
+   "position_delta_equity_before_funding": "-0.3034205156"
+  },
+  {
+   "kind": "entry",
+   "symbol": "REZ_USDT",
+   "bar": "2025-07-18T14:30:00+00:00",
+   "application": "14337",
+   "hybrid": "14338",
+   "relative": "0.00006974473427256242153717394337",
+   "position_entry_time": "2025-07-18T14:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.01810",
+   "position_delta_fee_and_slippage": "-0.002727000",
+   "position_delta_equity_before_funding": "-0.015373000"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "REZ_USDT",
+   "bar": "2025-08-02T16:00:00+00:00",
+   "application": "14337",
+   "hybrid": "14338",
+   "relative": "0.00006974473427256242153717394337",
+   "application_orders": [
+    "1633"
+   ],
+   "position_entry_time": "2025-07-18T14:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.01810",
+   "position_delta_fee_and_slippage": "-0.002727000",
+   "position_delta_equity_before_funding": "-0.015373000"
+  },
+  {
+   "kind": "entry",
+   "symbol": "ENJ_USDT",
+   "bar": "2025-04-21T16:00:00+00:00",
+   "application": "16588",
+   "hybrid": "16589",
+   "relative": "0.00006028090903610826451262885044",
+   "position_entry_time": "2025-04-21T16:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.0128",
+   "position_delta_fee_and_slippage": "-0.00201528",
+   "position_delta_equity_before_funding": "-0.01078472"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "ENJ_USDT",
+   "bar": "2025-04-22T03:30:00+00:00",
+   "application": "16588",
+   "hybrid": "16589",
+   "relative": "0.00006028090903610826451262885044",
+   "application_orders": [
+    "1241"
+   ],
+   "position_entry_time": "2025-04-21T16:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.0128",
+   "position_delta_fee_and_slippage": "-0.00201528",
+   "position_delta_equity_before_funding": "-0.01078472"
+  },
+  {
+   "kind": "entry",
+   "symbol": "CTSI_USDT",
+   "bar": "2025-08-18T20:00:00+00:00",
+   "application": "55873",
+   "hybrid": "55876",
+   "relative": "0.00005369031426730617796549502470",
+   "position_entry_time": "2025-08-18T20:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.253039",
+   "position_delta_fee_and_slippage": "-0.0033091308",
+   "position_delta_equity_before_funding": "-0.2497298692"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "CTSI_USDT",
+   "bar": "2025-08-22T12:30:00+00:00",
+   "application": "55873",
+   "hybrid": "55876",
+   "relative": "0.00005369031426730617796549502470",
+   "application_orders": [
+    "1744",
+    "1746"
+   ],
+   "position_entry_time": "2025-08-18T20:00:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.253039",
+   "position_delta_fee_and_slippage": "-0.0033091308",
+   "position_delta_equity_before_funding": "-0.2497298692"
+  },
+  {
+   "kind": "entry",
+   "symbol": "KNC_USDT",
+   "bar": "2025-07-15T03:30:00+00:00",
+   "application": "41723",
+   "hybrid": "41725",
+   "relative": "0.00004793289394847213900539245057",
+   "position_entry_time": "2025-07-15T03:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.01288",
+   "position_delta_fee_and_slippage": "-0.001828656",
+   "position_delta_equity_before_funding": "-0.011051344"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "KNC_USDT",
+   "bar": "2025-08-15T16:00:00+00:00",
+   "application": "41723",
+   "hybrid": "41725",
+   "relative": "0.00004793289394847213900539245057",
+   "application_orders": [
+    "1724"
+   ],
+   "position_entry_time": "2025-07-15T03:30:00+00:00",
+   "position_category": "integer_contract_quantity_rounding",
+   "position_delta_gross_pnl": "-0.01288",
+   "position_delta_fee_and_slippage": "-0.001828656",
+   "position_delta_equity_before_funding": "-0.011051344"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "ATA_USDT",
+   "bar": "2025-01-09T14:30:00+00:00",
+   "application": "926.315506485",
+   "hybrid": "926.329913",
+   "relative": "0.00001555225065910183988628250203",
+   "application_orders": [
+    "1142"
+   ],
+   "position_entry_time": "2024-12-31T08:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-0.002189900",
+   "position_delta_fee_and_slippage": "-0.0003348316440",
+   "position_delta_equity_before_funding": "-0.0018550683560"
+  },
+  {
+   "kind": "entry",
+   "symbol": "ATA_USDT",
+   "bar": "2024-12-31T08:00:00+00:00",
+   "application": "1067.151312585",
+   "hybrid": "1067.167909",
+   "relative": "0.00001555183102868210404554059730",
+   "position_entry_time": "2024-12-31T08:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-0.002189900",
+   "position_delta_fee_and_slippage": "-0.0003348316440",
+   "position_delta_equity_before_funding": "-0.0018550683560"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "TRU_USDT",
+   "bar": "2024-04-01T18:30:00+00:00",
+   "application": "563.5786385814",
+   "hybrid": "563.581402",
+   "relative": "0.000004903317586764511437870336254",
+   "application_orders": [
+    "1068"
+   ],
+   "position_entry_time": "2024-03-26T18:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-0.0004041306",
+   "position_delta_fee_and_slippage": "-0.00006405445224",
+   "position_delta_equity_before_funding": "-0.00034007614776"
+  },
+  {
+   "kind": "entry",
+   "symbol": "TRU_USDT",
+   "bar": "2024-03-26T18:30:00+00:00",
+   "application": "646.0230014508",
+   "hybrid": "646.026169",
+   "relative": "0.000004903128312747962381691073570",
+   "position_entry_time": "2024-03-26T18:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-0.0004041306",
+   "position_delta_fee_and_slippage": "-0.00006405445224",
+   "position_delta_equity_before_funding": "-0.00034007614776"
+  },
+  {
+   "kind": "delayed_exit",
+   "symbol": "TOKEN_USDT",
+   "bar": "2026-01-20T14:30:00+00:00",
+   "application": "96.591080214",
+   "hybrid": "96.591078",
+   "relative": "2.292137168196839049668748909E-8",
+   "application_orders": [
+    "2815"
+   ],
+   "position_entry_time": "2025-12-31T01:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-5.98700E-7",
+   "position_delta_fee_and_slippage": "-1.39892400E-8",
+   "position_delta_equity_before_funding": "-5.847107600E-7"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "TOKEN_USDT",
+   "bar": "2026-01-20T14:00:00+00:00",
+   "application": "153.529872437700",
+   "hybrid": "153.529875",
+   "relative": "1.668925998930175641711425871E-8",
+   "application_orders": [
+    "2813"
+   ],
+   "position_entry_time": "2025-12-31T01:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-5.98700E-7",
+   "position_delta_fee_and_slippage": "-1.39892400E-8",
+   "position_delta_equity_before_funding": "-5.847107600E-7"
+  },
+  {
+   "kind": "entry",
+   "symbol": "FWOG_USDT",
+   "bar": "2025-11-26T09:00:00+00:00",
+   "application": "123.87665220",
+   "hybrid": "123.876653",
+   "relative": "6.458036931301332463349651528E-9",
+   "position_entry_time": "2025-11-26T09:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-1.50E-7",
+   "position_delta_fee_and_slippage": "-1.56600E-8",
+   "position_delta_equity_before_funding": "-1.343400E-7"
+  },
+  {
+   "kind": "entry",
+   "symbol": "DEGO_USDT",
+   "bar": "2025-10-18T03:30:00+00:00",
+   "application": "159.4871543246",
+   "hybrid": "159.487155",
+   "relative": "4.234823801327448596095403420E-9",
+   "position_entry_time": "2025-10-18T03:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-2.194E-7",
+   "position_delta_fee_and_slippage": "-1.221912E-8",
+   "position_delta_equity_before_funding": "-2.0718088E-7"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "FUN_USDT",
+   "bar": "2025-06-28T13:00:00+00:00",
+   "application": "1203.762287129",
+   "hybrid": "1203.762292",
+   "relative": "4.046479967325642062893260989E-9",
+   "application_orders": [
+    "1429"
+   ],
+   "position_entry_time": "2025-06-25T22:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-1.86E-7",
+   "position_delta_fee_and_slippage": "-1.072224E-7",
+   "position_delta_equity_before_funding": "-7.87776E-8"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "DEGO_USDT",
+   "bar": "2025-10-24T00:30:00+00:00",
+   "application": "120.463029544",
+   "hybrid": "120.46303",
+   "relative": "3.785393742793950974004223536E-9",
+   "application_orders": [
+    "2142"
+   ],
+   "position_entry_time": "2025-10-18T03:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-2.194E-7",
+   "position_delta_fee_and_slippage": "-1.221912E-8",
+   "position_delta_equity_before_funding": "-2.0718088E-7"
+  },
+  {
+   "kind": "entry",
+   "symbol": "FUN_USDT",
+   "bar": "2025-06-25T22:00:00+00:00",
+   "application": "1344.266644943",
+   "hybrid": "1344.26665",
+   "relative": "3.761902446958719090442361268E-9",
+   "position_entry_time": "2025-06-25T22:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-1.86E-7",
+   "position_delta_fee_and_slippage": "-1.072224E-7",
+   "position_delta_equity_before_funding": "-7.87776E-8"
+  },
+  {
+   "kind": "entry",
+   "symbol": "TOKEN_USDT",
+   "bar": "2025-12-31T01:00:00+00:00",
+   "application": "292.888669053",
+   "hybrid": "292.88867",
+   "relative": "3.233310458885282247346747827E-9",
+   "position_entry_time": "2025-12-31T01:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-5.98700E-7",
+   "position_delta_fee_and_slippage": "-1.39892400E-8",
+   "position_delta_equity_before_funding": "-5.847107600E-7"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "FWOG_USDT",
+   "bar": "2025-11-28T09:30:00+00:00",
+   "application": "216.784141350",
+   "hybrid": "216.784142",
+   "relative": "2.998374299906125052265123710E-9",
+   "application_orders": [
+    "2454"
+   ],
+   "position_entry_time": "2025-11-26T09:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-1.50E-7",
+   "position_delta_fee_and_slippage": "-1.56600E-8",
+   "position_delta_equity_before_funding": "-1.343400E-7"
+  },
+  {
+   "kind": "entry",
+   "symbol": "RDNT_USDT",
+   "bar": "2025-10-14T01:30:00+00:00",
+   "application": "723.289192950",
+   "hybrid": "723.289195",
+   "relative": "2.834274331998005306853782048E-9",
+   "position_entry_time": "2025-10-14T01:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-5.62E-7",
+   "position_delta_fee_and_slippage": "-3.82104E-8",
+   "position_delta_equity_before_funding": "-5.237896E-7"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "GODS_USDT",
+   "bar": "2025-02-10T18:30:00+00:00",
+   "application": "562.254378652",
+   "hybrid": "562.25438",
+   "relative": "2.397491327679830613324879746E-9",
+   "application_orders": [
+    "1162"
+   ],
+   "position_entry_time": "2025-02-09T12:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-6.44E-7",
+   "position_delta_fee_and_slippage": "-3.05424E-8",
+   "position_delta_equity_before_funding": "-6.134576E-7"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "RDNT_USDT",
+   "bar": "2025-10-15T14:00:00+00:00",
+   "application": "625.917357512",
+   "hybrid": "625.917359",
+   "relative": "2.377310644295455624198465472E-9",
+   "application_orders": [
+    "2071"
+   ],
+   "position_entry_time": "2025-10-14T01:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-5.62E-7",
+   "position_delta_fee_and_slippage": "-3.82104E-8",
+   "position_delta_equity_before_funding": "-5.237896E-7"
+  },
+  {
+   "kind": "delayed_exit",
+   "symbol": "GODS_USDT",
+   "bar": "2025-02-10T19:00:00+00:00",
+   "application": "206.211189576",
+   "hybrid": "206.21119",
+   "relative": "2.056144479841273405192026679E-9",
+   "application_orders": [
+    "1164"
+   ],
+   "position_entry_time": "2025-02-09T12:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-6.44E-7",
+   "position_delta_fee_and_slippage": "-3.05424E-8",
+   "position_delta_equity_before_funding": "-6.134576E-7"
+  },
+  {
+   "kind": "delayed_exit",
+   "symbol": "GODS_USDT",
+   "bar": "2025-02-10T19:30:00+00:00",
+   "application": "332.495297680",
+   "hybrid": "332.495297",
+   "relative": "2.045141709177318077975701413E-9",
+   "application_orders": [
+    "1166"
+   ],
+   "position_entry_time": "2025-02-09T12:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-6.44E-7",
+   "position_delta_fee_and_slippage": "-3.05424E-8",
+   "position_delta_equity_before_funding": "-6.134576E-7"
+  },
+  {
+   "kind": "entry",
+   "symbol": "XCH_USDT",
+   "bar": "2024-11-25T22:00:00+00:00",
+   "application": "412.206439202",
+   "hybrid": "412.20644",
+   "relative": "1.935923174805323274425309804E-9",
+   "position_entry_time": "2024-11-25T22:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-5.28E-7",
+   "position_delta_fee_and_slippage": "-1.15344E-8",
+   "position_delta_equity_before_funding": "-5.164656E-7"
+  },
+  {
+   "kind": "entry",
+   "symbol": "GODS_USDT",
+   "bar": "2025-02-09T12:30:00+00:00",
+   "application": "1261.634604264",
+   "hybrid": "1261.634606",
+   "relative": "1.375992693719753594013257433E-9",
+   "position_entry_time": "2025-02-09T12:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-6.44E-7",
+   "position_delta_fee_and_slippage": "-3.05424E-8",
+   "position_delta_equity_before_funding": "-6.134576E-7"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "XCH_USDT",
+   "bar": "2024-12-20T09:00:00+00:00",
+   "application": "357.499494730",
+   "hybrid": "357.499495",
+   "relative": "7.552458220954969460865951713E-10",
+   "application_orders": [
+    "1134"
+   ],
+   "position_entry_time": "2024-11-25T22:00:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-5.28E-7",
+   "position_delta_fee_and_slippage": "-1.15344E-8",
+   "position_delta_equity_before_funding": "-5.164656E-7"
+  },
+  {
+   "kind": "entry",
+   "symbol": "DEGO_USDT",
+   "bar": "2026-03-14T15:30:00+00:00",
+   "application": "654.9309245600",
+   "hybrid": "654.930925",
+   "relative": "6.718265746880100370890258389E-10",
+   "position_entry_time": "2026-03-14T15:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-3.600E-7",
+   "position_delta_fee_and_slippage": "-5.61600E-9",
+   "position_delta_equity_before_funding": "-3.5438400E-7"
+  },
+  {
+   "kind": "normal_exit",
+   "symbol": "DEGO_USDT",
+   "bar": "2026-03-15T08:00:00+00:00",
+   "application": "566.8970909200",
+   "hybrid": "566.897091",
+   "relative": "1.411190871677977970079229071E-10",
+   "application_orders": [
+    "3034"
+   ],
+   "position_entry_time": "2026-03-14T15:30:00+00:00",
+   "position_category": "synthetic_micro_lot_passthrough",
+   "position_delta_gross_pnl": "-3.600E-7",
+   "position_delta_fee_and_slippage": "-5.61600E-9",
+   "position_delta_equity_before_funding": "-3.5438400E-7"
+  }
+ ],
+ "positions": [
+  {
+   "logical_id": "v40l1",
+   "signal_id": 1,
+   "symbol": "DYDX_USDT",
+   "entry_time": "2023-02-03T02:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "158",
+    "entry_usdt": "498.806",
+    "entry_vwap": "3.157"
+   },
+   "hybrid": {
+    "entry_contracts": "158",
+    "entry_usdt": "498.806",
+    "entry_price": "3.157"
+   },
+   "exit_events": [
+    {
+     "bar": "2023-02-05T13:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "158",
+      "usdt": "445.086",
+      "vwap": "2.817"
+     },
+     "hybrid": {
+      "contracts": "158",
+      "usdt": "445.086",
+      "price": "2.817"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000",
+   "delta_fee_and_slippage": "0E-7",
+   "delta_equity_before_funding": "0E-7"
+  },
+  {
+   "logical_id": "v40l2",
+   "signal_id": 2,
+   "symbol": "XLM_USDT",
+   "entry_time": "2023-07-16T05:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1014",
+    "entry_usdt": "1277.13300",
+    "entry_vwap": "0.12595"
+   },
+   "hybrid": {
+    "entry_contracts": "1014",
+    "entry_usdt": "1277.133",
+    "entry_price": "0.12595"
+   },
+   "exit_events": [
+    {
+     "bar": "2023-08-17T22:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1014",
+      "usdt": "1132.73940",
+      "vwap": "0.11171"
+     },
+     "hybrid": {
+      "contracts": "1014",
+      "usdt": "1132.7394",
+      "price": "0.11171"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l3",
+   "signal_id": 3,
+   "symbol": "TRB_USDT",
+   "entry_time": "2023-09-30T12:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "245",
+    "entry_usdt": "1349.0435",
+    "entry_vwap": "55.063"
+   },
+   "hybrid": {
+    "entry_contracts": "245",
+    "entry_usdt": "1349.0435",
+    "entry_price": "55.063"
+   },
+   "exit_events": [
+    {
+     "bar": "2023-10-03T12:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "245",
+      "usdt": "1165.3425",
+      "vwap": "47.565"
+     },
+     "hybrid": {
+      "contracts": "245",
+      "usdt": "1165.3425",
+      "price": "47.565"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l4",
+   "signal_id": 4,
+   "symbol": "JASMY_USDT",
+   "entry_time": "2023-11-12T17:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "10445",
+    "entry_usdt": "579.593050",
+    "entry_vwap": "0.005549"
+   },
+   "hybrid": {
+    "entry_contracts": "10445",
+    "entry_usdt": "579.59305",
+    "entry_price": "0.005549"
+   },
+   "exit_events": [
+    {
+     "bar": "2023-11-14T19:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "10445",
+      "usdt": "506.686950",
+      "vwap": "0.004851"
+     },
+     "hybrid": {
+      "contracts": "10445",
+      "usdt": "506.68695",
+      "price": "0.004851"
+     },
+     "delta_usdt": "0.000000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000000",
+   "delta_fee_and_slippage": "0E-10",
+   "delta_equity_before_funding": "0E-10"
+  },
+  {
+   "logical_id": "v40l5",
+   "signal_id": 5,
+   "symbol": "IOTA_USDT",
+   "entry_time": "2023-12-03T10:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1791",
+    "entry_usdt": "594.7911",
+    "entry_vwap": "0.3321"
+   },
+   "hybrid": {
+    "entry_contracts": "1791",
+    "entry_usdt": "594.7911",
+    "entry_price": "0.3321"
+   },
+   "exit_events": [
+    {
+     "bar": "2023-12-07T09:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1791",
+      "usdt": "510.7932",
+      "vwap": "0.2852"
+     },
+     "hybrid": {
+      "contracts": "1791",
+      "usdt": "510.7932",
+      "price": "0.2852"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l6",
+   "signal_id": 6,
+   "symbol": "LUNANEW_USDT",
+   "entry_time": "2023-12-05T07:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1366",
+    "entry_usdt": "1494.8138",
+    "entry_vwap": "1.0943"
+   },
+   "hybrid": {
+    "entry_contracts": "1366",
+    "entry_usdt": "1494.8138",
+    "entry_price": "1.0943"
+   },
+   "exit_events": [
+    {
+     "bar": "2023-12-11T02:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1366",
+      "usdt": "1412.444",
+      "vwap": "1.034"
+     },
+     "hybrid": {
+      "contracts": "1366",
+      "usdt": "1412.444",
+      "price": "1.034"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0E+2"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l7",
+   "signal_id": 7,
+   "symbol": "HNT_USDT",
+   "entry_time": "2023-12-15T11:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "796",
+    "entry_usdt": "625.4172",
+    "entry_vwap": "7.857"
+   },
+   "hybrid": {
+    "entry_contracts": "796",
+    "entry_usdt": "625.4172",
+    "entry_price": "7.857"
+   },
+   "exit_events": [
+    {
+     "bar": "2023-12-17T06:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "796",
+      "usdt": "540.66708",
+      "vwap": "6.7923"
+     },
+     "hybrid": {
+      "contracts": "796",
+      "usdt": "540.665886",
+      "price": "6.792285000000001"
+     },
+     "delta_usdt": "0.001194",
+     "exit_price_difference_ticks": "0.14999999999"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.001194",
+   "delta_fee_and_slippage": "0.0000128952",
+   "delta_equity_before_funding": "-0.0012068952"
+  },
+  {
+   "logical_id": "v40l8",
+   "signal_id": 8,
+   "symbol": "API3_USDT",
+   "entry_time": "2024-01-23T01:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "697",
+    "entry_usdt": "1607.6305",
+    "entry_vwap": "2.3065"
+   },
+   "hybrid": {
+    "entry_contracts": "697",
+    "entry_usdt": "1607.6305",
+    "entry_price": "2.3065"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-01-25T14:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "697",
+      "usdt": "1390.3756",
+      "vwap": "1.9948"
+     },
+     "hybrid": {
+      "contracts": "697",
+      "usdt": "1390.3756",
+      "price": "1.9948"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l9",
+   "signal_id": 9,
+   "symbol": "CTSI_USDT",
+   "entry_time": "2024-01-24T09:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "2835",
+    "entry_usdt": "672.4620",
+    "entry_vwap": "0.2372"
+   },
+   "hybrid": {
+    "entry_contracts": "2835",
+    "entry_usdt": "672.462",
+    "entry_price": "0.2372"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-01-25T17:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "2835",
+      "usdt": "576.89415",
+      "vwap": "0.20349"
+     },
+     "hybrid": {
+      "contracts": "2835",
+      "usdt": "576.88281",
+      "price": "0.20348600000000003"
+     },
+     "delta_usdt": "0.01134",
+     "exit_price_difference_ticks": "0.399999999997"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.01134",
+   "delta_fee_and_slippage": "0.000122472",
+   "delta_equity_before_funding": "-0.011462472"
+  },
+  {
+   "logical_id": "v40l10",
+   "signal_id": 10,
+   "symbol": "PEOPLE_USDT",
+   "entry_time": "2024-03-05T08:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1358",
+    "entry_usdt": "710.2340",
+    "entry_vwap": "0.0523"
+   },
+   "hybrid": {
+    "entry_contracts": "1358",
+    "entry_usdt": "710.234",
+    "entry_price": "0.0523"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-03-05T16:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1358",
+      "usdt": "653.06220",
+      "vwap": "0.04809"
+     },
+     "hybrid": {
+      "contracts": "1358",
+      "usdt": "653.0622",
+      "price": "0.04809"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l11",
+   "signal_id": 11,
+   "symbol": "DUSK_USDT",
+   "entry_time": "2024-03-24T05:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "168",
+    "entry_usdt": "719.34240",
+    "entry_vwap": "0.42818"
+   },
+   "hybrid": {
+    "entry_contracts": "168",
+    "entry_usdt": "719.3424",
+    "entry_price": "0.42818"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-04-12T19:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "168",
+      "usdt": "590.95680",
+      "vwap": "0.35176"
+     },
+     "hybrid": {
+      "contracts": "168",
+      "usdt": "590.9568",
+      "price": "0.35176"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l12",
+   "signal_id": 12,
+   "symbol": "TRU_USDT",
+   "entry_time": "2024-03-26T18:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "417651281",
+    "entry_usdt": "646.0230014508",
+    "entry_vwap": "0.15468"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "646.026169",
+    "entry_price": "0.15468"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-04-01T18:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "417651281",
+      "usdt": "563.5786385814",
+      "vwap": "0.13494"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "563.581402",
+      "price": "0.13494"
+     },
+     "delta_usdt": "-0.0027634186",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-0.0004041306",
+   "delta_fee_and_slippage": "-0.00006405445224",
+   "delta_equity_before_funding": "-0.00034007614776"
+  },
+  {
+   "logical_id": "v40l13",
+   "signal_id": 13,
+   "symbol": "CORE_USDT",
+   "entry_time": "2024-04-18T08:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "967",
+    "entry_usdt": "1916.594",
+    "entry_vwap": "1.982"
+   },
+   "hybrid": {
+    "entry_contracts": "967",
+    "entry_usdt": "1916.594",
+    "entry_price": "1.982"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-05-08T19:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "967",
+      "usdt": "1647.0911",
+      "vwap": "1.7033"
+     },
+     "hybrid": {
+      "contracts": "967",
+      "usdt": "1647.0911",
+      "price": "1.7033"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l14",
+   "signal_id": 14,
+   "symbol": "RPL_USDT",
+   "entry_time": "2024-06-16T23:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "752",
+    "entry_usdt": "2060.48",
+    "entry_vwap": "27.4"
+   },
+   "hybrid": {
+    "entry_contracts": "752",
+    "entry_usdt": "2060.48",
+    "entry_price": "27.4"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-06-18T02:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "752",
+      "usdt": "1816.832",
+      "vwap": "24.16"
+     },
+     "hybrid": {
+      "contracts": "752",
+      "usdt": "1816.832",
+      "price": "24.16"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000",
+   "delta_fee_and_slippage": "0E-7",
+   "delta_equity_before_funding": "0E-7"
+  },
+  {
+   "logical_id": "v40l15",
+   "signal_id": 15,
+   "symbol": "CVX_USDT",
+   "entry_time": "2024-06-19T13:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "232",
+    "entry_usdt": "875.104",
+    "entry_vwap": "3.772"
+   },
+   "hybrid": {
+    "entry_contracts": "232",
+    "entry_usdt": "875.104",
+    "entry_price": "3.772"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-06-21T03:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "232",
+      "usdt": "752.376",
+      "vwap": "3.243"
+     },
+     "hybrid": {
+      "contracts": "232",
+      "usdt": "752.34352",
+      "price": "3.2428600000000003"
+     },
+     "delta_usdt": "0.03248",
+     "exit_price_difference_ticks": "0.1399999999997"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.03248",
+   "delta_fee_and_slippage": "0.000350784",
+   "delta_equity_before_funding": "-0.032830784"
+  },
+  {
+   "logical_id": "v40l16",
+   "signal_id": 16,
+   "symbol": "TURBO_USDT",
+   "entry_time": "2024-06-22T19:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "14",
+    "entry_usdt": "900.340000",
+    "entry_vwap": "0.006431"
+   },
+   "hybrid": {
+    "entry_contracts": "14",
+    "entry_usdt": "900.34",
+    "entry_price": "0.006431"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-06-23T23:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "14",
+      "usdt": "774.3680000",
+      "vwap": "0.0055312"
+     },
+     "hybrid": {
+      "contracts": "14",
+      "usdt": "774.3617",
+      "price": "0.005531155"
+     },
+     "delta_usdt": "0.0063000",
+     "exit_price_difference_ticks": "0.45"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.0063000",
+   "delta_fee_and_slippage": "0.00006804000",
+   "delta_equity_before_funding": "-0.00636804000"
+  },
+  {
+   "logical_id": "v40l17",
+   "signal_id": 17,
+   "symbol": "TRB_USDT",
+   "entry_time": "2024-11-13T02:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "316",
+    "entry_usdt": "2316.3432",
+    "entry_vwap": "73.302"
+   },
+   "hybrid": {
+    "entry_contracts": "316",
+    "entry_usdt": "2316.3432",
+    "entry_price": "73.302"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-11-20T18:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "316",
+      "usdt": "2000.4380",
+      "vwap": "63.305"
+     },
+     "hybrid": {
+      "contracts": "316",
+      "usdt": "2000.438",
+      "price": "63.305"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l18",
+   "signal_id": 18,
+   "symbol": "FLR_USDT",
+   "entry_time": "2024-11-16T19:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "291",
+    "entry_usdt": "662.02500",
+    "entry_vwap": "0.02275"
+   },
+   "hybrid": {
+    "entry_contracts": "291",
+    "entry_usdt": "662.025",
+    "entry_price": "0.02275"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-11-17T23:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "291",
+      "usdt": "571.640400",
+      "vwap": "0.019644"
+     },
+     "hybrid": {
+      "contracts": "291",
+      "usdt": "571.633125",
+      "price": "0.019643749999999998"
+     },
+     "delta_usdt": "0.007275",
+     "exit_price_difference_ticks": "0.250000000002"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.007275",
+   "delta_fee_and_slippage": "0.0000785700",
+   "delta_equity_before_funding": "-0.0073535700"
+  },
+  {
+   "logical_id": "v40l19",
+   "signal_id": 19,
+   "symbol": "MANA_USDT",
+   "entry_time": "2024-11-25T01:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1552",
+    "entry_usdt": "1014.5424",
+    "entry_vwap": "0.6537"
+   },
+   "hybrid": {
+    "entry_contracts": "1552",
+    "entry_usdt": "1014.5424",
+    "entry_price": "0.6537"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-12-09T21:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1552",
+      "usdt": "943.616",
+      "vwap": "0.608"
+     },
+     "hybrid": {
+      "contracts": "1552",
+      "usdt": "943.616",
+      "price": "0.608"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0E+2"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l20",
+   "signal_id": 20,
+   "symbol": "SAND_USDT",
+   "entry_time": "2024-11-25T14:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "3490",
+    "entry_usdt": "2522.99080",
+    "entry_vwap": "0.72292"
+   },
+   "hybrid": {
+    "entry_contracts": "3490",
+    "entry_usdt": "2522.9908",
+    "entry_price": "0.72292"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-11-26T09:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "3490",
+      "usdt": "2170.46590",
+      "vwap": "0.62191"
+     },
+     "hybrid": {
+      "contracts": "3490",
+      "usdt": "2170.4659",
+      "price": "0.62191"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l21",
+   "signal_id": 21,
+   "symbol": "XCH_USDT",
+   "entry_time": "2024-11-25T22:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "173123242",
+    "entry_usdt": "412.206439202",
+    "entry_vwap": "23.81"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "412.20644",
+    "entry_price": "23.81"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-12-20T09:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "173123242",
+      "usdt": "357.499494730",
+      "vwap": "20.65"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "357.499495",
+      "price": "20.65"
+     },
+     "delta_usdt": "-2.70E-7",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-5.28E-7",
+   "delta_fee_and_slippage": "-1.15344E-8",
+   "delta_equity_before_funding": "-5.164656E-7"
+  },
+  {
+   "logical_id": "v40l22",
+   "signal_id": 22,
+   "symbol": "MOVR_USDT",
+   "entry_time": "2024-11-26T08:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "66",
+    "entry_usdt": "1083.390",
+    "entry_vwap": "16.415"
+   },
+   "hybrid": {
+    "entry_contracts": "66",
+    "entry_usdt": "1083.39",
+    "entry_price": "16.415"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-12-09T21:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "66",
+      "usdt": "1011.978",
+      "vwap": "15.333"
+     },
+     "hybrid": {
+      "contracts": "66",
+      "usdt": "1011.978",
+      "price": "15.333"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000",
+   "delta_fee_and_slippage": "0E-7",
+   "delta_equity_before_funding": "0E-7"
+  },
+  {
+   "logical_id": "v40l23",
+   "signal_id": 23,
+   "symbol": "ZEN_USDT",
+   "entry_time": "2024-11-26T11:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "270",
+    "entry_usdt": "305.4510",
+    "entry_vwap": "11.313"
+   },
+   "hybrid": {
+    "entry_contracts": "270",
+    "entry_usdt": "305.451",
+    "entry_price": "11.313"
+   },
+   "exit_events": [
+    {
+     "bar": "2024-12-20T14:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "270",
+      "usdt": "534.5460",
+      "vwap": "19.798"
+     },
+     "hybrid": {
+      "contracts": "270",
+      "usdt": "534.53925",
+      "price": "19.79775"
+     },
+     "delta_usdt": "0.00675",
+     "exit_price_difference_ticks": "0.25"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.00675",
+   "delta_fee_and_slippage": "0.000072900",
+   "delta_equity_before_funding": "-0.006822900"
+  },
+  {
+   "logical_id": "v40l27",
+   "signal_id": 27,
+   "symbol": "ATA_USDT",
+   "entry_time": "2024-12-31T08:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "640162755",
+    "entry_usdt": "1067.151312585",
+    "entry_vwap": "0.1667"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "1067.167909",
+    "entry_price": "0.1667"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-01-09T14:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "640162755",
+      "usdt": "926.315506485",
+      "vwap": "0.1447"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "926.329913",
+      "price": "0.1447"
+     },
+     "delta_usdt": "-0.014406515",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-0.002189900",
+   "delta_fee_and_slippage": "-0.0003348316440",
+   "delta_equity_before_funding": "-0.0018550683560"
+  },
+  {
+   "logical_id": "v40l28",
+   "signal_id": 28,
+   "symbol": "PROM_USDT",
+   "entry_time": "2025-01-14T04:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "139",
+    "entry_usdt": "1093.93",
+    "entry_vwap": "7.87"
+   },
+   "hybrid": {
+    "entry_contracts": "139",
+    "entry_usdt": "1093.93",
+    "entry_price": "7.87"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-01-18T04:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "139",
+      "usdt": "947.285",
+      "vwap": "6.815"
+     },
+     "hybrid": {
+      "contracts": "139",
+      "usdt": "947.285",
+      "price": "6.815"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000",
+   "delta_fee_and_slippage": "0E-7",
+   "delta_equity_before_funding": "0E-7"
+  },
+  {
+   "logical_id": "v40l29",
+   "signal_id": 29,
+   "symbol": "SKL_USDT",
+   "entry_time": "2025-01-28T06:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "20363",
+    "entry_usdt": "1128.1102",
+    "entry_vwap": "0.0554"
+   },
+   "hybrid": {
+    "entry_contracts": "20363",
+    "entry_usdt": "1128.1102",
+    "entry_price": "0.0554"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-02-02T11:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "12429",
+      "usdt": "595.560393",
+      "vwap": "0.047917"
+     },
+     "hybrid": {
+      "contracts": "12429",
+      "usdt": "595.560393",
+      "price": "0.04791700000000001"
+     },
+     "delta_usdt": "0.000000",
+     "exit_price_difference_ticks": "-1E-11"
+    },
+    {
+     "bar": "2025-02-02T12:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "7934",
+      "usdt": "377.73774",
+      "vwap": "0.04761"
+     },
+     "hybrid": {
+      "contracts": "7934",
+      "usdt": "377.73774",
+      "price": "0.04761"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000000",
+   "delta_fee_and_slippage": "0E-10",
+   "delta_equity_before_funding": "0E-10"
+  },
+  {
+   "logical_id": "v40l30",
+   "signal_id": 30,
+   "symbol": "GODS_USDT",
+   "entry_time": "2025-02-09T12:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "722585684",
+    "entry_usdt": "1261.634604264",
+    "entry_vwap": "0.1746"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "1261.634606",
+    "entry_price": "0.1746"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-02-10T18:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "370880197",
+      "usdt": "562.254378652",
+      "vwap": "0.1516"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "562.25438",
+      "price": "0.1516"
+     },
+     "delta_usdt": "-0.000001348",
+     "exit_price_difference_ticks": null
+    },
+    {
+     "bar": "2025-02-10T19:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "134954967",
+      "usdt": "206.211189576",
+      "vwap": "0.1528"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "206.21119",
+      "price": "0.1528"
+     },
+     "delta_usdt": "-4.24E-7",
+     "exit_price_difference_ticks": null
+    },
+    {
+     "bar": "2025-02-10T19:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "216750520",
+      "usdt": "332.495297680",
+      "vwap": "0.1534"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "332.495297",
+      "price": "0.1534"
+     },
+     "delta_usdt": "6.80E-7",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-6.44E-7",
+   "delta_fee_and_slippage": "-3.05424E-8",
+   "delta_equity_before_funding": "-6.134576E-7"
+  },
+  {
+   "logical_id": "v40l31",
+   "signal_id": 31,
+   "symbol": "CAKE_USDT",
+   "entry_time": "2025-02-11T13:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "608",
+    "entry_usdt": "1194.1728",
+    "entry_vwap": "1.9641"
+   },
+   "hybrid": {
+    "entry_contracts": "608",
+    "entry_usdt": "1194.1728",
+    "entry_price": "1.9641"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-03-04T02:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "608",
+      "usdt": "998.2144",
+      "vwap": "1.6418"
+     },
+     "hybrid": {
+      "contracts": "608",
+      "usdt": "998.166064",
+      "price": "1.6417205"
+     },
+     "delta_usdt": "0.048336",
+     "exit_price_difference_ticks": "0.795"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.048336",
+   "delta_fee_and_slippage": "0.0005220288",
+   "delta_equity_before_funding": "-0.0488580288"
+  },
+  {
+   "logical_id": "v40l32",
+   "signal_id": 32,
+   "symbol": "RARE_USDT",
+   "entry_time": "2025-03-13T09:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "3625",
+    "entry_usdt": "3095.02500",
+    "entry_vwap": "0.08538"
+   },
+   "hybrid": {
+    "entry_contracts": "3625",
+    "entry_usdt": "3095.025",
+    "entry_price": "0.08538"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-03-22T22:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "3625",
+      "usdt": "2709.68750",
+      "vwap": "0.07475"
+     },
+     "hybrid": {
+      "contracts": "3625",
+      "usdt": "2709.6875",
+      "price": "0.07475"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l33",
+   "signal_id": 33,
+   "symbol": "MAVIA_USDT",
+   "entry_time": "2025-03-18T23:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "5158",
+    "entry_usdt": "3088.6104",
+    "entry_vwap": "0.5988"
+   },
+   "hybrid": {
+    "entry_contracts": "5158",
+    "entry_usdt": "3088.6104",
+    "entry_price": "0.5988"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-03-19T07:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "5158",
+      "usdt": "2668.2334",
+      "vwap": "0.5173"
+     },
+     "hybrid": {
+      "contracts": "5158",
+      "usdt": "2668.202452",
+      "price": "0.5172939999999999"
+     },
+     "delta_usdt": "0.030948",
+     "exit_price_difference_ticks": "0.60000000001"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.030948",
+   "delta_fee_and_slippage": "0.0003342384",
+   "delta_equity_before_funding": "-0.0312822384"
+  },
+  {
+   "logical_id": "v40l34",
+   "signal_id": 34,
+   "symbol": "API3_USDT",
+   "entry_time": "2025-03-20T20:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1499",
+    "entry_usdt": "1349.6996",
+    "entry_vwap": "0.9004"
+   },
+   "hybrid": {
+    "entry_contracts": "1499",
+    "entry_usdt": "1349.6996",
+    "entry_price": "0.9004"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-04-06T17:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1499",
+      "usdt": "1134.2933",
+      "vwap": "0.7567"
+     },
+     "hybrid": {
+      "contracts": "1499",
+      "usdt": "1134.2933",
+      "price": "0.7567"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l35",
+   "signal_id": 35,
+   "symbol": "MAVIA_USDT",
+   "entry_time": "2025-03-26T21:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "6955",
+    "entry_usdt": "3215.2965",
+    "entry_vwap": "0.4623"
+   },
+   "hybrid": {
+    "entry_contracts": "6955",
+    "entry_usdt": "3215.2965",
+    "entry_price": "0.4623"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-03-29T09:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "6955",
+      "usdt": "2643.03910",
+      "vwap": "0.38002"
+     },
+     "hybrid": {
+      "contracts": "6955",
+      "usdt": "2642.979983",
+      "price": "0.3800115"
+     },
+     "delta_usdt": "0.059117",
+     "exit_price_difference_ticks": "0.85"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.059117",
+   "delta_fee_and_slippage": "0.0006384636",
+   "delta_equity_before_funding": "-0.0597554636"
+  },
+  {
+   "logical_id": "v40l37",
+   "signal_id": 37,
+   "symbol": "EDU_USDT",
+   "entry_time": "2025-04-08T05:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "9586",
+    "entry_usdt": "1314.2406",
+    "entry_vwap": "0.1371"
+   },
+   "hybrid": {
+    "entry_contracts": "9586",
+    "entry_usdt": "1314.2406",
+    "entry_price": "0.1371"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-04-09T13:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "9586",
+      "usdt": "1164.6990",
+      "vwap": "0.1215"
+     },
+     "hybrid": {
+      "contracts": "9586",
+      "usdt": "1164.699",
+      "price": "0.1215"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l38",
+   "signal_id": 38,
+   "symbol": "XCN_USDT",
+   "entry_time": "2025-04-11T21:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "77",
+    "entry_usdt": "1595.286000",
+    "entry_vwap": "0.020718"
+   },
+   "hybrid": {
+    "entry_contracts": "77",
+    "entry_usdt": "1595.286",
+    "entry_price": "0.020718"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-04-16T07:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "77",
+      "usdt": "1376.375000",
+      "vwap": "0.017875"
+     },
+     "hybrid": {
+      "contracts": "77",
+      "usdt": "1376.34343",
+      "price": "0.01787459"
+     },
+     "delta_usdt": "0.031570",
+     "exit_price_difference_ticks": "0.41"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.031570",
+   "delta_fee_and_slippage": "0.0003409560",
+   "delta_equity_before_funding": "-0.0319109560"
+  },
+  {
+   "logical_id": "v40l40",
+   "signal_id": 40,
+   "symbol": "ENJ_USDT",
+   "entry_time": "2025-04-21T16:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "16588",
+    "entry_usdt": "1653.8236",
+    "entry_vwap": "0.0997"
+   },
+   "hybrid": {
+    "entry_contracts": "16589",
+    "entry_usdt": "1653.9233",
+    "entry_price": "0.0997"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-04-22T03:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "16588",
+      "usdt": "1441.4972",
+      "vwap": "0.0869"
+     },
+     "hybrid": {
+      "contracts": "16589",
+      "usdt": "1441.5841",
+      "price": "0.0869"
+     },
+     "delta_usdt": "-0.0869",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.0128",
+   "delta_fee_and_slippage": "-0.00201528",
+   "delta_equity_before_funding": "-0.01078472"
+  },
+  {
+   "logical_id": "v40l41",
+   "signal_id": 41,
+   "symbol": "MAVIA_USDT",
+   "entry_time": "2025-04-25T18:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "2246",
+    "entry_usdt": "641.4576",
+    "entry_vwap": "0.2856"
+   },
+   "hybrid": {
+    "entry_contracts": "2246",
+    "entry_usdt": "641.4576",
+    "entry_price": "0.2856"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-04-28T02:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "2246",
+      "usdt": "546.4518",
+      "vwap": "0.2433"
+     },
+     "hybrid": {
+      "contracts": "2246",
+      "usdt": "546.4518",
+      "price": "0.2433"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l42",
+   "signal_id": 42,
+   "symbol": "LPT_USDT",
+   "entry_time": "2025-06-01T17:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "3674",
+    "entry_usdt": "3251.490",
+    "entry_vwap": "8.85"
+   },
+   "hybrid": {
+    "entry_contracts": "3674",
+    "entry_usdt": "3251.49",
+    "entry_price": "8.85"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-06-04T11:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1098",
+      "usdt": "840.2994",
+      "vwap": "7.653"
+     },
+     "hybrid": {
+      "contracts": "1098",
+      "usdt": "840.21705",
+      "price": "7.6522499999999996"
+     },
+     "delta_usdt": "0.08235",
+     "exit_price_difference_ticks": "0.7500000000004"
+    },
+    {
+     "bar": "2025-06-04T11:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "1471",
+      "usdt": "1123.4027",
+      "vwap": "7.637"
+     },
+     "hybrid": {
+      "contracts": "1471",
+      "usdt": "1123.4027",
+      "price": "7.637"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2025-06-04T12:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "662",
+      "usdt": "504.5764",
+      "vwap": "7.622"
+     },
+     "hybrid": {
+      "contracts": "662",
+      "usdt": "504.5764",
+      "price": "7.622"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2025-06-04T12:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "443",
+      "usdt": "336.5028",
+      "vwap": "7.596"
+     },
+     "hybrid": {
+      "contracts": "443",
+      "usdt": "336.5028",
+      "price": "7.596"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.08235",
+   "delta_fee_and_slippage": "0.000889380",
+   "delta_equity_before_funding": "-0.083239380"
+  },
+  {
+   "logical_id": "v40l43",
+   "signal_id": 43,
+   "symbol": "ALT_USDT",
+   "entry_time": "2025-06-18T17:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "7229",
+    "entry_usdt": "2704.36890",
+    "entry_vwap": "0.03741"
+   },
+   "hybrid": {
+    "entry_contracts": "7229",
+    "entry_usdt": "2704.3689",
+    "entry_price": "0.03741"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-06-20T17:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1628",
+      "usdt": "526.137040",
+      "vwap": "0.032318"
+     },
+     "hybrid": {
+      "contracts": "1628",
+      "usdt": "526.121574",
+      "price": "0.03231705"
+     },
+     "delta_usdt": "0.015466",
+     "exit_price_difference_ticks": "0.95"
+    },
+    {
+     "bar": "2025-06-20T17:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "5601",
+      "usdt": "1802.40180",
+      "vwap": "0.03218"
+     },
+     "hybrid": {
+      "contracts": "5601",
+      "usdt": "1802.4018",
+      "price": "0.03218"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.015466",
+   "delta_fee_and_slippage": "0.0001670328",
+   "delta_equity_before_funding": "-0.0156330328"
+  },
+  {
+   "logical_id": "v40l44",
+   "signal_id": 44,
+   "symbol": "FUN_USDT",
+   "entry_time": "2025-06-25T22:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "135360653",
+    "entry_usdt": "1344.266644943",
+    "entry_vwap": "0.009931"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "1344.26665",
+    "entry_price": "0.009931"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-06-28T13:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "135360653",
+      "usdt": "1203.762287129",
+      "vwap": "0.008893"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "1203.762292",
+      "price": "0.008893"
+     },
+     "delta_usdt": "-0.000004871",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-1.86E-7",
+   "delta_fee_and_slippage": "-1.072224E-7",
+   "delta_equity_before_funding": "-7.87776E-8"
+  },
+  {
+   "logical_id": "v40l45",
+   "signal_id": 45,
+   "symbol": "KNC_USDT",
+   "entry_time": "2025-07-15T03:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "41723",
+    "entry_usdt": "1900.48265",
+    "entry_vwap": "0.4555"
+   },
+   "hybrid": {
+    "entry_contracts": "41725",
+    "entry_usdt": "1900.57375",
+    "entry_price": "0.4555"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-08-15T16:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "41723",
+      "usdt": "1631.78653",
+      "vwap": "0.3911"
+     },
+     "hybrid": {
+      "contracts": "41725",
+      "usdt": "1631.86475",
+      "price": "0.3911"
+     },
+     "delta_usdt": "-0.07822",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.01288",
+   "delta_fee_and_slippage": "-0.001828656",
+   "delta_equity_before_funding": "-0.011051344"
+  },
+  {
+   "logical_id": "v40l46",
+   "signal_id": 46,
+   "symbol": "TURBO_USDT",
+   "entry_time": "2025-07-16T23:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "32",
+    "entry_usdt": "1864.960000",
+    "entry_vwap": "0.005828"
+   },
+   "hybrid": {
+    "entry_contracts": "32",
+    "entry_usdt": "1864.96",
+    "entry_price": "0.005828"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-07-23T17:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "32",
+      "usdt": "1591.680000",
+      "vwap": "0.004974"
+     },
+     "hybrid": {
+      "contracts": "32",
+      "usdt": "1591.68",
+      "price": "0.004974"
+     },
+     "delta_usdt": "0.000000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000000",
+   "delta_fee_and_slippage": "0E-10",
+   "delta_equity_before_funding": "0E-10"
+  },
+  {
+   "logical_id": "v40l47",
+   "signal_id": 47,
+   "symbol": "REZ_USDT",
+   "entry_time": "2025-07-18T14:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "14337",
+    "entry_usdt": "1939.79610",
+    "entry_vwap": "0.01353"
+   },
+   "hybrid": {
+    "entry_contracts": "14338",
+    "entry_usdt": "1939.9314",
+    "entry_price": "0.01353"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-08-02T16:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "14337",
+      "usdt": "1680.29640",
+      "vwap": "0.01172"
+     },
+     "hybrid": {
+      "contracts": "14338",
+      "usdt": "1680.4136",
+      "price": "0.01172"
+     },
+     "delta_usdt": "-0.11720",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.01810",
+   "delta_fee_and_slippage": "-0.002727000",
+   "delta_equity_before_funding": "-0.015373000"
+  },
+  {
+   "logical_id": "v40l48",
+   "signal_id": 48,
+   "symbol": "RARE_USDT",
+   "entry_time": "2025-08-07T18:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1320",
+    "entry_usdt": "846.64800",
+    "entry_vwap": "0.06414"
+   },
+   "hybrid": {
+    "entry_contracts": "1320",
+    "entry_usdt": "846.648",
+    "entry_price": "0.06414"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-08-14T16:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1017",
+      "usdt": "561.58740",
+      "vwap": "0.05522"
+     },
+     "hybrid": {
+      "contracts": "1017",
+      "usdt": "561.492819",
+      "price": "0.0552107"
+     },
+     "delta_usdt": "0.094581",
+     "exit_price_difference_ticks": "0.93"
+    },
+    {
+     "bar": "2025-08-14T17:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "303",
+      "usdt": "166.71060",
+      "vwap": "0.05502"
+     },
+     "hybrid": {
+      "contracts": "303",
+      "usdt": "166.7106",
+      "price": "0.05502"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.094581",
+   "delta_fee_and_slippage": "0.0010214748",
+   "delta_equity_before_funding": "-0.0956024748"
+  },
+  {
+   "logical_id": "v40l49",
+   "signal_id": 49,
+   "symbol": "CTSI_USDT",
+   "entry_time": "2025-08-18T20:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "55873",
+    "entry_usdt": "5209.59852",
+    "entry_vwap": "0.09324"
+   },
+   "hybrid": {
+    "entry_contracts": "55876",
+    "entry_usdt": "5209.87824",
+    "entry_price": "0.09324"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-08-22T12:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "55873",
+      "usdt": "4451.40191",
+      "vwap": "0.07967"
+     },
+     "hybrid": {
+      "contracts": "55876",
+      "usdt": "4451.428591",
+      "price": "0.0796662"
+     },
+     "delta_usdt": "-0.026681",
+     "exit_price_difference_ticks": "0.38"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.253039",
+   "delta_fee_and_slippage": "-0.0033091308",
+   "delta_equity_before_funding": "-0.2497298692"
+  },
+  {
+   "logical_id": "v40l50",
+   "signal_id": 50,
+   "symbol": "NMR_USDT",
+   "entry_time": "2025-09-08T21:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1285",
+    "entry_usdt": "2247.7220",
+    "entry_vwap": "17.492"
+   },
+   "hybrid": {
+    "entry_contracts": "1285",
+    "entry_usdt": "2247.722",
+    "entry_price": "17.492"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-09-22T06:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1285",
+      "usdt": "1897.5595",
+      "vwap": "14.767"
+     },
+     "hybrid": {
+      "contracts": "1285",
+      "usdt": "1897.5595",
+      "price": "14.767"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l51",
+   "signal_id": 51,
+   "symbol": "ATH_USDT",
+   "entry_time": "2025-09-11T12:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "4366",
+    "entry_usdt": "2154.62100",
+    "entry_vwap": "0.04935"
+   },
+   "hybrid": {
+    "entry_contracts": "4366",
+    "entry_usdt": "2154.621",
+    "entry_price": "0.04935"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-10-10T21:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "4366",
+      "usdt": "1580.92860",
+      "vwap": "0.03621"
+     },
+     "hybrid": {
+      "contracts": "4366",
+      "usdt": "1580.9286",
+      "price": "0.03621"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l52",
+   "signal_id": 52,
+   "symbol": "SNX_USDT",
+   "entry_time": "2025-09-29T12:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "18546",
+    "entry_usdt": "2121.6624",
+    "entry_vwap": "1.144"
+   },
+   "hybrid": {
+    "entry_contracts": "18548",
+    "entry_usdt": "2121.8912",
+    "entry_price": "1.144"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-10-10T21:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "18546",
+      "usdt": "1314.9114",
+      "vwap": "0.709"
+     },
+     "hybrid": {
+      "contracts": "18548",
+      "usdt": "1315.0532",
+      "price": "0.709"
+     },
+     "delta_usdt": "-0.1418",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.0870",
+   "delta_fee_and_slippage": "-0.00400248",
+   "delta_equity_before_funding": "-0.08299752"
+  },
+  {
+   "logical_id": "v40l53",
+   "signal_id": 53,
+   "symbol": "ORDER_USDT",
+   "entry_time": "2025-09-30T11:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1355",
+    "entry_usdt": "5711.3250",
+    "entry_vwap": "0.4215"
+   },
+   "hybrid": {
+    "entry_contracts": "1355",
+    "entry_usdt": "5711.325",
+    "entry_price": "0.4215"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-09-30T23:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1355",
+      "usdt": "4915.9400",
+      "vwap": "0.3628"
+     },
+     "hybrid": {
+      "contracts": "1355",
+      "usdt": "4915.94",
+      "price": "0.3628"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l55",
+   "signal_id": 55,
+   "symbol": "RDNT_USDT",
+   "entry_time": "2025-10-14T01:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "311092126",
+    "entry_usdt": "723.289192950",
+    "entry_vwap": "0.02325"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "723.289195",
+    "entry_price": "0.02325"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-10-15T14:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "311092126",
+      "usdt": "625.917357512",
+      "vwap": "0.02012"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "625.917359",
+      "price": "0.02012"
+     },
+     "delta_usdt": "-0.000001488",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-5.62E-7",
+   "delta_fee_and_slippage": "-3.82104E-8",
+   "delta_equity_before_funding": "-5.237896E-7"
+  },
+  {
+   "logical_id": "v40l56",
+   "signal_id": 56,
+   "symbol": "EDU_USDT",
+   "entry_time": "2025-10-15T17:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "4435",
+    "entry_usdt": "718.470",
+    "entry_vwap": "0.162"
+   },
+   "hybrid": {
+    "entry_contracts": "4435",
+    "entry_usdt": "718.47",
+    "entry_price": "0.162"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-12-09T10:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "4435",
+      "usdt": "611.5865",
+      "vwap": "0.1379"
+     },
+     "hybrid": {
+      "contracts": "4435",
+      "usdt": "611.5865",
+      "price": "0.1379"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l57",
+   "signal_id": 57,
+   "symbol": "DEGO_USDT",
+   "entry_time": "2025-10-18T03:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "105299851",
+    "entry_usdt": "159.4871543246",
+    "entry_vwap": "1.5146"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "159.487155",
+    "entry_price": "1.5146"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-10-24T00:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "105299851",
+      "usdt": "120.463029544",
+      "vwap": "1.144"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "120.46303",
+      "price": "1.144"
+     },
+     "delta_usdt": "-4.56E-7",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-2.194E-7",
+   "delta_fee_and_slippage": "-1.221912E-8",
+   "delta_equity_before_funding": "-2.0718088E-7"
+  },
+  {
+   "logical_id": "v40l58",
+   "signal_id": 58,
+   "symbol": "ORDER_USDT",
+   "entry_time": "2025-10-26T17:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "264",
+    "entry_usdt": "730.4880",
+    "entry_vwap": "0.2767"
+   },
+   "hybrid": {
+    "entry_contracts": "264",
+    "entry_usdt": "730.488",
+    "entry_price": "0.2767"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-10-28T03:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "264",
+      "usdt": "628.320",
+      "vwap": "0.238"
+     },
+     "hybrid": {
+      "contracts": "264",
+      "usdt": "628.32",
+      "price": "0.238"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0E+2"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l59",
+   "signal_id": 59,
+   "symbol": "MINA_USDT",
+   "entry_time": "2025-11-04T18:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "16919",
+    "entry_usdt": "2285.7569",
+    "entry_vwap": "0.1351"
+   },
+   "hybrid": {
+    "entry_contracts": "16919",
+    "entry_usdt": "2285.7569",
+    "entry_price": "0.1351"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-11-20T19:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "16919",
+      "usdt": "1963.95752",
+      "vwap": "0.11608"
+     },
+     "hybrid": {
+      "contracts": "16919",
+      "usdt": "1963.881385",
+      "price": "0.11607550000000001"
+     },
+     "delta_usdt": "0.076135",
+     "exit_price_difference_ticks": "0.449999999999"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.076135",
+   "delta_fee_and_slippage": "0.0008222580",
+   "delta_equity_before_funding": "-0.0769572580"
+  },
+  {
+   "logical_id": "v40l60",
+   "signal_id": 60,
+   "symbol": "ZKSYNC_USDT",
+   "entry_time": "2025-11-05T02:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "11809",
+    "entry_usdt": "7122.00790",
+    "entry_vwap": "0.06031"
+   },
+   "hybrid": {
+    "entry_contracts": "11810",
+    "entry_usdt": "7122.611",
+    "entry_price": "0.06031"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-11-11T19:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "11809",
+      "usdt": "6183.19240",
+      "vwap": "0.05236"
+     },
+     "hybrid": {
+      "contracts": "11810",
+      "usdt": "6183.716",
+      "price": "0.05236"
+     },
+     "delta_usdt": "-0.52360",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.07950",
+   "delta_fee_and_slippage": "-0.012168360",
+   "delta_equity_before_funding": "-0.067331640"
+  },
+  {
+   "logical_id": "v40l61",
+   "signal_id": 61,
+   "symbol": "DASH_USDT",
+   "entry_time": "2025-11-06T15:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "5349",
+    "entry_usdt": "6152.4198",
+    "entry_vwap": "115.02"
+   },
+   "hybrid": {
+    "entry_contracts": "5349",
+    "entry_usdt": "6152.4198",
+    "entry_price": "115.02"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-11-08T00:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "5349",
+      "usdt": "5270.9046",
+      "vwap": "98.54"
+     },
+     "hybrid": {
+      "contracts": "5349",
+      "usdt": "5270.9046",
+      "price": "98.54"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l66",
+   "signal_id": 66,
+   "symbol": "KSM_USDT",
+   "entry_time": "2025-11-08T16:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "7192",
+    "entry_usdt": "941.4328",
+    "entry_vwap": "13.09"
+   },
+   "hybrid": {
+    "entry_contracts": "7192",
+    "entry_usdt": "941.4328",
+    "entry_price": "13.09"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-11-12T16:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "7192",
+      "usdt": "805.93552",
+      "vwap": "11.206"
+     },
+     "hybrid": {
+      "contracts": "7192",
+      "usdt": "805.895964",
+      "price": "11.20545"
+     },
+     "delta_usdt": "0.039556",
+     "exit_price_difference_ticks": "0.55"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.039556",
+   "delta_fee_and_slippage": "0.0004272048",
+   "delta_equity_before_funding": "-0.0399832048"
+  },
+  {
+   "logical_id": "v40l72",
+   "signal_id": 72,
+   "symbol": "LSK_USDT",
+   "entry_time": "2025-11-12T15:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "25261",
+    "entry_usdt": "7937.0062",
+    "entry_vwap": "0.3142"
+   },
+   "hybrid": {
+    "entry_contracts": "25263",
+    "entry_usdt": "7937.6346",
+    "entry_price": "0.3142"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-11-12T22:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "25261",
+      "usdt": "6847.75188",
+      "vwap": "0.27108"
+     },
+     "hybrid": {
+      "contracts": "25263",
+      "usdt": "6848.066673",
+      "price": "0.271071"
+     },
+     "delta_usdt": "-0.314793",
+     "exit_price_difference_ticks": "0.9"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.313607",
+   "delta_fee_and_slippage": "-0.0101864844",
+   "delta_equity_before_funding": "-0.3034205156"
+  },
+  {
+   "logical_id": "v40l73",
+   "signal_id": 73,
+   "symbol": "STRK_USDT",
+   "entry_time": "2025-11-20T09:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "13591",
+    "entry_usdt": "3460.2686",
+    "entry_vwap": "0.2546"
+   },
+   "hybrid": {
+    "entry_contracts": "13593",
+    "entry_usdt": "3460.7778",
+    "entry_price": "0.2546"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-11-21T03:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "13591",
+      "usdt": "2984.5836",
+      "vwap": "0.2196"
+     },
+     "hybrid": {
+      "contracts": "13593",
+      "usdt": "2985.0228",
+      "price": "0.2196"
+     },
+     "delta_usdt": "-0.4392",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.0700",
+   "delta_fee_and_slippage": "-0.01024272",
+   "delta_equity_before_funding": "-0.05975728"
+  },
+  {
+   "logical_id": "v40l74",
+   "signal_id": 74,
+   "symbol": "FWOG_USDT",
+   "entry_time": "2025-11-26T09:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "12823670",
+    "entry_usdt": "123.87665220",
+    "entry_vwap": "0.00966"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "123.876653",
+    "entry_price": "0.00966"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-11-28T09:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "12823670",
+      "usdt": "216.784141350",
+      "vwap": "0.016905"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "216.784142",
+      "price": "0.016905"
+     },
+     "delta_usdt": "-6.50E-7",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-1.50E-7",
+   "delta_fee_and_slippage": "-1.56600E-8",
+   "delta_equity_before_funding": "-1.343400E-7"
+  },
+  {
+   "logical_id": "v40l75",
+   "signal_id": 75,
+   "symbol": "ORCA_USDT",
+   "entry_time": "2025-11-30T00:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "479",
+    "entry_usdt": "672.037",
+    "entry_vwap": "1.403"
+   },
+   "hybrid": {
+    "entry_contracts": "479",
+    "entry_usdt": "672.037",
+    "entry_price": "1.403"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-12-01T04:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "479",
+      "usdt": "576.716",
+      "vwap": "1.204"
+     },
+     "hybrid": {
+      "contracts": "479",
+      "usdt": "576.244185",
+      "price": "1.203015"
+     },
+     "delta_usdt": "0.471815",
+     "exit_price_difference_ticks": "0.985"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.471815",
+   "delta_fee_and_slippage": "0.0050956020",
+   "delta_equity_before_funding": "-0.4769106020"
+  },
+  {
+   "logical_id": "v40l76",
+   "signal_id": 76,
+   "symbol": "LUNANEW_USDT",
+   "entry_time": "2025-12-06T19:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "62521",
+    "entry_usdt": "9000.52316",
+    "entry_vwap": "0.14396"
+   },
+   "hybrid": {
+    "entry_contracts": "62529",
+    "entry_usdt": "9001.67484",
+    "entry_price": "0.14396"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-12-07T06:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "62521",
+      "usdt": "7764.48299",
+      "vwap": "0.12419"
+     },
+     "hybrid": {
+      "contracts": "62529",
+      "usdt": "7765.47651",
+      "price": "0.12419"
+     },
+     "delta_usdt": "-0.99352",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.15816",
+   "delta_fee_and_slippage": "-0.023168160",
+   "delta_equity_before_funding": "-0.134991840"
+  },
+  {
+   "logical_id": "v40l77",
+   "signal_id": 77,
+   "symbol": "LUNANEW_USDT",
+   "entry_time": "2025-12-10T07:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "26282",
+    "entry_usdt": "3886.31934",
+    "entry_vwap": "0.14787"
+   },
+   "hybrid": {
+    "entry_contracts": "26285",
+    "entry_usdt": "3886.76295",
+    "entry_price": "0.14787"
+   },
+   "exit_events": [
+    {
+     "bar": "2025-12-16T07:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "26282",
+      "usdt": "3361.73062",
+      "vwap": "0.12791"
+     },
+     "hybrid": {
+      "contracts": "26285",
+      "usdt": "3362.11435",
+      "price": "0.12791"
+     },
+     "delta_usdt": "-0.38373",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.05988",
+   "delta_fee_and_slippage": "-0.008935272",
+   "delta_equity_before_funding": "-0.050944728"
+  },
+  {
+   "logical_id": "v40l78",
+   "signal_id": 78,
+   "symbol": "TOKEN_USDT",
+   "entry_time": "2025-12-31T01:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "60055089",
+    "entry_usdt": "292.888669053",
+    "entry_vwap": "0.004877"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "292.88867",
+    "entry_price": "0.004877"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-01-20T14:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "37090020",
+      "usdt": "153.529872437700",
+      "vwap": "0.004139385"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "153.529875",
+      "price": "0.004139385"
+     },
+     "delta_usdt": "-0.000002562300",
+     "exit_price_difference_ticks": null
+    },
+    {
+     "bar": "2026-01-20T14:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "22965069",
+      "usdt": "96.591080214",
+      "vwap": "0.004206"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "96.591078",
+      "price": "0.004206"
+     },
+     "delta_usdt": "0.000002214",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-5.98700E-7",
+   "delta_fee_and_slippage": "-1.39892400E-8",
+   "delta_equity_before_funding": "-5.847107600E-7"
+  },
+  {
+   "logical_id": "v40l79",
+   "signal_id": 79,
+   "symbol": "DASH_USDT",
+   "entry_time": "2026-01-16T12:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "10893",
+    "entry_usdt": "9483.4458",
+    "entry_vwap": "87.06"
+   },
+   "hybrid": {
+    "entry_contracts": "10894",
+    "entry_usdt": "9484.3164",
+    "entry_price": "87.06"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-01-17T09:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "10893",
+      "usdt": "8045.5698",
+      "vwap": "73.86"
+     },
+     "hybrid": {
+      "contracts": "10894",
+      "usdt": "8046.3084",
+      "price": "73.86"
+     },
+     "delta_usdt": "-0.7386",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.1320",
+   "delta_fee_and_slippage": "-0.01737936",
+   "delta_equity_before_funding": "-0.11462064"
+  },
+  {
+   "logical_id": "v40l80",
+   "signal_id": 80,
+   "symbol": "ARPA_USDT",
+   "entry_time": "2026-01-22T01:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "19192",
+    "entry_usdt": "298.62752",
+    "entry_vwap": "0.01556"
+   },
+   "hybrid": {
+    "entry_contracts": "19192",
+    "entry_usdt": "298.62752",
+    "entry_price": "0.01556"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-01-24T06:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "19192",
+      "usdt": "258.285936",
+      "vwap": "0.013458"
+     },
+     "hybrid": {
+      "contracts": "19192",
+      "usdt": "258.282098",
+      "price": "0.013457799999999999"
+     },
+     "delta_usdt": "0.003838",
+     "exit_price_difference_ticks": "0.200000000001"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.003838",
+   "delta_fee_and_slippage": "0.0000414504",
+   "delta_equity_before_funding": "-0.0038794504"
+  },
+  {
+   "logical_id": "v40l82",
+   "signal_id": 82,
+   "symbol": "PIPPIN_USDT",
+   "entry_time": "2026-02-14T07:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1721",
+    "entry_usdt": "10240.29420",
+    "entry_vwap": "0.59502"
+   },
+   "hybrid": {
+    "entry_contracts": "1722",
+    "entry_usdt": "10246.2444",
+    "entry_price": "0.59502"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-02-17T16:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1721",
+      "usdt": "8747.15460",
+      "vwap": "0.50826"
+     },
+     "hybrid": {
+      "contracts": "1722",
+      "usdt": "8752.152822",
+      "price": "0.5082551"
+     },
+     "delta_usdt": "-4.998222",
+     "exit_price_difference_ticks": "0.49"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.951978",
+   "delta_fee_and_slippage": "-0.1182429576",
+   "delta_equity_before_funding": "-0.8337350424"
+  },
+  {
+   "logical_id": "v40l83",
+   "signal_id": 83,
+   "symbol": "ORCA_USDT",
+   "entry_time": "2026-02-18T13:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "3456",
+    "entry_usdt": "4392.576",
+    "entry_vwap": "1.271"
+   },
+   "hybrid": {
+    "entry_contracts": "3457",
+    "entry_usdt": "4393.847",
+    "entry_price": "1.271"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-02-21T03:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "3206",
+      "usdt": "3529.806",
+      "vwap": "1.101"
+     },
+     "hybrid": {
+      "contracts": "3206",
+      "usdt": "3529.806",
+      "price": "1.101"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2026-02-21T04:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "250",
+      "usdt": "271.750",
+      "vwap": "1.087"
+     },
+     "hybrid": {
+      "contracts": "251",
+      "usdt": "272.837",
+      "price": "1.087"
+     },
+     "delta_usdt": "-1.087",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.184",
+   "delta_fee_and_slippage": "-0.0254664",
+   "delta_equity_before_funding": "-0.1585336"
+  },
+  {
+   "logical_id": "v40l84",
+   "signal_id": 84,
+   "symbol": "ALICE_USDT",
+   "entry_time": "2026-03-01T22:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "17037",
+    "entry_usdt": "252.1476",
+    "entry_vwap": "0.148"
+   },
+   "hybrid": {
+    "entry_contracts": "17037",
+    "entry_usdt": "252.1476",
+    "entry_price": "0.148"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-03-05T02:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "12232",
+      "usdt": "156.20264",
+      "vwap": "0.1277"
+     },
+     "hybrid": {
+      "contracts": "12238",
+      "usdt": "156.205832",
+      "price": "0.12764000000000003"
+     },
+     "delta_usdt": "-0.003192",
+     "exit_price_difference_ticks": "0.5999999999997"
+    },
+    {
+     "bar": "2026-03-05T02:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "4805",
+      "usdt": "61.45595",
+      "vwap": "0.1279"
+     },
+     "hybrid": {
+      "contracts": "4799",
+      "usdt": "61.37921",
+      "price": "0.1279"
+     },
+     "delta_usdt": "0.07674",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.073548",
+   "delta_fee_and_slippage": "0.0007943184",
+   "delta_equity_before_funding": "-0.0743423184"
+  },
+  {
+   "logical_id": "v40l85",
+   "signal_id": 85,
+   "symbol": "ARCSOL_USDT",
+   "entry_time": "2026-03-02T13:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "2783",
+    "entry_usdt": "1494.74930",
+    "entry_vwap": "0.05371"
+   },
+   "hybrid": {
+    "entry_contracts": "2783",
+    "entry_usdt": "1494.7493",
+    "entry_price": "0.05371"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-03-03T08:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "2783",
+      "usdt": "1238.4350",
+      "vwap": "0.0445"
+     },
+     "hybrid": {
+      "contracts": "2783",
+      "usdt": "1238.435",
+      "price": "0.0445"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l86",
+   "signal_id": 86,
+   "symbol": "DEGO_USDT",
+   "entry_time": "2026-03-14T15:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": false,
+   "application": {
+    "entry_contracts": "637464400",
+    "entry_usdt": "654.9309245600",
+    "entry_vwap": "1.0274"
+   },
+   "hybrid": {
+    "entry_contracts": null,
+    "entry_usdt": "654.930925",
+    "entry_price": "1.0274"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-03-15T08:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "637464400",
+      "usdt": "566.8970909200",
+      "vwap": "0.8893"
+     },
+     "hybrid": {
+      "contracts": "0",
+      "usdt": "566.897091",
+      "price": "0.8893"
+     },
+     "delta_usdt": "-8.00E-8",
+     "exit_price_difference_ticks": null
+    }
+   ],
+   "category": "synthetic_micro_lot_passthrough",
+   "delta_gross_pnl": "-3.600E-7",
+   "delta_fee_and_slippage": "-5.61600E-9",
+   "delta_equity_before_funding": "-3.5438400E-7"
+  },
+  {
+   "logical_id": "v40l87",
+   "signal_id": 87,
+   "symbol": "PEAQ_USDT",
+   "entry_time": "2026-03-25T03:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "990",
+    "entry_usdt": "189.88200",
+    "entry_vwap": "0.01918"
+   },
+   "hybrid": {
+    "entry_contracts": "990",
+    "entry_usdt": "189.882",
+    "entry_price": "0.01918"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-03-27T04:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "801",
+      "usdt": "131.28390",
+      "vwap": "0.01639"
+     },
+     "hybrid": {
+      "contracts": "801",
+      "usdt": "131.251059",
+      "price": "0.0163859"
+     },
+     "delta_usdt": "0.032841",
+     "exit_price_difference_ticks": "0.41"
+    },
+    {
+     "bar": "2026-03-27T04:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "189",
+      "usdt": "30.9960",
+      "vwap": "0.0164"
+     },
+     "hybrid": {
+      "contracts": "189",
+      "usdt": "30.996",
+      "price": "0.0164"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.032841",
+   "delta_fee_and_slippage": "0.0003546828",
+   "delta_equity_before_funding": "-0.0331956828"
+  },
+  {
+   "logical_id": "v40l88",
+   "signal_id": 88,
+   "symbol": "ONT_USDT",
+   "entry_time": "2026-04-02T00:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "11030",
+    "entry_usdt": "1225.4330",
+    "entry_vwap": "0.1111"
+   },
+   "hybrid": {
+    "entry_contracts": "11030",
+    "entry_usdt": "1225.433",
+    "entry_price": "0.1111"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-04-04T13:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "11030",
+      "usdt": "1061.0860",
+      "vwap": "0.0962"
+     },
+     "hybrid": {
+      "contracts": "11030",
+      "usdt": "1061.086",
+      "price": "0.0962"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l89",
+   "signal_id": 89,
+   "symbol": "CTSI_USDT",
+   "entry_time": "2026-04-05T02:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "9062",
+    "entry_usdt": "360.93946",
+    "entry_vwap": "0.03983"
+   },
+   "hybrid": {
+    "entry_contracts": "9062",
+    "entry_usdt": "360.93946",
+    "entry_price": "0.03983"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-04-06T03:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "7088",
+      "usdt": "243.18928",
+      "vwap": "0.03431"
+     },
+     "hybrid": {
+      "contracts": "7088",
+      "usdt": "243.18928",
+      "price": "0.03431"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2026-04-06T04:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "1974",
+      "usdt": "68.71494",
+      "vwap": "0.03481"
+     },
+     "hybrid": {
+      "contracts": "1974",
+      "usdt": "68.71494",
+      "price": "0.03481"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l90",
+   "signal_id": 90,
+   "symbol": "SIREN_USDT",
+   "entry_time": "2026-04-07T04:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1499",
+    "entry_usdt": "8893.41710",
+    "entry_vwap": "0.59329"
+   },
+   "hybrid": {
+    "entry_contracts": "1499",
+    "entry_usdt": "8893.4171",
+    "entry_price": "0.59329"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-04-08T04:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1499",
+      "usdt": "6547.03240",
+      "vwap": "0.43676"
+     },
+     "hybrid": {
+      "contracts": "1499",
+      "usdt": "6547.0324",
+      "price": "0.43676"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l92",
+   "signal_id": 92,
+   "symbol": "SIREN_USDT",
+   "entry_time": "2026-04-11T13:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "774",
+    "entry_usdt": "6257.17080",
+    "entry_vwap": "0.80842"
+   },
+   "hybrid": {
+    "entry_contracts": "774",
+    "entry_usdt": "6257.1708",
+    "entry_price": "0.80842"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-04-11T23:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "774",
+      "usdt": "5292.99900",
+      "vwap": "0.68385"
+     },
+     "hybrid": {
+      "contracts": "774",
+      "usdt": "5292.999",
+      "price": "0.68385"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l93",
+   "signal_id": 93,
+   "symbol": "BAN_USDT",
+   "entry_time": "2026-04-13T13:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "368",
+    "entry_usdt": "296.31360",
+    "entry_vwap": "0.08052"
+   },
+   "hybrid": {
+    "entry_contracts": "368",
+    "entry_usdt": "296.3136",
+    "entry_price": "0.08052"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-04-19T03:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "368",
+      "usdt": "249.79840",
+      "vwap": "0.06788"
+     },
+     "hybrid": {
+      "contracts": "368",
+      "usdt": "249.771168",
+      "price": "0.0678726"
+     },
+     "delta_usdt": "0.027232",
+     "exit_price_difference_ticks": "0.74"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.027232",
+   "delta_fee_and_slippage": "0.0002941056",
+   "delta_equity_before_funding": "-0.0275261056"
+  },
+  {
+   "logical_id": "v40l95",
+   "signal_id": 95,
+   "symbol": "PIPPIN_USDT",
+   "entry_time": "2026-04-17T07:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "20404",
+    "entry_usdt": "7135.27880",
+    "entry_vwap": "0.03497"
+   },
+   "hybrid": {
+    "entry_contracts": "20404",
+    "entry_usdt": "7135.2788",
+    "entry_price": "0.03497"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-04-18T00:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "20404",
+      "usdt": "6453.78520",
+      "vwap": "0.03163"
+     },
+     "hybrid": {
+      "contracts": "20404",
+      "usdt": "6453.7852",
+      "price": "0.03163"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l96",
+   "signal_id": 96,
+   "symbol": "MOVR_USDT",
+   "entry_time": "2026-04-26T08:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "204",
+    "entry_usdt": "467.16",
+    "entry_vwap": "2.29"
+   },
+   "hybrid": {
+    "entry_contracts": "204",
+    "entry_usdt": "467.16",
+    "entry_price": "2.29"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-05-24T22:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "204",
+      "usdt": "402.7980",
+      "vwap": "1.9745"
+     },
+     "hybrid": {
+      "contracts": "204",
+      "usdt": "402.7878",
+      "price": "1.97445"
+     },
+     "delta_usdt": "0.0102",
+     "exit_price_difference_ticks": "0.5"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.0102",
+   "delta_fee_and_slippage": "0.00011016",
+   "delta_equity_before_funding": "-0.01031016"
+  },
+  {
+   "logical_id": "v40l97",
+   "signal_id": 97,
+   "symbol": "AIOT_USDT",
+   "entry_time": "2026-04-27T08:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1325",
+    "entry_usdt": "989.90750",
+    "entry_vwap": "0.07471"
+   },
+   "hybrid": {
+    "entry_contracts": "1325",
+    "entry_usdt": "989.9075",
+    "entry_price": "0.07471"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-04-27T10:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1325",
+      "usdt": "837.93000",
+      "vwap": "0.06324"
+     },
+     "hybrid": {
+      "contracts": "1325",
+      "usdt": "837.93",
+      "price": "0.06324"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l100",
+   "signal_id": 100,
+   "symbol": "ORCA_USDT",
+   "entry_time": "2026-05-02T14:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "954",
+    "entry_usdt": "2033.928",
+    "entry_vwap": "2.132"
+   },
+   "hybrid": {
+    "entry_contracts": "954",
+    "entry_usdt": "2033.928",
+    "entry_price": "2.132"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-05-04T21:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "468",
+      "usdt": "857.376",
+      "vwap": "1.832"
+     },
+     "hybrid": {
+      "contracts": "468",
+      "usdt": "857.376",
+      "price": "1.832"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2026-05-04T22:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "432",
+      "usdt": "796.176",
+      "vwap": "1.843"
+     },
+     "hybrid": {
+      "contracts": "432",
+      "usdt": "796.176",
+      "price": "1.843"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2026-05-04T22:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "54",
+      "usdt": "98.442",
+      "vwap": "1.823"
+     },
+     "hybrid": {
+      "contracts": "54",
+      "usdt": "98.442",
+      "price": "1.823"
+     },
+     "delta_usdt": "0.000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000",
+   "delta_fee_and_slippage": "0E-7",
+   "delta_equity_before_funding": "0E-7"
+  },
+  {
+   "logical_id": "v40l101",
+   "signal_id": 101,
+   "symbol": "BR_USDT",
+   "entry_time": "2026-05-03T10:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "449",
+    "entry_usdt": "827.59680",
+    "entry_vwap": "0.18432"
+   },
+   "hybrid": {
+    "entry_contracts": "449",
+    "entry_usdt": "827.5968",
+    "entry_price": "0.18432"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-05-06T14:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "384",
+      "usdt": "617.8560",
+      "vwap": "0.1609"
+     },
+     "hybrid": {
+      "contracts": "384",
+      "usdt": "617.856",
+      "price": "0.1609"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2026-05-06T15:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "65",
+      "usdt": "103.49950",
+      "vwap": "0.15923"
+     },
+     "hybrid": {
+      "contracts": "65",
+      "usdt": "103.4995",
+      "price": "0.15923"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0.0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l103",
+   "signal_id": 103,
+   "symbol": "SIREN_USDT",
+   "entry_time": "2026-05-08T21:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "463",
+    "entry_usdt": "5393.4870",
+    "entry_vwap": "1.1649"
+   },
+   "hybrid": {
+    "entry_contracts": "463",
+    "entry_usdt": "5393.487",
+    "entry_price": "1.1649"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-05-13T21:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "463",
+      "usdt": "5249.4940",
+      "vwap": "1.1338"
+     },
+     "hybrid": {
+      "contracts": "463",
+      "usdt": "5249.494",
+      "price": "1.1338"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l104",
+   "signal_id": 104,
+   "symbol": "IO_USDT",
+   "entry_time": "2026-05-09T04:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1964",
+    "entry_usdt": "328.5772",
+    "entry_vwap": "0.1673"
+   },
+   "hybrid": {
+    "entry_contracts": "1964",
+    "entry_usdt": "328.5772",
+    "entry_price": "0.1673"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-05-13T14:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1964",
+      "usdt": "281.2448",
+      "vwap": "0.1432"
+     },
+     "hybrid": {
+      "contracts": "1964",
+      "usdt": "281.120086",
+      "price": "0.14313650000000003"
+     },
+     "delta_usdt": "0.124714",
+     "exit_price_difference_ticks": "0.6349999999997"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.124714",
+   "delta_fee_and_slippage": "0.0013469112",
+   "delta_equity_before_funding": "-0.1260609112"
+  },
+  {
+   "logical_id": "v40l108",
+   "signal_id": 108,
+   "symbol": "BABY_USDT",
+   "entry_time": "2026-06-08T04:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "4927",
+    "entry_usdt": "809.50610",
+    "entry_vwap": "0.01643"
+   },
+   "hybrid": {
+    "entry_contracts": "4927",
+    "entry_usdt": "809.5061",
+    "entry_price": "0.01643"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-06-12T07:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "3346",
+      "usdt": "469.44380",
+      "vwap": "0.01403"
+     },
+     "hybrid": {
+      "contracts": "3348",
+      "usdt": "469.461582",
+      "price": "0.01402215"
+     },
+     "delta_usdt": "-0.017782",
+     "exit_price_difference_ticks": "0.785"
+    },
+    {
+     "bar": "2026-06-12T07:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "1188",
+      "usdt": "166.43880",
+      "vwap": "0.01401"
+     },
+     "hybrid": {
+      "contracts": "1188",
+      "usdt": "166.4388",
+      "price": "0.01401"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2026-06-12T08:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "393",
+      "usdt": "55.49160",
+      "vwap": "0.01412"
+     },
+     "hybrid": {
+      "contracts": "391",
+      "usdt": "55.2092",
+      "price": "0.01412"
+     },
+     "delta_usdt": "0.28240",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.264618",
+   "delta_fee_and_slippage": "0.0028578744",
+   "delta_equity_before_funding": "-0.2674758744"
+  },
+  {
+   "logical_id": "v40l112",
+   "signal_id": 112,
+   "symbol": "SYN_USDT",
+   "entry_time": "2026-06-15T19:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "2767",
+    "entry_usdt": "129.79997",
+    "entry_vwap": "0.04691"
+   },
+   "hybrid": {
+    "entry_contracts": "2767",
+    "entry_usdt": "129.79997",
+    "entry_price": "0.04691"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-06-17T19:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "2767",
+      "usdt": "227.1707",
+      "vwap": "0.0821"
+     },
+     "hybrid": {
+      "contracts": "2767",
+      "usdt": "227.149947",
+      "price": "0.0820925"
+     },
+     "delta_usdt": "0.020753",
+     "exit_price_difference_ticks": "0.075"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.020753",
+   "delta_fee_and_slippage": "0.0002241324",
+   "delta_equity_before_funding": "-0.0209771324"
+  },
+  {
+   "logical_id": "v40l113",
+   "signal_id": 113,
+   "symbol": "AGT_USDT",
+   "entry_time": "2026-06-20T07:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "160",
+    "entry_usdt": "455.760000",
+    "entry_vwap": "0.028485"
+   },
+   "hybrid": {
+    "entry_contracts": "160",
+    "entry_usdt": "455.76",
+    "entry_price": "0.028485"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-06-20T08:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "160",
+      "usdt": "389.44000",
+      "vwap": "0.02434"
+     },
+     "hybrid": {
+      "contracts": "160",
+      "usdt": "389.3668",
+      "price": "0.024335424999999997"
+     },
+     "delta_usdt": "0.07320",
+     "exit_price_difference_ticks": "0.4575000000003"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.073200",
+   "delta_fee_and_slippage": "0.0007905600",
+   "delta_equity_before_funding": "-0.0739905600"
+  },
+  {
+   "logical_id": "v40l115",
+   "signal_id": 115,
+   "symbol": "HEI_USDT",
+   "entry_time": "2026-06-25T21:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "5732",
+    "entry_usdt": "938.3284",
+    "entry_vwap": "0.1637"
+   },
+   "hybrid": {
+    "entry_contracts": "5732",
+    "entry_usdt": "938.3284",
+    "entry_price": "0.1637"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-06-27T02:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "5732",
+      "usdt": "796.1748",
+      "vwap": "0.1389"
+     },
+     "hybrid": {
+      "contracts": "5732",
+      "usdt": "795.707642",
+      "price": "0.1388185"
+     },
+     "delta_usdt": "0.467158",
+     "exit_price_difference_ticks": "0.815"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.467158",
+   "delta_fee_and_slippage": "0.0050453064",
+   "delta_equity_before_funding": "-0.4722033064"
+  },
+  {
+   "logical_id": "v40l116",
+   "signal_id": 116,
+   "symbol": "IDOL_USDT",
+   "entry_time": "2026-06-25T21:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "76",
+    "entry_usdt": "186.50400",
+    "entry_vwap": "0.02454"
+   },
+   "hybrid": {
+    "entry_contracts": "76",
+    "entry_usdt": "186.504",
+    "entry_price": "0.02454"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-06-29T08:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "76",
+      "usdt": "153.5200",
+      "vwap": "0.0202"
+     },
+     "hybrid": {
+      "contracts": "76",
+      "usdt": "153.52",
+      "price": "0.0202"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l117",
+   "signal_id": 117,
+   "symbol": "H_USDT",
+   "entry_time": "2026-07-01T00:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "62919",
+    "entry_usdt": "5319.80145",
+    "entry_vwap": "0.08455"
+   },
+   "hybrid": {
+    "entry_contracts": "62919",
+    "entry_usdt": "5319.80145",
+    "entry_price": "0.08455"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-07-01T07:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "62919",
+      "usdt": "4538.34747",
+      "vwap": "0.07213"
+     },
+     "hybrid": {
+      "contracts": "62919",
+      "usdt": "4537.891307",
+      "price": "0.07212275"
+     },
+     "delta_usdt": "0.456163",
+     "exit_price_difference_ticks": "0.725"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.456163",
+   "delta_fee_and_slippage": "0.0049265604",
+   "delta_equity_before_funding": "-0.4610895604"
+  },
+  {
+   "logical_id": "v40l120",
+   "signal_id": 120,
+   "symbol": "TLM_USDT",
+   "entry_time": "2026-07-21T22:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "462068",
+    "entry_usdt": "812.315544",
+    "entry_vwap": "0.001758"
+   },
+   "hybrid": {
+    "entry_contracts": "462068",
+    "entry_usdt": "812.315544",
+    "entry_price": "0.001758"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-07-30T09:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "204732",
+      "usdt": "310.987908",
+      "vwap": "0.001519"
+     },
+     "hybrid": {
+      "contracts": "204760",
+      "usdt": "310.98744",
+      "price": "0.00151879"
+     },
+     "delta_usdt": "0.000468",
+     "exit_price_difference_ticks": "0.21"
+    },
+    {
+     "bar": "2026-07-30T09:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "118285",
+      "usdt": "180.148055",
+      "vwap": "0.001523"
+     },
+     "hybrid": {
+      "contracts": "118285",
+      "usdt": "180.148055",
+      "price": "0.001523"
+     },
+     "delta_usdt": "0.000000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2026-07-30T10:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "139051",
+      "usdt": "212.887081",
+      "vwap": "0.001531"
+     },
+     "hybrid": {
+      "contracts": "139023",
+      "usdt": "212.844213",
+      "price": "0.001531"
+     },
+     "delta_usdt": "0.042868",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.043336",
+   "delta_fee_and_slippage": "0.0004680288",
+   "delta_equity_before_funding": "-0.0438040288"
+  },
+  {
+   "logical_id": "v40l121",
+   "signal_id": 121,
+   "symbol": "ERA_USDT",
+   "entry_time": "2026-07-22T16:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "17501",
+    "entry_usdt": "1656.29464",
+    "entry_vwap": "0.09464"
+   },
+   "hybrid": {
+    "entry_contracts": "17501",
+    "entry_usdt": "1656.29464",
+    "entry_price": "0.09464"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-07-26T03:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "4361",
+      "usdt": "351.9327",
+      "vwap": "0.0807"
+     },
+     "hybrid": {
+      "contracts": "4362",
+      "usdt": "351.983738",
+      "price": "0.08069319999999999"
+     },
+     "delta_usdt": "-0.051038",
+     "exit_price_difference_ticks": "0.680000000001"
+    },
+    {
+     "bar": "2026-07-26T03:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "11694",
+      "usdt": "928.15278",
+      "vwap": "0.07937"
+     },
+     "hybrid": {
+      "contracts": "11694",
+      "usdt": "928.15278",
+      "price": "0.07937"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    },
+    {
+     "bar": "2026-07-26T04:00:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "1446",
+      "usdt": "114.32076",
+      "vwap": "0.07906"
+     },
+     "hybrid": {
+      "contracts": "1445",
+      "usdt": "114.2417",
+      "price": "0.07906"
+     },
+     "delta_usdt": "0.07906",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.028022",
+   "delta_fee_and_slippage": "0.0003026376",
+   "delta_equity_before_funding": "-0.0283246376"
+  },
+  {
+   "logical_id": "v40l122",
+   "signal_id": 122,
+   "symbol": "1000RATS_USDT",
+   "entry_time": "2026-08-03T20:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1928",
+    "entry_usdt": "12420.17600",
+    "entry_vwap": "0.06442"
+   },
+   "hybrid": {
+    "entry_contracts": "1928",
+    "entry_usdt": "12420.176",
+    "entry_price": "0.06442"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-08-03T22:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1928",
+      "usdt": "11072.50400",
+      "vwap": "0.05743"
+     },
+     "hybrid": {
+      "contracts": "1928",
+      "usdt": "11072.504",
+      "price": "0.05743"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l123",
+   "signal_id": 123,
+   "symbol": "SKYAI_USDT",
+   "entry_time": "2026-08-05T05:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "10504",
+    "entry_usdt": "5935.81040",
+    "entry_vwap": "0.05651"
+   },
+   "hybrid": {
+    "entry_contracts": "10506",
+    "entry_usdt": "5936.9406",
+    "entry_price": "0.05651"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-08-06T20:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "10504",
+      "usdt": "10388.4560",
+      "vwap": "0.0989"
+     },
+     "hybrid": {
+      "contracts": "10506",
+      "usdt": "10389.64605",
+      "price": "0.0988925"
+     },
+     "delta_usdt": "-1.19005",
+     "exit_price_difference_ticks": "0.75"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "0.05985",
+   "delta_fee_and_slippage": "-0.025058700",
+   "delta_equity_before_funding": "0.084908700"
+  },
+  {
+   "logical_id": "v40l124",
+   "signal_id": 124,
+   "symbol": "BICO_USDT",
+   "entry_time": "2026-08-05T10:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "258896",
+    "entry_usdt": "6027.09888",
+    "entry_vwap": "0.02328"
+   },
+   "hybrid": {
+    "entry_contracts": "258944",
+    "entry_usdt": "6028.21632",
+    "entry_price": "0.02328"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-08-06T16:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "258896",
+      "usdt": "10547.42304",
+      "vwap": "0.04074"
+     },
+     "hybrid": {
+      "contracts": "258944",
+      "usdt": "10549.37856",
+      "price": "0.04074"
+     },
+     "delta_usdt": "-1.95552",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "0.83808",
+   "delta_fee_and_slippage": "-0.033187968",
+   "delta_equity_before_funding": "0.871267968"
+  },
+  {
+   "logical_id": "v40l125",
+   "signal_id": 125,
+   "symbol": "SQD_USDT",
+   "entry_time": "2026-08-12T00:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "600",
+    "entry_usdt": "298.08000",
+    "entry_vwap": "0.04968"
+   },
+   "hybrid": {
+    "entry_contracts": "600",
+    "entry_usdt": "298.08",
+    "entry_price": "0.04968"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-08-15T00:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "512",
+      "usdt": "218.36800",
+      "vwap": "0.04265"
+     },
+     "hybrid": {
+      "contracts": "512",
+      "usdt": "218.359808",
+      "price": "0.0426484"
+     },
+     "delta_usdt": "0.008192",
+     "exit_price_difference_ticks": "0.16"
+    },
+    {
+     "bar": "2026-08-15T00:30:00+00:00",
+     "kind": "delayed_exit",
+     "application": {
+      "contracts": "88",
+      "usdt": "37.50560",
+      "vwap": "0.04262"
+     },
+     "hybrid": {
+      "contracts": "88",
+      "usdt": "37.5056",
+      "price": "0.04262"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.008192",
+   "delta_fee_and_slippage": "0.0000884736",
+   "delta_equity_before_funding": "-0.0082804736"
+  },
+  {
+   "logical_id": "v40l126",
+   "signal_id": 126,
+   "symbol": "VELVET_USDT",
+   "entry_time": "2026-08-13T19:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "817",
+    "entry_usdt": "5719.0",
+    "entry_vwap": "0.7"
+   },
+   "hybrid": {
+    "entry_contracts": "817",
+    "entry_usdt": "5719.0",
+    "entry_price": "0.7"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-08-14T05:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "817",
+      "usdt": "7603.0020",
+      "vwap": "0.9306"
+     },
+     "hybrid": {
+      "contracts": "817",
+      "usdt": "7603.002",
+      "price": "0.9306"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0E+1"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l127",
+   "signal_id": 127,
+   "symbol": "AIO_USDT",
+   "entry_time": "2026-08-16T11:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "2657",
+    "entry_usdt": "1626.0840",
+    "entry_vwap": "0.0612"
+   },
+   "hybrid": {
+    "entry_contracts": "2657",
+    "entry_usdt": "1626.084",
+    "entry_price": "0.0612"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-08-17T22:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "2657",
+      "usdt": "1356.39850",
+      "vwap": "0.05105"
+     },
+     "hybrid": {
+      "contracts": "2657",
+      "usdt": "1356.29222",
+      "price": "0.051046"
+     },
+     "delta_usdt": "0.10628",
+     "exit_price_difference_ticks": "0.4"
+    }
+   ],
+   "category": "sub_tick_exit_price_rounding_only",
+   "delta_gross_pnl": "-0.10628",
+   "delta_fee_and_slippage": "0.001147824",
+   "delta_equity_before_funding": "-0.107427824"
+  },
+  {
+   "logical_id": "v40l129",
+   "signal_id": 129,
+   "symbol": "GPS_USDT",
+   "entry_time": "2026-08-18T16:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "45336",
+    "entry_usdt": "7922.012640",
+    "entry_vwap": "0.017474"
+   },
+   "hybrid": {
+    "entry_contracts": "45349",
+    "entry_usdt": "7924.28426",
+    "entry_price": "0.017474"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-08-19T02:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "45336",
+      "usdt": "6618.602640",
+      "vwap": "0.014599"
+     },
+     "hybrid": {
+      "contracts": "45349",
+      "usdt": "6620.50051",
+      "price": "0.014599"
+     },
+     "delta_usdt": "-1.897870",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.373750",
+   "delta_fee_and_slippage": "-0.0450304920",
+   "delta_equity_before_funding": "-0.3287195080"
+  },
+  {
+   "logical_id": "v40l132",
+   "signal_id": 132,
+   "symbol": "BMT_USDT",
+   "entry_time": "2026-08-28T16:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "4415",
+    "entry_usdt": "1001.76350",
+    "entry_vwap": "0.02269"
+   },
+   "hybrid": {
+    "entry_contracts": "4415",
+    "entry_usdt": "1001.7635",
+    "entry_price": "0.02269"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-09-02T04:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "4415",
+      "usdt": "857.83450",
+      "vwap": "0.01943"
+     },
+     "hybrid": {
+      "contracts": "4415",
+      "usdt": "857.8345",
+      "price": "0.01943"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l133",
+   "signal_id": 133,
+   "symbol": "FLOCK_USDT",
+   "entry_time": "2026-09-06T14:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "12547",
+    "entry_usdt": "914.04895",
+    "entry_vwap": "0.07285"
+   },
+   "hybrid": {
+    "entry_contracts": "12547",
+    "entry_usdt": "914.04895",
+    "entry_price": "0.07285"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-09-07T15:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "12547",
+      "usdt": "818.69175",
+      "vwap": "0.06525"
+     },
+     "hybrid": {
+      "contracts": "12547",
+      "usdt": "818.69175",
+      "price": "0.06525"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l134",
+   "signal_id": 134,
+   "symbol": "B_USDT",
+   "entry_time": "2026-09-07T14:00:00+00:00",
+   "state": "OPEN",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "111",
+    "entry_usdt": "199.9110",
+    "entry_vwap": "0.1801",
+    "open_unrealized": "-28.6380",
+    "open_contracts": "111"
+   },
+   "hybrid": {
+    "entry_contracts": "111",
+    "entry_usdt": "199.911",
+    "entry_price": "0.1801",
+    "open_unrealized": "-28.6380",
+    "open_contracts": "111"
+   },
+   "exit_events": [],
+   "open_mark": "0.2059",
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l135",
+   "signal_id": 135,
+   "symbol": "BULLA_USDT",
+   "entry_time": "2026-09-08T06:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1484",
+    "entry_usdt": "1156.228920",
+    "entry_vwap": "0.077913"
+   },
+   "hybrid": {
+    "entry_contracts": "1484",
+    "entry_usdt": "1156.22892",
+    "entry_price": "0.077913"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-09-16T03:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1484",
+      "usdt": "1040.551120",
+      "vwap": "0.070118"
+     },
+     "hybrid": {
+      "contracts": "1484",
+      "usdt": "1040.55112",
+      "price": "0.070118"
+     },
+     "delta_usdt": "0.000000",
+     "exit_price_difference_ticks": "0.0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.000000",
+   "delta_fee_and_slippage": "0E-10",
+   "delta_equity_before_funding": "0E-10"
+  },
+  {
+   "logical_id": "v40l136",
+   "signal_id": 136,
+   "symbol": "VVV_USDT",
+   "entry_time": "2026-09-11T16:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1396",
+    "entry_usdt": "3519.5952",
+    "entry_vwap": "25.212"
+   },
+   "hybrid": {
+    "entry_contracts": "1397",
+    "entry_usdt": "3522.1164",
+    "entry_price": "25.212"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-09-13T13:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "1396",
+      "usdt": "3031.2744",
+      "vwap": "21.714"
+     },
+     "hybrid": {
+      "contracts": "1397",
+      "usdt": "3033.314482",
+      "price": "21.713060000000002"
+     },
+     "delta_usdt": "-2.040082",
+     "exit_price_difference_ticks": "0.939999999998"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.481118",
+   "delta_fee_and_slippage": "-0.0492618456",
+   "delta_equity_before_funding": "-0.4318561544"
+  },
+  {
+   "logical_id": "v40l138",
+   "signal_id": 138,
+   "symbol": "ARK_USDT",
+   "entry_time": "2026-09-15T00:00:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "187",
+    "entry_usdt": "313.2250",
+    "entry_vwap": "0.1675"
+   },
+   "hybrid": {
+    "entry_contracts": "187",
+    "entry_usdt": "313.225",
+    "entry_price": "0.1675"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-09-15T12:30:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "187",
+      "usdt": "278.4430",
+      "vwap": "0.1489"
+     },
+     "hybrid": {
+      "contracts": "187",
+      "usdt": "278.443",
+      "price": "0.1489"
+     },
+     "delta_usdt": "0.0000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.0000",
+   "delta_fee_and_slippage": "0E-8",
+   "delta_equity_before_funding": "0E-8"
+  },
+  {
+   "logical_id": "v40l139",
+   "signal_id": 139,
+   "symbol": "BR_USDT",
+   "entry_time": "2026-09-18T21:30:00+00:00",
+   "state": "OPEN",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "598",
+    "entry_usdt": "5313.46920",
+    "entry_vwap": "0.88854",
+    "open_unrealized": "-591.06320",
+    "open_contracts": "598"
+   },
+   "hybrid": {
+    "entry_contracts": "598",
+    "entry_usdt": "5313.4692",
+    "entry_price": "0.88854",
+    "open_unrealized": "-591.06320",
+    "open_contracts": "598"
+   },
+   "exit_events": [],
+   "open_mark": "0.98738",
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l141",
+   "signal_id": 141,
+   "symbol": "STRK_USDT",
+   "entry_time": "2026-09-21T02:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "27967",
+    "entry_usdt": "1349.40775",
+    "entry_vwap": "0.04825"
+   },
+   "hybrid": {
+    "entry_contracts": "27967",
+    "entry_usdt": "1349.40775",
+    "entry_price": "0.04825"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-09-22T15:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "27967",
+      "usdt": "1165.66456",
+      "vwap": "0.04168"
+     },
+     "hybrid": {
+      "contracts": "27967",
+      "usdt": "1165.66456",
+      "price": "0.04168"
+     },
+     "delta_usdt": "0.00000",
+     "exit_price_difference_ticks": "0"
+    }
+   ],
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l142",
+   "signal_id": 142,
+   "symbol": "MYX_USDT",
+   "entry_time": "2026-09-21T03:00:00+00:00",
+   "state": "OPEN",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "1312",
+    "entry_usdt": "1030.05120",
+    "entry_vwap": "0.07851",
+    "open_unrealized": "-86.72320",
+    "open_contracts": "1312"
+   },
+   "hybrid": {
+    "entry_contracts": "1312",
+    "entry_usdt": "1030.0512",
+    "entry_price": "0.07851",
+    "open_unrealized": "-86.72320",
+    "open_contracts": "1312"
+   },
+   "exit_events": [],
+   "open_mark": "0.08512",
+   "category": "exact_fill_parity",
+   "delta_gross_pnl": "0.00000",
+   "delta_fee_and_slippage": "0E-9",
+   "delta_equity_before_funding": "0E-9"
+  },
+  {
+   "logical_id": "v40l146",
+   "signal_id": 146,
+   "symbol": "LSK_USDT",
+   "entry_time": "2026-09-24T22:30:00+00:00",
+   "state": "CLOSED",
+   "known_current_contract_spec": true,
+   "application": {
+    "entry_contracts": "8086",
+    "entry_usdt": "3469.37916",
+    "entry_vwap": "0.42906"
+   },
+   "hybrid": {
+    "entry_contracts": "8089",
+    "entry_usdt": "3470.66634",
+    "entry_price": "0.42906"
+   },
+   "exit_events": [
+    {
+     "bar": "2026-09-25T02:00:00+00:00",
+     "kind": "normal_exit",
+     "application": {
+      "contracts": "8086",
+      "usdt": "2975.80972",
+      "vwap": "0.36802"
+     },
+     "hybrid": {
+      "contracts": "8089",
+      "usdt": "2976.875762",
+      "price": "0.3680153"
+     },
+     "delta_usdt": "-1.066042",
+     "exit_price_difference_ticks": "0.47"
+    }
+   ],
+   "category": "integer_contract_quantity_rounding",
+   "delta_gross_pnl": "-0.221138",
+   "delta_fee_and_slippage": "-0.0254147976",
+   "delta_equity_before_funding": "-0.1957232024"
+  }
+ ],
+ "notes": [
+  "The 67 event-level quantity differences occur in 32 positions: 22 current-spec integer-contract positions and 10 synthetic micro-lot passthrough positions.",
+  "A further 27 positions have identical contract quantities but nonzero USDT differences caused solely by sub-tick exit-price rounding; they are included because they also affect final equity.",
+  "All three end-of-window open positions have identical application/HYBRID remaining contracts, entry VWAP and marks, so open unrealized PnL contributes zero to the gap.",
+  "Funding is a measured aggregate over 2536 application settlements versus HYBRID funding_net. The pinned HYBRID outputs do not include a per-settlement funding ledger, so this line is exact in total but not decomposed per position here.",
+  "The residual is sub-0.00001 USDT and is consistent with six-decimal HYBRID CSV notional/price rounding and the final-equity snapshot precision; it is not a strategy decision mismatch.",
+  "Fee/slippage sign convention: delta_fee_and_slippage is application minus HYBRID. It enters equity with a minus sign, so the negative total fee delta offsets gross PnL by +0.3882678586902 USDT; delta_equity_before_funding = delta_gross_pnl - delta_fee.",
+  "This reconciliation explains engineering differences in a non-executing historical venue. It is not live venue certification and does not authorize an artifact or order."
+ ]
+}

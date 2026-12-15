@@ -1,0 +1,838 @@
+{
+  "scenario": "V32_VOL30_SKIP_H4_S100_CAP5_V39_HYBRID capital 2000",
+  "window": [
+    "2023-02-03T02:30:00+00:00",
+    "2026-09-25T08:30:00+00:00"
+  ],
+  "bars_driven": 22260,
+  "application_cycles": 22433,
+  "seconds": 845,
+  "halted": null,
+  "statuses": {
+    "V40_APP_ENTRY_OPENED": 108,
+    "V40_APP_WAIT_GENUINE_STAGE2": 21349,
+    "V40_APP_FOUR_SLOTS_OCCUPIED": 952,
+    "V40_APP_VOL30_SKIP": 24
+  },
+  "candidate_decisions": {
+    "candidates": 146,
+    "entries": 108,
+    "vol30_skips": 24,
+    "capacity_rejections": 12,
+    "duplicate_rejections": 2,
+    "unexplained_reference_rejections": 0
+  },
+  "entries": {
+    "application": 108,
+    "hybrid": 108
+  },
+  "closed_positions": {
+    "application": 105,
+    "hybrid": 105
+  },
+  "exit_bars": {
+    "application": 128,
+    "hybrid": 128
+  },
+  "partial_exits": {
+    "application": 23,
+    "hybrid": 23
+  },
+  "delayed_exits": {
+    "application_completed": 16,
+    "hybrid_completed": 16,
+    "application_max_delay_bars": 3,
+    "hybrid_max_delay_bars": 3,
+    "application_pending": 0,
+    "hybrid_pending": 0
+  },
+  "fills_by_kind": {
+    "entry": 132,
+    "app_exit": 100,
+    "native_stop": 49
+  },
+  "native_stop_fills_journaled": {
+    "rows": 52,
+    "filled": 49
+  },
+  "bar_liquidity_overspend_by_application": [],
+  "funding": {
+    "application_usdt": "-2777.27686273",
+    "hybrid_usdt": "-2777.66184",
+    "relative_difference": "0.0001385976019312703665900525890",
+    "application_events": 2536,
+    "hybrid_events": 2536,
+    "persisted_settlements": 2536
+  },
+  "trims": {
+    "application_executed": 0,
+    "application_bars_requiring": 0,
+    "hybrid": 0
+  },
+  "final_equity": {
+    "application": "14472.316709811300",
+    "hybrid": "14476.81238416",
+    "relative_difference": "0.0003105431105551248886248728509"
+  },
+  "return_multiple": {
+    "application": "7.23615835490565",
+    "hybrid": "7.238406"
+  },
+  "fee_and_slippage": {
+    "application": "5140.0691091073098000",
+    "hybrid": "5140.45738",
+    "relative_difference": "0.00007553236297626885489321963798"
+  },
+  "monthly_equity": {
+    "application_months": 44,
+    "hybrid_months": 44,
+    "worst_relative_difference": "0.0003105430995064002896177893853",
+    "worst_absolute_difference": "4.495674188700",
+    "first_differences": [
+      [
+        "2023-12",
+        "-0.00120722"
+      ],
+      [
+        "2024-01",
+        "-0.01266952"
+      ],
+      [
+        "2024-02",
+        "-0.01266952"
+      ],
+      [
+        "2024-03",
+        "-0.0126286630"
+      ],
+      [
+        "2024-04",
+        "-0.0130098906"
+      ]
+    ]
+  },
+  "drawdown": {
+    "application_high_pct": "-54.87223424737807159968510598",
+    "hybrid_high_pct": "-54.8664",
+    "application_close_pct": "-50.10049642800238314860471199",
+    "hybrid_close_pct": "-50.0955"
+  },
+  "open_at_end": {
+    "application": [
+      "BR_USDT",
+      "B_USDT",
+      "MYX_USDT"
+    ],
+    "hybrid": [
+      "BR_USDT",
+      "B_USDT",
+      "MYX_USDT"
+    ],
+    "hybrid_count": 3
+  },
+  "decision_mismatches": {},
+  "quantity_differences": {
+    "entry_quantity_differs": 28,
+    "exit_quantity_differs": 39
+  },
+  "quantity_difference_details": [
+    {
+      "kind": "delayed_exit",
+      "symbol": "BABY_USDT",
+      "bar": "2026-06-12T08:00:00+00:00",
+      "application": "393",
+      "hybrid": "391",
+      "relative": "0.005115089514066496163682864450",
+      "application_orders": [
+        "3621"
+      ]
+    },
+    {
+      "kind": "delayed_exit",
+      "symbol": "ORCA_USDT",
+      "bar": "2026-02-21T04:00:00+00:00",
+      "application": "250",
+      "hybrid": "251",
+      "relative": "0.003984063745019920318725099602",
+      "application_orders": [
+        "2933"
+      ]
+    },
+    {
+      "kind": "delayed_exit",
+      "symbol": "ALICE_USDT",
+      "bar": "2026-03-05T02:30:00+00:00",
+      "application": "4805",
+      "hybrid": "4799",
+      "relative": "0.001250260470931444050843925818",
+      "application_orders": [
+        "3023"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "VVV_USDT",
+      "bar": "2026-09-11T16:00:00+00:00",
+      "application": "1396",
+      "hybrid": "1397",
+      "relative": "0.0007158196134574087329992841804"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "VVV_USDT",
+      "bar": "2026-09-13T13:30:00+00:00",
+      "application": "1396",
+      "hybrid": "1397",
+      "relative": "0.0007158196134574087329992841804",
+      "application_orders": [
+        "4135"
+      ]
+    },
+    {
+      "kind": "delayed_exit",
+      "symbol": "ERA_USDT",
+      "bar": "2026-07-26T04:00:00+00:00",
+      "application": "1446",
+      "hybrid": "1445",
+      "relative": "0.0006920415224913494809688581315",
+      "application_orders": [
+        "3835"
+      ]
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "BABY_USDT",
+      "bar": "2026-06-12T07:00:00+00:00",
+      "application": "3346",
+      "hybrid": "3348",
+      "relative": "0.0005973715651135005973715651135",
+      "application_orders": [
+        "3616"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "PIPPIN_USDT",
+      "bar": "2026-02-14T07:00:00+00:00",
+      "application": "1721",
+      "hybrid": "1722",
+      "relative": "0.0005807200929152148664343786295"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "PIPPIN_USDT",
+      "bar": "2026-02-17T16:30:00+00:00",
+      "application": "1721",
+      "hybrid": "1722",
+      "relative": "0.0005807200929152148664343786295",
+      "application_orders": [
+        "2854"
+      ]
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "ALICE_USDT",
+      "bar": "2026-03-05T02:00:00+00:00",
+      "application": "12232",
+      "hybrid": "12238",
+      "relative": "0.0004902761889197581304134662527",
+      "application_orders": [
+        "3021"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "LSK_USDT",
+      "bar": "2026-09-24T22:30:00+00:00",
+      "application": "8086",
+      "hybrid": "8089",
+      "relative": "0.0003708740264556805538385461738"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "LSK_USDT",
+      "bar": "2026-09-25T02:00:00+00:00",
+      "application": "8086",
+      "hybrid": "8089",
+      "relative": "0.0003708740264556805538385461738",
+      "application_orders": [
+        "4333"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "ORCA_USDT",
+      "bar": "2026-02-18T13:00:00+00:00",
+      "application": "3456",
+      "hybrid": "3457",
+      "relative": "0.0002892681515765114260919872722"
+    },
+    {
+      "kind": "entry",
+      "symbol": "GPS_USDT",
+      "bar": "2026-08-18T16:00:00+00:00",
+      "application": "45336",
+      "hybrid": "45349",
+      "relative": "0.0002866656376105316545017530706"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "GPS_USDT",
+      "bar": "2026-08-19T02:00:00+00:00",
+      "application": "45336",
+      "hybrid": "45349",
+      "relative": "0.0002866656376105316545017530706",
+      "application_orders": [
+        "3990",
+        "3992"
+      ]
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "ERA_USDT",
+      "bar": "2026-07-26T03:00:00+00:00",
+      "application": "4361",
+      "hybrid": "4362",
+      "relative": "0.0002292526364053186611646033929",
+      "application_orders": [
+        "3825"
+      ]
+    },
+    {
+      "kind": "delayed_exit",
+      "symbol": "TLM_USDT",
+      "bar": "2026-07-30T10:00:00+00:00",
+      "application": "139051",
+      "hybrid": "139023",
+      "relative": "0.0002014055228271580961423649324",
+      "application_orders": [
+        "3867"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "SKYAI_USDT",
+      "bar": "2026-08-05T05:00:00+00:00",
+      "application": "10504",
+      "hybrid": "10506",
+      "relative": "0.0001903674090995621549590710070"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "SKYAI_USDT",
+      "bar": "2026-08-06T20:30:00+00:00",
+      "application": "10504",
+      "hybrid": "10506",
+      "relative": "0.0001903674090995621549590710070",
+      "application_orders": [
+        "3922",
+        "3924"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "BICO_USDT",
+      "bar": "2026-08-05T10:30:00+00:00",
+      "application": "258896",
+      "hybrid": "258944",
+      "relative": "0.0001853682649530400395452298566"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "BICO_USDT",
+      "bar": "2026-08-06T16:00:00+00:00",
+      "application": "258896",
+      "hybrid": "258944",
+      "relative": "0.0001853682649530400395452298566",
+      "application_orders": [
+        "3911",
+        "3913",
+        "3915",
+        "3917",
+        "3919"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "STRK_USDT",
+      "bar": "2025-11-20T09:00:00+00:00",
+      "application": "13591",
+      "hybrid": "13593",
+      "relative": "0.0001471345545501360994629588759"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "STRK_USDT",
+      "bar": "2025-11-21T03:30:00+00:00",
+      "application": "13591",
+      "hybrid": "13593",
+      "relative": "0.0001471345545501360994629588759",
+      "application_orders": [
+        "2414"
+      ]
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "TLM_USDT",
+      "bar": "2026-07-30T09:00:00+00:00",
+      "application": "204732",
+      "hybrid": "204760",
+      "relative": "0.0001367454580972846259034967767",
+      "application_orders": [
+        "3862"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "LUNANEW_USDT",
+      "bar": "2025-12-06T19:00:00+00:00",
+      "application": "62521",
+      "hybrid": "62529",
+      "relative": "0.0001279406355451070703193718115"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "LUNANEW_USDT",
+      "bar": "2025-12-07T06:00:00+00:00",
+      "application": "62521",
+      "hybrid": "62529",
+      "relative": "0.0001279406355451070703193718115",
+      "application_orders": [
+        "2531"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "LUNANEW_USDT",
+      "bar": "2025-12-10T07:30:00+00:00",
+      "application": "26282",
+      "hybrid": "26285",
+      "relative": "0.0001141335362373977553737873312"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "LUNANEW_USDT",
+      "bar": "2025-12-16T07:30:00+00:00",
+      "application": "26282",
+      "hybrid": "26285",
+      "relative": "0.0001141335362373977553737873312",
+      "application_orders": [
+        "2675"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "SNX_USDT",
+      "bar": "2025-09-29T12:30:00+00:00",
+      "application": "18546",
+      "hybrid": "18548",
+      "relative": "0.0001078283372870390338580979081"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "SNX_USDT",
+      "bar": "2025-10-10T21:30:00+00:00",
+      "application": "18546",
+      "hybrid": "18548",
+      "relative": "0.0001078283372870390338580979081",
+      "application_orders": [
+        "2061"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "DASH_USDT",
+      "bar": "2026-01-16T12:30:00+00:00",
+      "application": "10893",
+      "hybrid": "10894",
+      "relative": "0.00009179364787956673398200844502"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "DASH_USDT",
+      "bar": "2026-01-17T09:00:00+00:00",
+      "application": "10893",
+      "hybrid": "10894",
+      "relative": "0.00009179364787956673398200844502",
+      "application_orders": [
+        "2792"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "ZKSYNC_USDT",
+      "bar": "2025-11-05T02:30:00+00:00",
+      "application": "11809",
+      "hybrid": "11810",
+      "relative": "0.00008467400508044030482641828959"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "ZKSYNC_USDT",
+      "bar": "2025-11-11T19:30:00+00:00",
+      "application": "11809",
+      "hybrid": "11810",
+      "relative": "0.00008467400508044030482641828959",
+      "application_orders": [
+        "2324"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "LSK_USDT",
+      "bar": "2025-11-12T15:30:00+00:00",
+      "application": "25261",
+      "hybrid": "25263",
+      "relative": "0.00007916716146142580057792027867"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "LSK_USDT",
+      "bar": "2025-11-12T22:30:00+00:00",
+      "application": "25261",
+      "hybrid": "25263",
+      "relative": "0.00007916716146142580057792027867",
+      "application_orders": [
+        "2352"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "REZ_USDT",
+      "bar": "2025-07-18T14:30:00+00:00",
+      "application": "14337",
+      "hybrid": "14338",
+      "relative": "0.00006974473427256242153717394337"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "REZ_USDT",
+      "bar": "2025-08-02T16:00:00+00:00",
+      "application": "14337",
+      "hybrid": "14338",
+      "relative": "0.00006974473427256242153717394337",
+      "application_orders": [
+        "1633"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "ENJ_USDT",
+      "bar": "2025-04-21T16:00:00+00:00",
+      "application": "16588",
+      "hybrid": "16589",
+      "relative": "0.00006028090903610826451262885044"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "ENJ_USDT",
+      "bar": "2025-04-22T03:30:00+00:00",
+      "application": "16588",
+      "hybrid": "16589",
+      "relative": "0.00006028090903610826451262885044",
+      "application_orders": [
+        "1241"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "CTSI_USDT",
+      "bar": "2025-08-18T20:00:00+00:00",
+      "application": "55873",
+      "hybrid": "55876",
+      "relative": "0.00005369031426730617796549502470"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "CTSI_USDT",
+      "bar": "2025-08-22T12:30:00+00:00",
+      "application": "55873",
+      "hybrid": "55876",
+      "relative": "0.00005369031426730617796549502470",
+      "application_orders": [
+        "1744",
+        "1746"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "KNC_USDT",
+      "bar": "2025-07-15T03:30:00+00:00",
+      "application": "41723",
+      "hybrid": "41725",
+      "relative": "0.00004793289394847213900539245057"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "KNC_USDT",
+      "bar": "2025-08-15T16:00:00+00:00",
+      "application": "41723",
+      "hybrid": "41725",
+      "relative": "0.00004793289394847213900539245057",
+      "application_orders": [
+        "1724"
+      ]
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "ATA_USDT",
+      "bar": "2025-01-09T14:30:00+00:00",
+      "application": "926.315506485",
+      "hybrid": "926.329913",
+      "relative": "0.00001555225065910183988628250203",
+      "application_orders": [
+        "1142"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "ATA_USDT",
+      "bar": "2024-12-31T08:00:00+00:00",
+      "application": "1067.151312585",
+      "hybrid": "1067.167909",
+      "relative": "0.00001555183102868210404554059730"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "TRU_USDT",
+      "bar": "2024-04-01T18:30:00+00:00",
+      "application": "563.5786385814",
+      "hybrid": "563.581402",
+      "relative": "0.000004903317586764511437870336254",
+      "application_orders": [
+        "1068"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "TRU_USDT",
+      "bar": "2024-03-26T18:30:00+00:00",
+      "application": "646.0230014508",
+      "hybrid": "646.026169",
+      "relative": "0.000004903128312747962381691073570"
+    },
+    {
+      "kind": "delayed_exit",
+      "symbol": "TOKEN_USDT",
+      "bar": "2026-01-20T14:30:00+00:00",
+      "application": "96.591080214",
+      "hybrid": "96.591078",
+      "relative": "2.292137168196839049668748909E-8",
+      "application_orders": [
+        "2815"
+      ]
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "TOKEN_USDT",
+      "bar": "2026-01-20T14:00:00+00:00",
+      "application": "153.529872437700",
+      "hybrid": "153.529875",
+      "relative": "1.668925998930175641711425871E-8",
+      "application_orders": [
+        "2813"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "FWOG_USDT",
+      "bar": "2025-11-26T09:00:00+00:00",
+      "application": "123.87665220",
+      "hybrid": "123.876653",
+      "relative": "6.458036931301332463349651528E-9"
+    },
+    {
+      "kind": "entry",
+      "symbol": "DEGO_USDT",
+      "bar": "2025-10-18T03:30:00+00:00",
+      "application": "159.4871543246",
+      "hybrid": "159.487155",
+      "relative": "4.234823801327448596095403420E-9"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "FUN_USDT",
+      "bar": "2025-06-28T13:00:00+00:00",
+      "application": "1203.762287129",
+      "hybrid": "1203.762292",
+      "relative": "4.046479967325642062893260989E-9",
+      "application_orders": [
+        "1429"
+      ]
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "DEGO_USDT",
+      "bar": "2025-10-24T00:30:00+00:00",
+      "application": "120.463029544",
+      "hybrid": "120.46303",
+      "relative": "3.785393742793950974004223536E-9",
+      "application_orders": [
+        "2142"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "FUN_USDT",
+      "bar": "2025-06-25T22:00:00+00:00",
+      "application": "1344.266644943",
+      "hybrid": "1344.26665",
+      "relative": "3.761902446958719090442361268E-9"
+    },
+    {
+      "kind": "entry",
+      "symbol": "TOKEN_USDT",
+      "bar": "2025-12-31T01:00:00+00:00",
+      "application": "292.888669053",
+      "hybrid": "292.88867",
+      "relative": "3.233310458885282247346747827E-9"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "FWOG_USDT",
+      "bar": "2025-11-28T09:30:00+00:00",
+      "application": "216.784141350",
+      "hybrid": "216.784142",
+      "relative": "2.998374299906125052265123710E-9",
+      "application_orders": [
+        "2454"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "RDNT_USDT",
+      "bar": "2025-10-14T01:30:00+00:00",
+      "application": "723.289192950",
+      "hybrid": "723.289195",
+      "relative": "2.834274331998005306853782048E-9"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "GODS_USDT",
+      "bar": "2025-02-10T18:30:00+00:00",
+      "application": "562.254378652",
+      "hybrid": "562.25438",
+      "relative": "2.397491327679830613324879746E-9",
+      "application_orders": [
+        "1162"
+      ]
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "RDNT_USDT",
+      "bar": "2025-10-15T14:00:00+00:00",
+      "application": "625.917357512",
+      "hybrid": "625.917359",
+      "relative": "2.377310644295455624198465472E-9",
+      "application_orders": [
+        "2071"
+      ]
+    },
+    {
+      "kind": "delayed_exit",
+      "symbol": "GODS_USDT",
+      "bar": "2025-02-10T19:00:00+00:00",
+      "application": "206.211189576",
+      "hybrid": "206.21119",
+      "relative": "2.056144479841273405192026679E-9",
+      "application_orders": [
+        "1164"
+      ]
+    },
+    {
+      "kind": "delayed_exit",
+      "symbol": "GODS_USDT",
+      "bar": "2025-02-10T19:30:00+00:00",
+      "application": "332.495297680",
+      "hybrid": "332.495297",
+      "relative": "2.045141709177318077975701413E-9",
+      "application_orders": [
+        "1166"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "XCH_USDT",
+      "bar": "2024-11-25T22:00:00+00:00",
+      "application": "412.206439202",
+      "hybrid": "412.20644",
+      "relative": "1.935923174805323274425309804E-9"
+    },
+    {
+      "kind": "entry",
+      "symbol": "GODS_USDT",
+      "bar": "2025-02-09T12:30:00+00:00",
+      "application": "1261.634604264",
+      "hybrid": "1261.634606",
+      "relative": "1.375992693719753594013257433E-9"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "XCH_USDT",
+      "bar": "2024-12-20T09:00:00+00:00",
+      "application": "357.499494730",
+      "hybrid": "357.499495",
+      "relative": "7.552458220954969460865951713E-10",
+      "application_orders": [
+        "1134"
+      ]
+    },
+    {
+      "kind": "entry",
+      "symbol": "DEGO_USDT",
+      "bar": "2026-03-14T15:30:00+00:00",
+      "application": "654.9309245600",
+      "hybrid": "654.930925",
+      "relative": "6.718265746880100370890258389E-10"
+    },
+    {
+      "kind": "normal_exit",
+      "symbol": "DEGO_USDT",
+      "bar": "2026-03-15T08:00:00+00:00",
+      "application": "566.8970909200",
+      "hybrid": "566.897091",
+      "relative": "1.411190871677977970079229071E-10",
+      "application_orders": [
+        "3034"
+      ]
+    }
+  ],
+  "worst_relative": {
+    "entry_quantity": "0.0007158196134574087329992841804",
+    "exit_quantity": "0.005115089514066496163682864450",
+    "exit_price_ticks": "0.985",
+    "passthrough_exit_quantity": "0.00001555225065910183988628250203"
+  },
+  "tick_aware_known_exits": {
+    "quantity_mismatches": 0,
+    "price_mismatches": 0,
+    "quantity_details": [],
+    "price_details": []
+  },
+  "entry_equity_worst_relative_drift": "0.0003495470719457751058374678128",
+  "entry_equity_first_drifts": [
+    "2024-01-23T01:00:00+00:00 API3_USDT -0.00120722",
+    "2024-01-24T09:00:00+00:00 CTSI_USDT -0.00120662",
+    "2024-03-05T08:00:00+00:00 PEOPLE_USDT -0.01266952",
+    "2024-03-24T05:00:00+00:00 DUSK_USDT -0.01266948",
+    "2024-03-26T18:30:00+00:00 TRU_USDT -0.01266940"
+  ],
+  "first_differences": [
+    "2024-03-26T18:30:00+00:00 entry_quantity_differs TRU_USDT 646.0230014508 vs 646.026169",
+    "2024-04-01T18:30:00+00:00 exit_quantity_differs TRU_USDT normal_exit 563.5786385814 vs 563.581402",
+    "2024-11-25T22:00:00+00:00 entry_quantity_differs XCH_USDT 412.206439202 vs 412.20644",
+    "2024-12-20T09:00:00+00:00 exit_quantity_differs XCH_USDT normal_exit 357.499494730 vs 357.499495",
+    "2024-12-31T08:00:00+00:00 entry_quantity_differs ATA_USDT 1067.151312585 vs 1067.167909",
+    "2025-01-09T14:30:00+00:00 exit_quantity_differs ATA_USDT normal_exit 926.315506485 vs 926.329913",
+    "2025-02-09T12:30:00+00:00 entry_quantity_differs GODS_USDT 1261.634604264 vs 1261.634606",
+    "2025-02-10T18:30:00+00:00 exit_quantity_differs GODS_USDT normal_exit 562.254378652 vs 562.25438",
+    "2025-02-10T19:00:00+00:00 exit_quantity_differs GODS_USDT delayed_exit 206.211189576 vs 206.21119",
+    "2025-02-10T19:30:00+00:00 exit_quantity_differs GODS_USDT delayed_exit 332.495297680 vs 332.495297"
+  ],
+  "controls": {
+    "real_exchange_orders_sent": 0,
+    "live_authorization": false,
+    "historical_venue_executable_certified": false,
+    "production_infrastructure_modified": false
+  }
+}

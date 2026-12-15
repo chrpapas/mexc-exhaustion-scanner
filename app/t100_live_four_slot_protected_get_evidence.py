@@ -39,6 +39,7 @@ class ProtectedGetPreparation:
     live_authorization: bool = False
     mexc_orders_sent: bool = False
     read_only: bool = True
+    drift_components: tuple[str, ...] = ()
 
 
 class ProtectedGetVenue(Protocol):
@@ -97,7 +98,7 @@ async def observe_and_prepare_staged_protection_get_only(
         return block("PROTECTED_GET_STAGED_IDENTITY_UNVERIFIED")
 
     snapshots: list[tuple[Any, Any, Any, Any, Any]] = []
-    fingerprints: list[tuple[str, str]] = []
+    fingerprints: list[tuple[str, str, str]] = []
     try:
         for _ in range(2):
             positions = await venue.open_positions()
@@ -138,16 +139,17 @@ async def observe_and_prepare_staged_protection_get_only(
             # first bookend during the second set of reads.
             copies = deepcopy((positions, stops, orders, inventory, deals))
             cp, cs, co, ci, cd = copies
+            # Full report contains changing noncritical mark-to-market
+            # diagnostics. Independently validate BOTH completeness reports
+            # and prepared batches below. Keep exact critical inventory,
+            # all order payload fields, and all deal rows in the equality gate.
             fingerprint = (
                 _venue_digest(cp, cs),
-                _hash_rows({
-                    "orders": co,
-                    "inventory": [ci],
-                    "deals": [
-                        {"orderId": oid, "records": rows}
-                        for oid, rows in sorted(cd.items())
-                    ],
-                }),
+                _hash_rows({"orders": co}),
+                _hash_rows({"deals": [
+                    {"orderId": oid, "digest": _hash_rows({"rows":rows})}
+                    for oid, rows in sorted(cd.items())
+                ]}),
             )
             snapshots.append(copies)
             fingerprints.append(fingerprint)
@@ -155,18 +157,30 @@ async def observe_and_prepare_staged_protection_get_only(
         return block("PROTECTED_GET_READ_OR_FINGERPRINT_FAILED_NO_RETRY")
 
     if fingerprints[0] != fingerprints[1]:
-        return block("PROTECTED_GET_BOOKEND_OR_DEALS_DRIFT_NO_RETRY")
-    positions, stops, orders, inventory, deals = snapshots[-1]
-    try:
-        batch = prepare_protected_entries(
-            stages=stages,
-            intents=intents,
-            pre_attempt_witness=pre_attempt_witness,
-            orders=orders, positions=positions, stops=stops,
-            inventory=inventory, deals_by_order_id=deals,
+        return ProtectedGetPreparation(
+            status="PROTECTED_GET_BOOKEND_OR_DEALS_DRIFT_NO_RETRY",
+            drift_components=tuple(name for name,a,b in zip(
+                ("CRITICAL_INVENTORY","EXACT_ORDERS","EXACT_DEALS"),
+                fingerprints[0],fingerprints[1]) if a!=b),
         )
+    batches=[]
+    try:
+        for positions, stops, orders, inventory, deals in snapshots:
+            batches.append(prepare_protected_entries(
+                stages=stages,
+                intents=intents,
+                pre_attempt_witness=pre_attempt_witness,
+                orders=orders, positions=positions, stops=stops,
+                inventory=inventory, deals_by_order_id=deals,
+            ))
     except ProtectedFinalizeHalted:
         return block("PROTECTED_GET_FILL_OR_NATIVE_STOP_UNVERIFIED_NO_RETRY")
+    if batches[0]!=batches[1]:
+        return ProtectedGetPreparation(
+            status="PROTECTED_GET_BOOKEND_OR_DEALS_DRIFT_NO_RETRY",
+            drift_components=("PREPARED_RECORDS",),
+        )
+    batch=batches[-1]
     if (
         batch.status != "PROTECTED_BATCH_PREPARED_OFFLINE_ONLY"
         or batch.durable_ack_persisted is not False

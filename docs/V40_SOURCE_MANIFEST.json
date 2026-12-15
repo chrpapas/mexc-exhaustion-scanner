@@ -1,0 +1,114 @@
+{
+  "document": "V40_SOURCE_MANIFEST",
+  "generated": "2026-12-03",
+  "audited_git_commit": "0c80e1b9f776195464aa2a4af66378f80716ec99",
+  "audited_git_branch": "integration/t100-v40-live-signal-intake-20261108",
+  "purpose": "Authoritative V40 research source inventory with SHA-256 fingerprints. Read-only; do not edit source files.",
+  "authoritative_version": "V39.1 (integer-lot corrected), V40 = capital-parameterized derivative",
+  "source_root": "/Users/chrpapas/Downloads/t100_chronological_contract_lots_v39_1/",
+  "frozen_archive": {
+    "path": "/Users/chrpapas/v40_parity_for_live.zip",
+    "sha256": "2918f4589e8d564ca55b6f24aa2e9a868b5d214653ad7d92acaf1729fd1e4cb5"
+  },
+  "frozen_stage_dataset": {
+    "path": "/Volumes/The BOX/trader-backtest/destroyed-secondary-pump-episodes-v2/episode_stage_dataset.csv",
+    "legacy_path": "~/trader-backtest/destroyed-secondary-pump-episodes-v2/episode_stage_dataset.csv (obsolete)",
+    "sha256": "94d41f5077324673d79dc367f5b66b41732ebf1c37e4e046c9ae09bc72b795ca"
+  },
+  "relocated_historical_data": {
+    "root": "/Volumes/The BOX/trader-backtest/",
+    "note": "The ~/trader-backtest/ and /Users/chrpapas/trader-backtest-ssd/ paths do not exist; historical datasets are on the 'The BOX' volume.",
+    "stage_dataset": {
+      "path": "destroyed-secondary-pump-episodes-v2/episode_stage_dataset.csv",
+      "sha256": "94d41f5077324673d79dc367f5b66b41732ebf1c37e4e046c9ae09bc72b795ca",
+      "bytes": 32921938
+    },
+    "candle_db": {
+      "path": "historical-market-data-min30-v1/historical-market-data-min30-v1.sqlite",
+      "bytes": 3934007296,
+      "sidecars_present": ["historical-market-data-min30-v1.sqlite-shm", "historical-market-data-min30-v1.sqlite-wal(0 bytes)"]
+    },
+    "funding_cache": {
+      "path": "mexc-certification-cache-v1.sqlite",
+      "bytes": 81272832
+    },
+    "contract_specs": {
+      "path": "t100-cross-margin-solvency-v36/mexc_current_public_contract_specs.json",
+      "asof": "2026-10-22T15:34:09.753897+00:00",
+      "known_contracts": 79,
+      "missing_symbols": ["ATA_USDT","DEGO_USDT","FUN_USDT","FWOG_USDT","GODS_USDT","PYR_USDT","RDNT_USDT","TOKEN_USDT","TRU_USDT","XCH_USDT"]
+    },
+    "v40_capital_2000_output": {
+      "path": "t100-v40-capital-2000/",
+      "entries.csv": "04b47a459205162503daa554bc30f41cd29e468b6ce165b70091e8a695ad9428",
+      "gate_decisions.csv": "793bc812752fb3c5a6bf4581de92f48e81c7e1f833558962038025afbdcb450f",
+      "metrics.csv": "04b31ae7cec6d0da8ef1d64f118f3a7dc5d32e97885d552b0823f13ce9530340",
+      "exits.csv": "dc63143add6eef9fb443b8cd3a1cc065fbc80a3296d29ed3789038c5f8055a48",
+      "fills.csv": "ee4e7630e7abb6f0ca8d8ea7f05b4b43f9571d9054dc416677f23572e20c3f82",
+      "audit_status": "V40_CAPITAL_CAPACITY_SENSITIVITY_NOT_EXECUTION_CERTIFIED",
+      "reference_parity_applied": true
+    },
+    "replay_rerun_20261203": {
+      "v40_original_replay": {"command": "contract_replay_v40_scale.py --root '<root>' --initial-capital 2000", "output": "/tmp/v40_rerun_capital2000", "result": "bit-identical to frozen archive metrics.csv"},
+      "v6_independent_replay": {"command": "v40_whole_portfolio_replay_v6.py --folder t100-v40-capital-2000", "output": "/tmp/v40_v6_rerun.json", "result": "128/128 exit events, 0 mismatches, conditional_full_portfolio_event_and_accounting_parity=True"}
+    }
+  },
+  "v40_simulator": {
+    "file": "contract_replay_v40_scale.py",
+    "role": "V40 capital-parameterized simulator (original simulator)",
+    "sha256": "bf8ba6a08332abdb5bdddd38356249a08b8c3e85d4d695a426bbd51b3d51867c",
+    "generated_by": "v40_make_scaling_runner.py"
+  },
+  "modules": [
+    { "file": "contract_replay_v39.py", "role": "V39.1 integer-lot replay engine (V40 base)", "sha256": "6e73af4b3358e0c36a9d73f9d8e12076408658f9af74dc6e3d3c7bae57a0b2c1" },
+    { "file": "v40_make_scaling_runner.py", "role": "V40 generator (single-pass patch, never modifies V39.1)", "sha256": "42fa8337c8243ac28f7de51a3222ea49cc0637d21055a1b9f908df8bdd1e162f" },
+    { "file": "combined_v32.py", "role": "V32 H4 interaction registry + CombinedRun + parity checks", "sha256": "ad2db652a97dc51bf297f9ba30ac70ee61e29fd73389c910dc7a9f1209cc7219" },
+    { "file": "contract_lots_v37.py", "role": "CURRENT contract-lot metadata + order_children + source verification", "sha256": "fae003cb2e5b29416da2fedcf8c3295b8ac3657555eaa8366131db0a4fd99742" },
+    { "file": "exit_horizon_v31.py", "role": "HorizonRun + H4 stressed exit-capacity sizing", "sha256": "52d158fcf9a8e20e4066b6a60055dd29db8c5d33b5dc70e1d03bcf9a05083f5e" },
+    { "file": "volatility_v28.py", "role": "Pre-entry volatility gate (VOL30_SKIP) + feature keys", "sha256": "56dddf4f55cc719f53fdee5ac8a91a2a67cb9dddeea834ee468fbc975d9bc8b7" },
+    { "file": "preentry_v26.py", "role": "PriorCandles: causal 49-bar pre-entry features", "sha256": "5c98a8cc7a006b3a3c7bc8cebc9173c8a3a89543abb39b93a885d1c9f9fd2f49" },
+    { "file": "economics_v23.py", "role": "EconomicsRun (slot instrumentation) + STAGE_SHA/EXPECTED/TOL + V16 manifest", "sha256": "c3c6f42479f3207240f1922b501b4de02bbc105ed7141b1f42865faaaefb3f55" },
+    { "file": "ablation_v15.py", "role": "AdaptiveRun (mode E) + CausalLiquidityProfile + entry_limits", "sha256": "5f687580a02626185bcca6540dbd4741f66f95ecbaf9b895551cb77003ede4ba" },
+    { "file": "atr_floor_v16.py", "role": "build_floor_pools (ATR4 floor -> 146 candidates) + period_growth", "sha256": "8d81f8f5bb24fdd5993874da747a3a397e7e97ce86994db114eddd588eefe27d" },
+    { "file": "replay_v12.py", "role": "CapacityRun: quota + adverse-first exits + partial/delayed/trim fills + status()", "sha256": "66eb4648e264d3abf1b63c233ffdc26a1fedffc41a4eeb95ce1f80eab4a5c428" },
+    { "file": "buffer_v8.py", "role": "BufferRun: high-envelope 10%/20% shock audit", "sha256": "29d8acc1418dff272f8e127836a805a4c50d0ae7dd59a7c6ef4b7f4f37455662" },
+    { "file": "deleverage_v7.py", "role": "budget_b + target_reduction (prior-close risk trim)", "sha256": "613ec6a2348751f17319e15f7d70be8de87f11b39c15c1b3abee8f7433756fe4" },
+    { "file": "research_shock.py", "role": "Spec/Position/Run + CandleSource + funding_db + shock_budget + exit_decision", "sha256": "7f148d72706542d7e5a88d09787b89382a3c0938d3fe9b9e994f694b5e1e2e1d" },
+    { "file": "stage_reference.py", "role": "Stage dataset loader/validators + candidate sets + BAR_SECONDS", "sha256": "7ff24d0bb4e55344698bfe9d96f1611f09edce62733835b9927105ed4c97c2fe" },
+    { "file": "turnover_v10.py", "role": "HistoricalTurnover (prior-30m / trailing-24h quote amounts)", "sha256": "359f1a25822ed6efea6a27da7c2ac5f1144178be5ecd17e56d50df886fa976ad" },
+    { "file": "prior_v9.py", "role": "Turnover helpers (imported by turnover_v10)", "sha256": "5ba99f199e8450a19f5c4cfebf982c05c9a9fa390c8ca6240fd2ac1823a1a947" },
+    { "file": "test_contract_replay_v39.py", "role": "V39.1 regression tests (orphan-lot, dust, partial remainder)", "sha256": "a7b743d08d6f965fb9355e5686a1f58aefb87fa25786d0b9e73517d997856d8e" },
+    { "file": "README_MAC.md", "role": "V39.1 instructions and scope limitations", "sha256": "425b9431703bac4c51b3b3b16774874bfb9384dce20635f10cb67ed22d37d923" }
+  ],
+  "not_in_v40_dependency_chain": [
+    { "file": "adaptive_v14.py", "sha256": "df4a635e8c974af41529cbc0ffa6e73df65e6af1d727b887fb497c3b181d610a", "note": "Historical V14 experiment; not imported by the V40 replay chain (verified via import graph)" }
+  ],
+  "parity_archive_members": {
+    "manifest.json": "d04f45255b9ba308a780cebf6c2763c875130390e391e3d1d686fac28e48dcbd",
+    "candidates.csv": "4b58ef3477b957a0c0122405bf1547eb8ab29013dcac5e0175380f2a904d9822",
+    "prior49_bars.csv": "5af92eef8a92e9d465b65aa904788988bf710fc41b9b2cb906d56e97add8caf8",
+    "capital_2000/entries.csv": "04b47a459205162503daa554bc30f41cd29e468b6ce165b70091e8a695ad9428",
+    "capital_2000/gate_decisions.csv": "793bc812752fb3c5a6bf4581de92f48e81c7e1f833558962038025afbdcb450f",
+    "capital_2000/metrics.csv": "04b31ae7cec6d0da8ef1d64f118f3a7dc5d32e97885d552b0823f13ce9530340",
+    "capital_10000/entries.csv": "f5dd0d733fe801b7dbea26b5d4ab8edc559ae720413c125a189deb89c8d0f5a4",
+    "capital_10000/gate_decisions.csv": "793bc812752fb3c5a6bf4581de92f48e81c7e1f833558962038025afbdcb450f",
+    "capital_10000/metrics.csv": "321fc1c110a3131f1d59e312e5839aff1b6b8dc6048232a756d3dac4f5405fe2",
+    "capital_100000/entries.csv": "c3e926d9c311854d22c36b6cb4fb2f3c5669606cefb3c42e5efb9ab73ee06ee1",
+    "capital_100000/gate_decisions.csv": "6e4fe83137a571c83bd8b8ea9681890fc1472dfff1fbe12e8401ed19c5521558",
+    "capital_100000/metrics.csv": "bfec603e1ce0f3403f04587b02a7044a6dd5e39cf27390d49b6806bd7c187777"
+  },
+  "diagnostic_scripts": {
+    "v40_whole_portfolio_replay_v6.py": "c1fa0cf1681216333c9f9adec18119ec1d3d3191e7ee71f806b6da72a079d4fa",
+    "v40_independent_exit_fill_probe_v5.py": "8b9fa3ce350b2d9ff38b1d96fdfa62cfd3d64bfab81468c7f2c458568c177824",
+    "note": "Read-only diagnostic replays; both use Python stdlib only and reproduce the frozen reference."
+  },
+  "historical_sqlite_inputs": {
+    "mexc-certification-cache-v1.sqlite": "7028c30d80ea7a6d522eb81483b0c66989ffac8f6a6a162bc832cf798f7e53d1",
+    "historical-market-data-min30-v1.sqlite": "e944e9c24af2c41c4617b99402d70ee20ff4e368f80b803957681135dcfe6ddf"
+  },
+  "verification": {
+    "note": "Every module hash above reproduces the original-module-hashes recorded in docs/evidence/issue-14/provenance.json; contract_replay_v40_scale.py sha256 equals provenance.original_simulator_sha256.",
+    "archive_sha256_matches_frozen_identity": true,
+    "stage_sha256_matches": true
+  }
+}

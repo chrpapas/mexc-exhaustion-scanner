@@ -1,0 +1,51 @@
+# Isolated V40 continuous paper-trading runtime ONLY.
+# This Blueprint intentionally creates ONE NEW independent background worker.
+# It does NOT adopt, alter, or replace the original T100/225 shadow worker,
+# the V40 scanner/trader, the BOXWAVE subaccount, or existing Render databases.
+#
+# Deploy as a SEPARATE Blueprint. Do NOT sync the repository-root render.yaml.
+# Before the first deploy, apply migration 047_v40_paper_runtime_reader_grants.sql
+# against the production mexc_exhaustion database and set the read-only role's
+# password (see deploy/README.v40-paper-runtime.md). Then enter the read-only
+# DATABASE_URL and the Discord webhook privately (sync: false).
+#
+# Non-trading, no-POST worker. Paper mode + kill switch are enforced; no
+# exchange order is ever submitted. Automatic deployment is disabled; the
+# operator triggers the first deploy manually after credentials are set.
+services:
+  - type: worker
+    name: mexc-v40-paper-runtime
+    runtime: python
+    plan: starter
+    region: frankfurt
+    repo: https://github.com/chrpapas/mexc-exhaustion-scanner.git
+    branch: integration/t100-v40-live-signal-intake-20261108
+    autoDeployTrigger: off
+    buildCommand: pip install .
+    startCommand: python -m app.t100_v40_paper_runtime --continuous --checkpoint /var/data/v40-paper-checkpoint.json --monitor-occupied
+    disk:
+      name: v40-paper-checkpoint
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      # Dedicated SELECT-only role from migration 047. Never reuse the
+      # owner/scanner connection string. Value is entered privately in Render.
+      - key: DATABASE_URL
+        sync: false
+      - key: T100_EXECUTION_MODE
+        value: paper
+      - key: T100_LIVE_ORDER_API_ENABLED
+        value: "false"
+      - key: T100_LIVE_KILL_SWITCH
+        value: "true"
+      - key: EXECUTION_ENABLED
+        value: "false"
+      - key: TRADING_MODE
+        value: paper
+      - key: T100_V40_DEPTH_MONITOR_ENABLED
+        value: "true"
+      # Paper entry/exit + monitor connection notices. Never share the trading key.
+      - key: T100_V40_DISCORD_WEBHOOK_URL
+        sync: false
+      - key: LOG_LEVEL
+        value: INFO
