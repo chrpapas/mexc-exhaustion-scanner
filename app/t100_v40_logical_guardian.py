@@ -183,6 +183,19 @@ def assess_logical_guardian(
 ) -> V40CanaryGuardianHeartbeat:
     """Pure conservation/protection assessment over one stable witness window."""
     try:
+        # Fail closed on incomplete/unbound observations. Never use this
+        # assessment to authorize recovery, order submission or adoption.
+        if snapshot.readonly_repeatable_read is not True:
+            return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+        logical_ids = {r["logical_id"] for r in snapshot.positions}
+        if (
+            len(logical_ids) != len(snapshot.positions)
+            or any(r["logical_id"] not in logical_ids for rows in (
+                snapshot.children, snapshot.native_fills,
+                snapshot.accounting, snapshot.funding,
+            ) for r in rows)
+        ):
+            return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
         children_by: dict[str, list[dict[str, Any]]] = {}
         native_by: dict[str, list[dict[str, Any]]] = {}
         for child in snapshot.children:
@@ -194,12 +207,26 @@ def assess_logical_guardian(
         for row in snapshot.funding:
             funding_count[row["logical_id"]] = funding_count.get(row["logical_id"], 0) + 1
         venue_by_symbol: dict[str, dict[str, Any]] = {}
+        venue_position_ids: set[str] = set()
         for position in positions:
             symbol = position.get("symbol")
-            if symbol in venue_by_symbol or position.get("positionType") != 2:
+            position_id = str(position.get("positionId", ""))
+            if (
+                symbol in venue_by_symbol
+                or position_id in venue_position_ids
+                or not position_id.isascii() or not position_id.isdecimal()
+                or int(position_id) <= 0
+                or position.get("positionType") != 2
+                or position.get("openType") != 2
+                or position.get("state") != 1
+                or _decimal(position.get("holdVol")) <= 0
+            ):
                 return _halt("V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT")
             venue_by_symbol[symbol] = position
+            venue_position_ids.add(position_id)
         active_rows = [r for r in snapshot.positions if r["state"] != "CLOSED"]
+        if len(active_rows) > 4:
+            return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
         active_symbols = {r["symbol"] for r in active_rows}
         if len(active_symbols) != len(active_rows):
             return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
@@ -212,7 +239,14 @@ def assess_logical_guardian(
                 for r in active_rows if r["symbol"] not in venue_by_symbol
             ) or any(symbol not in active_symbols for symbol in venue_by_symbol):
                 return _halt("V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT")
-        live_symbols = {s.get("symbol") for s in stops if s.get("state") == 1}
+        live_stops = [s for s in stops if s.get("state") == 1]
+        live_symbols = {s.get("symbol") for s in live_stops}
+        stop_ids = [str(s.get("id", "")) for s in live_stops]
+        if len(set(stop_ids)) != len(stop_ids) or any(
+            not sid.isascii() or not sid.isdecimal() or int(sid) <= 0
+            for sid in stop_ids
+        ):
+            return _halt("V40_GUARDIAN_LOGICAL_AGGREGATE_PROTECTION_HALT")
         if any(symbol not in venue_by_symbol for symbol in live_symbols):
             return _halt("V40_GUARDIAN_LOGICAL_ORPHAN_STOP_HALT")
         delayed_without_stops = False
@@ -247,6 +281,14 @@ def assess_logical_guardian(
                 if row["state"] == "ENTERING" and expected_hold == 0 and not own_stops:
                     continue
                 return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+            # An ENTERING row may not yet have a venue ID persisted.
+            # Once OPEN/CLOSING, symbol and quantity alone are not ownership.
+            stored_id = row.get("position_id")
+            if (
+                (row["state"] in ("OPEN", "CLOSING") or stored_id is not None)
+                and str(stored_id) != str(position.get("positionId"))
+            ):
+                return _halt("V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT")
             if row["state"] in ("ENTERING", "OPEN"):
                 protection = assess_protection(
                     position=position, stops=stops, symbol=symbol,

@@ -197,3 +197,115 @@ async def test_guardian_rejects_undercoverage_review_and_unknown_child(world, mo
         assert (await _observe(venue, pool)).status == "V40_GUARDIAN_LOGICAL_UNKNOWN_CHILD_HALT"
     finally:
         await pool.close()
+
+
+# Pure synthetic four-slot fault matrix. No network, exchange mutations,
+# production DB, permit issuance, or simulated evidence of a real trade.
+def _four_slot_snapshot(count=4):
+    from app.t100_v40_logical_guardian import V40LogicalLedgerSnapshot
+    rows, children, positions, stops = [], [], [], []
+    for n in range(1, count + 1):
+        logical, symbol, pid = f"v40l{n}", f"TEST{n}_USDT", 100 + n
+        rows.append({
+            "logical_id": logical, "symbol": symbol, "state": "OPEN",
+            "position_id": str(pid), "native_stop_price": D("175"),
+        })
+        children.append({
+            "logical_id": logical, "purpose": "ENTRY", "state": "RECONCILED",
+            "planned_contracts": D("10"), "filled_contracts": D("10"),
+            "external_oid": f"v40e{n}c1",
+        })
+        positions.append({
+            "symbol": symbol, "positionId": pid, "positionType": 2,
+            "openType": 2, "state": 1, "holdVol": "10",
+        })
+        stops.append({
+            "symbol": symbol, "positionId": pid, "id": 200 + n,
+            "state": 1, "vol": "10", "stopLossPrice": "175",
+            "takeProfitPrice": None,
+        })
+    return V40LogicalLedgerSnapshot(rows, children, [], [], [], True), positions, stops
+
+
+def _four_slot_assess(snapshot, positions, stops):
+    from app.t100_v40_logical_guardian import assess_logical_guardian
+    out = assess_logical_guardian(
+        snapshot, positions=positions, stops=stops, orders={},
+    )
+    assert out.entry_allowed is out.live_authorization is out.emergency_close_allowed is False
+    assert out.mexc_posts == out.database_writes == 0
+    return out
+
+
+def test_four_owned_slots_observation_remains_non_authorizing():
+    snapshot, positions, stops = _four_slot_snapshot()
+    out = _four_slot_assess(snapshot, positions, stops)
+    assert out.owned_cross_positions_count == 4
+    assert out.all_owned_cross_native_market_sl_verified is True
+    assert out.incident_alert is False
+
+
+@pytest.mark.parametrize("slot", range(4))
+@pytest.mark.parametrize("fault,status", [
+    ("foreign_id", "V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT"),
+    ("isolated", "V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT"),
+    ("undercoverage", "V40_GUARDIAN_LOGICAL_AGGREGATE_PROTECTION_HALT"),
+    ("unknown_child", "V40_GUARDIAN_LOGICAL_UNKNOWN_CHILD_HALT"),
+    ("review", "V40_GUARDIAN_LOGICAL_REVIEW_HALT"),
+])
+def test_four_slot_guardian_halts_for_fault_in_any_slot(slot, fault, status):
+    snapshot, positions, stops = _four_slot_snapshot()
+    if fault == "foreign_id":
+        # A same-symbol, same-quantity replacement with its own stop is
+        # not proof that the durable logical position owns the new ID.
+        positions[slot]["positionId"] = 999
+        stops[slot]["positionId"] = 999
+    elif fault == "isolated":
+        positions[slot]["openType"] = 1
+    elif fault == "undercoverage":
+        stops[slot]["vol"] = "9"
+    elif fault == "unknown_child":
+        snapshot.children[slot]["state"] = "UNKNOWN"
+    elif fault == "review":
+        snapshot.positions[slot]["state"] = "REVIEW"
+    out = _four_slot_assess(snapshot, positions, stops)
+    assert out.status == status
+    assert out.incident_alert is True
+
+
+def test_fifth_slot_is_not_a_valid_four_slot_observation():
+    out = _four_slot_assess(*_four_slot_snapshot(5))
+    assert out.status == "V40_GUARDIAN_LOGICAL_CONSERVATION_HALT"
+    assert out.incident_alert is True
+
+
+def test_four_slot_duplicate_native_stop_id_halts():
+    snapshot, positions, stops = _four_slot_snapshot()
+    stops[3]["id"] = stops[0]["id"]
+    out = _four_slot_assess(snapshot, positions, stops)
+    assert out.status == "V40_GUARDIAN_LOGICAL_AGGREGATE_PROTECTION_HALT"
+    assert out.incident_alert is True
+
+
+def test_four_slot_orphan_ledger_child_halts():
+    snapshot, positions, stops = _four_slot_snapshot()
+    snapshot.children[3]["logical_id"] = "missing-logical"
+    out = _four_slot_assess(snapshot, positions, stops)
+    assert out.status == "V40_GUARDIAN_LOGICAL_CONSERVATION_HALT"
+    assert out.incident_alert is True
+
+
+def test_four_slot_proven_partial_residual_observed_without_close_permission():
+    snapshot, positions, stops = _four_slot_snapshot()
+    snapshot.positions[2].update(state="CLOSING", normal_exit_bar_ts=T0)
+    positions[2]["holdVol"] = "4"
+    snapshot.native_fills.append({
+        "logical_id": snapshot.positions[2]["logical_id"],
+        "filled_contracts": D("6"),
+    })
+    stops.pop(2)
+    out = _four_slot_assess(snapshot, positions, stops)
+    assert out.status == "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
+    assert out.owned_cross_positions_count == 4
+    assert out.all_owned_cross_native_market_sl_verified is False
+    assert out.incident_alert is False
