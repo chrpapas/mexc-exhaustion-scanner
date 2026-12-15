@@ -550,3 +550,220 @@ def test_guardian_zero_fill_closed_attempt_does_not_own_later_same_symbol_positi
     assert out.status == "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
     assert out.owned_cross_positions_count == 4
     assert not out.incident_alert
+
+
+# Four-slot restart bookends: fake venue and ledger observations only.
+# Exercise the production read-only observer orchestration, not an executor
+# or permit path. No network, credentials, database writes or venue posts.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario,expected", [
+    ("four_open", "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"),
+    ("mixed_lifecycle", "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"),
+    ("ledger_drift", "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT"),
+    ("position_drift", "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT"),
+    ("stop_drift", "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT"),
+    ("incomplete_inventory", "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT"),
+    ("count_mismatch", "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT"),
+    ("foreign_open_order", "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT"),
+    ("unknown_child", "V40_GUARDIAN_LOGICAL_UNKNOWN_CHILD_HALT"),
+    ("stale_missing_order", "V40_GUARDIAN_LOGICAL_CHILD_ORIGIN_HALT"),
+    ("wrong_exit_side", "V40_GUARDIAN_LOGICAL_CHILD_ORIGIN_HALT"),
+    ("order_get_failure", "V40_GUARDIAN_LOGICAL_LEDGER_OR_VENUE_UNAVAILABLE_HALT"),
+    ("wrong_position_mode", "V40_GUARDIAN_ACCOUNT_HEDGE_MODE_UNVERIFIED_HALT"),
+])
+async def test_four_slot_restart_readonly_bookends(monkeypatch, scenario, expected):
+    from copy import deepcopy
+    import app.t100_v40_logical_guardian as guardian
+    import app.t100_v40_guardian_account_and_owned as account
+    snapshot, positions, stops = _four_slot_snapshot()
+    orders = {}
+    origin_calls = []
+    reads = []
+
+    if scenario == "mixed_lifecycle":
+        # Two fully open slots, one proven partial native exit with a
+        # delayed residual, and one durable but not-yet-visible entry.
+        snapshot.positions[2].update(state="CLOSING", normal_exit_bar_ts=T0)
+        positions[2]["holdVol"] = "4"
+        snapshot.native_fills.append({
+            "logical_id": "v40l3", "filled_contracts": D("6"),
+            "position_id": "103", "symbol": "TEST3_USDT",
+        })
+        stops.pop(2)
+        snapshot.positions[3].update(state="ENTERING", position_id=None)
+        snapshot.children[3].update(state="SUBMITTING", recent_submitting=True,
+                                    filled_contracts=None)
+        positions.pop(3)
+        stops.pop(2)
+    elif scenario == "unknown_child":
+        snapshot.children[2]["state"] = "UNKNOWN"
+    elif scenario in ("stale_missing_order", "wrong_exit_side", "order_get_failure"):
+        child = {
+            "logical_id": "v40l3", "purpose": "EXIT", "state": "SUBMITTING",
+            "recent_submitting": False, "external_oid": "v40x3c1",
+            "planned_contracts": D("4"),
+        }
+        snapshot.children.append(child)
+        if scenario == "wrong_exit_side":
+            orders["v40x3c1"] = {"side": 4, "dealVol": "0"}
+
+    second = deepcopy(snapshot)
+    after_positions = deepcopy(positions)
+    after_stops = deepcopy(stops)
+    if scenario == "ledger_drift":
+        second.children[0]["filled_contracts"] = D("9")
+    elif scenario == "position_drift":
+        after_positions[1]["holdVol"] = "9"
+    elif scenario == "stop_drift":
+        after_stops[1]["stopLossPrice"] = "176"
+
+    counts = {
+        "account_wide_completeness_verified": scenario != "incomplete_inventory",
+        "critical_inventory_equal_across_witness_window": True,
+        "before_positions": len(positions), "after_positions": len(after_positions),
+        "before_current_tpsl": len(stops), "after_current_tpsl": len(after_stops),
+        "open_order_counts": {
+            "sumCount": len(stops), "stopOrderCount": len(stops),
+            "limitOrderCount": 0, "planOrderCount": 0, "trackOrderCount": 0,
+        },
+    }
+    if scenario == "count_mismatch":
+        counts["after_positions"] += 1
+    if scenario == "foreign_open_order":
+        counts["open_order_counts"]["limitOrderCount"] = 1
+        counts["open_order_counts"]["sumCount"] += 1
+
+    ledger_frames = iter((snapshot, second))
+    position_frames = iter((positions, after_positions))
+    stop_frames = iter((stops, after_stops))
+
+    async def read_snapshot(self):
+        reads.append("ledger")
+        return deepcopy(next(ledger_frames))
+
+    class Venue:
+        async def open_positions(self):
+            reads.append("positions")
+            return deepcopy(next(position_frames))
+
+        async def open_stop_orders(self):
+            reads.append("stops")
+            return deepcopy(next(stop_frames))
+
+        async def order_by_external_oid(self, symbol, oid):
+            origin_calls.append((symbol, oid))
+            if scenario == "order_get_failure":
+                raise RuntimeError("synthetic GET failure")
+            return deepcopy(orders.get(oid))
+
+    class Completeness:
+        async def inspect(self):
+            reads.append("completeness")
+            return deepcopy(counts)
+
+    async def mode_get(*args, **kwargs):
+        return 2 if scenario == "wrong_position_mode" else 1
+
+    # Deliberately no live clients or pool methods are supplied.
+    reader = guardian.V40LogicalGuardianReader(
+        object(), expected_role=V40_GUARDIAN_READER_ROLE,
+    )
+    signed = GetOnlyMexcTransport(
+        object(), api_key="synthetic-test-key", api_secret="synthetic-test-secret",
+    )
+    monkeypatch.setattr(guardian.V40LogicalGuardianReader, "read_snapshot", read_snapshot)
+    monkeypatch.setattr(guardian, "_components", lambda _: (Venue(), Completeness()))
+    monkeypatch.setattr(account, "_hedge_mode_bounded_get", mode_get)
+    out = await guardian.observe_v40_logical_guardian(reader=reader, signed_get=signed)
+    assert out.status == expected
+    assert out.entry_allowed is out.live_authorization is out.emergency_close_allowed is False
+    assert out.mexc_posts == out.database_writes == 0
+    if scenario == "wrong_position_mode":
+        assert not reads and not origin_calls
+    elif scenario == "order_get_failure":
+        assert origin_calls == [("TEST3_USDT", "v40x3c1")]
+    else:
+        assert reads == [
+            "ledger", "positions", "stops", "completeness",
+            "ledger", "positions", "stops",
+        ]
+    if scenario == "mixed_lifecycle":
+        assert origin_calls == [("TEST4_USDT", "v40e4c1")]
+        assert out.owned_cross_positions_count == 3
+        assert out.all_owned_cross_native_market_sl_verified is False
+    if scenario == "four_open":
+        assert out.owned_cross_positions_count == 4
+        assert not origin_calls
+    if expected.endswith("_HALT"):
+        assert out.incident_alert is True
+
+
+@pytest.mark.asyncio
+async def test_four_slot_restart_real_postgres_reader_and_mock_http_no_posts(world):
+    """Direct fixture seed, not executor dispatch or production evidence."""
+    from tests.v40_isolated_venue import Position
+    venue, _build, _clock, conn, _notices = world
+    symbols = ("ALPHA_USDT", "BRAVO_USDT", "CHARLIE_USDT", "DELTA_USDT")
+    for n, symbol in enumerate(symbols, 1):
+        signal_id, pid, oid = 100 + n, 200 + n, 300 + n
+        lid = f"v40l{signal_id}"
+        await conn.execute("""
+            INSERT INTO public.t100_v40_logical_positions
+              (logical_id,signal_id,symbol,planned_contracts,child_count,
+               position_id,entry_price,filled_contracts,filled_at_ts,
+               native_stop_price,state)
+            VALUES ($1,$2,$3,10,1,$4,100,10,$5,175,'OPEN')
+        """, lid, signal_id, symbol, str(pid), T0)
+        await conn.execute("""
+            INSERT INTO public.t100_v40_child_orders
+              (external_oid,logical_id,purpose,child_index,planned_contracts,
+               state,exchange_order_id,filled_contracts,avg_price,fee_usdt,
+               bar_open_ts)
+            VALUES ($1,$2,'ENTRY',1,10,'RECONCILED',$3,10,100,0.4,$4)
+        """, f"v40e{signal_id}c1", lid, str(oid), T0)
+        position = Position(pid, symbol, D("10"), D("100"), 3,
+                            D("100"), venue.now_ms())
+        venue.positions[pid] = position
+        venue._place_stop(position, D("10"), D("175"), oid)
+
+    # No executor or permit provider is instantiated or invoked. Use a new
+    # restricted pool and new signed GET transport for each observation.
+    snapshots = []
+    for _ in range(2):
+        pool = await role_pool(V40_GUARDIAN_READER_ROLE, readonly=True)
+        try:
+            reader = V40LogicalGuardianReader(pool, expected_role=V40_GUARDIAN_READER_ROLE)
+            snapshots.append(await reader.read_snapshot())
+            async with venue.client() as client:
+                signed = GetOnlyMexcTransport(client, api_key=KEY, api_secret=SECRET)
+                out = await observe_v40_logical_guardian(reader=reader, signed_get=signed)
+            assert out.status == "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
+            assert out.owned_cross_positions_count == 4
+            assert out.incident_alert is False
+            assert out.entry_allowed is out.live_authorization is out.emergency_close_allowed is False
+            assert out.database_writes == out.mexc_posts == 0
+        finally:
+            await pool.close()
+    assert snapshots[0] == snapshots[1]
+    assert len(snapshots[0].positions) == 4
+    assert len(snapshots[0].children) == 4
+
+    # One degraded stop in the fourth slot must be visible after another
+    # reader restart, without modifying the ledger or mock venue.
+    target = next(s for s in venue.stops.values() if s["symbol"] == symbols[-1])
+    target["vol"] = 9
+    pool = await role_pool(V40_GUARDIAN_READER_ROLE, readonly=True)
+    try:
+        reader = V40LogicalGuardianReader(pool, expected_role=V40_GUARDIAN_READER_ROLE)
+        async with venue.client() as client:
+            signed = GetOnlyMexcTransport(client, api_key=KEY, api_secret=SECRET)
+            out = await observe_v40_logical_guardian(reader=reader, signed_get=signed)
+        assert out.status == "V40_GUARDIAN_LOGICAL_AGGREGATE_PROTECTION_HALT"
+        assert out.incident_alert is True
+        assert out.entry_allowed is out.live_authorization is out.emergency_close_allowed is False
+        assert out.database_writes == out.mexc_posts == 0
+        assert await reader.read_snapshot() == snapshots[0]
+    finally:
+        await pool.close()
+    assert venue.posts == []
+    assert venue.requests and all(method == "GET" for method, _ in venue.requests)
