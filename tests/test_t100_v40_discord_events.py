@@ -235,3 +235,51 @@ def test_live_trader_emits_error_once_then_skips_signal(monkeypatch):
     assert count==3
     assert len(received)==1
     assert received[0].severity=="critical"
+
+
+def test_halt_notice_retries_only_until_acknowledgement(monkeypatch, capsys):
+    sends, closed, delays = [], [], []
+
+    class Sender:
+        def __init__(self, url, *, cooldown_seconds):
+            assert url == HOOK
+        async def send(self, event):
+            sends.append(event.key)
+            if len(sends) == 1:
+                raise TimeoutError("private URL omitted")
+            return len(sends) == 3
+        async def close(self):
+            closed.append(True)
+
+    async def pause(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr(notices, "T100LiveOpsNotifier", Sender)
+    monkeypatch.setattr(notices.asyncio, "sleep", pause)
+    event = notices.OpsNotice("v40-app-halt", "halt", "desc", "critical")
+    assert asyncio.run(notices.send_v40_notice(
+        {"T100_V40_DISCORD_WEBHOOK_URL": HOOK}, event,
+    )) is True
+    assert sends == ["v40-app-halt"] * 3 and len(closed) == 3
+    assert delays == [0.5, 1.0]
+    captured = capsys.readouterr().out
+    assert HOOK not in captured and "private URL omitted" not in captured
+    assert '"retrying": true' in captured and '"success": true' in captured
+
+
+def test_failed_nonhalt_notification_does_not_delay_cycle(monkeypatch):
+    sends = []
+    class Sender:
+        def __init__(self, url, *, cooldown_seconds):
+            pass
+        async def send(self, event):
+            sends.append(event.key)
+            return False
+        async def close(self):
+            pass
+    monkeypatch.setattr(notices, "T100LiveOpsNotifier", Sender)
+    event = notices.OpsNotice("v40-app-entry", "entry", "desc", "info")
+    assert asyncio.run(notices.send_v40_notice(
+        {"T100_V40_DISCORD_WEBHOOK_URL": HOOK}, event,
+    )) is False
+    assert sends == ["v40-app-entry"]

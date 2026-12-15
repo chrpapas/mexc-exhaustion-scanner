@@ -14,7 +14,9 @@ outside the repository. Nothing here authorizes an order.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import hmac
 import re
 import time
@@ -26,6 +28,8 @@ import httpx
 PATH = "/api/v3/uid"
 UID_PIN_KEY = "T100_V40_ACCOUNT_UID_SHA256"
 STATUS_BOUND = "V40_ACCOUNT_UID_MATCHES_PIN_NONAUTHORIZING"
+_UID_RETRY_DELAYS = (0.5, 1.0)
+_UID_RETRY_HTTP = frozenset((429, 500, 502, 503, 504))
 
 
 @dataclass(frozen=True)
@@ -49,8 +53,14 @@ def valid_uid_pin(pin: object) -> bool:
 async def read_v40_account_uid_binding(
     *, key: str, secret: str, pinned_uid_sha256: str,
     client: httpx.AsyncClient | None = None, now_ms: int | None = None,
+    retry_transient: bool = False,
 ) -> V40AccountUidBinding:
-    """One signed GET; True only when the reported UID matches the pin."""
+    """Signed GET; optional bounded transport retries before a cycle starts.
+
+    A matching fresh response is required. Never retry a UID mismatch, invalid
+    response, credential/configuration error, or non-transient HTTP status.
+    Existing callers retain one attempt unless explicitly opting in.
+    """
     fail = V40AccountUidBinding
     if (
         type(key) is not str or len(key) < 12 or key != key.strip()
@@ -59,32 +69,55 @@ async def read_v40_account_uid_binding(
         return fail("V40_ACCOUNT_UID_CREDENTIALS_UNAVAILABLE")
     if not valid_uid_pin(pinned_uid_sha256):
         return fail("V40_ACCOUNT_UID_PIN_FORMAT_INVALID")
-    timestamp = int(time.time() * 1000) if now_ms is None else now_ms
-    if type(timestamp) is not int or timestamp <= 0:
-        return fail("V40_ACCOUNT_UID_CLOCK_INVALID")
-    # The Spot API signs the EXACT query string without the signature.
-    unsigned = urlencode((("timestamp", str(timestamp)),))
-    signature = hmac.new(
-        secret.encode("utf-8"), unsigned.encode("utf-8"), hashlib.sha256,
-    ).hexdigest()
     created = client is None
     if created:
         client = httpx.AsyncClient(
             base_url="https://api.mexc.com", trust_env=False,
             follow_redirects=False, timeout=httpx.Timeout(6.0),
         )
+    delays = _UID_RETRY_DELAYS if retry_transient is True else ()
     try:
         if str(client.base_url).rstrip("/") != "https://api.mexc.com":
             return fail("V40_ACCOUNT_UID_HOST_UNPINNED")
-        response = await client.get(
-            PATH + "?" + unsigned + "&signature=" + signature,
-            headers={"X-MEXC-APIKEY": key},
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except Exception:
-        # Never log the signed URL, response body, key, secret or UID.
-        return fail("V40_ACCOUNT_UID_GET_UNAVAILABLE")
+        for attempt in range(len(delays) + 1):
+            timestamp = int(time.time() * 1000) if now_ms is None else now_ms
+            if type(timestamp) is not int or timestamp <= 0:
+                return fail("V40_ACCOUNT_UID_CLOCK_INVALID")
+            # Re-sign each attempt; never reuse a stale real timestamp.
+            unsigned = urlencode((("timestamp", str(timestamp)),))
+            signature = hmac.new(
+                secret.encode("utf-8"), unsigned.encode("utf-8"), hashlib.sha256,
+            ).hexdigest()
+            retryable = False
+            try:
+                response = await client.get(
+                    PATH + "?" + unsigned + "&signature=" + signature,
+                    headers={"X-MEXC-APIKEY": key},
+                )
+                response.raise_for_status()
+                payload = response.json()
+            except httpx.HTTPStatusError as exc:
+                retryable = exc.response.status_code in _UID_RETRY_HTTP
+                detail = "TRANSIENT_HTTP" if retryable else "HTTP_REJECTED"
+            except (httpx.TimeoutException, httpx.NetworkError,
+                    httpx.RemoteProtocolError):
+                retryable = True
+                detail = "TRANSIENT_TRANSPORT"
+            except Exception:
+                detail = "RESPONSE_OR_REQUEST_INVALID"
+            else:
+                break
+            # Fixed codes only; no request URLs, headers, bodies or UID.
+            will_retry = retryable and attempt < len(delays)
+            if retry_transient is True:
+                print(json.dumps({
+                    "status": "V40_ACCOUNT_UID_READ_FAILURE",
+                    "attempt": attempt + 1, "reason": detail,
+                    "retrying": will_retry,
+                }, sort_keys=True), flush=True)
+            if not will_retry:
+                return fail("V40_ACCOUNT_UID_GET_UNAVAILABLE")
+            await asyncio.sleep(delays[attempt])
     finally:
         if created:
             await client.aclose()
