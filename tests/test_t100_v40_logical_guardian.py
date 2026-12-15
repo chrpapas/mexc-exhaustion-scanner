@@ -393,3 +393,77 @@ def test_incident_observation_reports_residual_and_pending_child_without_close_a
     assert report.slots[2].active_stops == 0
     assert report.slots[2].submitting_children == 1
     assert report.emergency_close_allowed is False
+
+
+
+def _snapshot_with_closed_same_symbol():
+    snapshot, positions, stops = _four_slot_snapshot()
+    symbol = snapshot.positions[0]["symbol"]
+    snapshot.positions.insert(0, {
+        "logical_id": "v40l99", "symbol": symbol, "state": "CLOSED",
+        "position_id": "999", "native_stop_price": D("175"),
+    })
+    snapshot.children.extend([
+        {"logical_id": "v40l99", "purpose": purpose, "state": "RECONCILED",
+         "planned_contracts": D("10"), "filled_contracts": D("10")}
+        for purpose in ("ENTRY", "EXIT")
+    ])
+    snapshot.accounting.append({
+        "logical_id": "v40l99", "position_id": "999", "symbol": symbol,
+        "entry_contracts": D("10"), "closed_contracts": D("10"),
+        "funding_records": 0,
+    })
+    return snapshot, positions, stops
+
+
+def test_same_symbol_history_diagnostic_retains_existing_guardian_halt():
+    from app.t100_v40_logical_incident_observation import observe_incident_snapshot
+    snapshot, positions, stops = _snapshot_with_closed_same_symbol()
+    report = observe_incident_snapshot(snapshot, positions=positions, stops=stops, orders={})
+    assert report.account_status == "V40_GUARDIAN_LOGICAL_CONSERVATION_HALT"
+    assert len(report.slots) == 4
+    assert len(report.historical_symbol_observations) == 1
+    assert report.historical_symbol_observations[0].issues == ()
+    assert report.live_authorization is report.emergency_close_allowed is False
+    assert report.database_writes == report.mexc_posts == 0
+
+
+@pytest.mark.parametrize("fault,issue", [
+    ("reused_id", "historical_position_id_still_present"),
+    ("old_stop", "historical_position_has_active_stop"),
+    ("unresolved_child", "unresolved_historical_child"),
+    ("quantity", "historical_quantity_mismatch"),
+    ("accounting", "historical_accounting_mismatch"),
+    ("funding", "historical_funding_identity_mismatch"),
+    ("native", "historical_native_fill_identity_mismatch"),
+    ("nonfinite", "historical_quantity_unverified"),
+])
+def test_same_symbol_history_reports_actual_unresolved_evidence(fault, issue):
+    from app.t100_v40_logical_incident_observation import observe_incident_snapshot
+    snapshot, positions, stops = _snapshot_with_closed_same_symbol()
+    if fault == "reused_id":
+        snapshot.positions[0]["position_id"] = str(positions[0]["positionId"])
+    elif fault == "old_stop":
+        stops.append(dict(stops[0], id=999, positionId=999))
+    elif fault == "unresolved_child":
+        snapshot.children[-1]["state"] = "UNKNOWN"
+    elif fault == "quantity":
+        snapshot.children[-1]["filled_contracts"] = D("9")
+    elif fault == "accounting":
+        snapshot.accounting[0]["closed_contracts"] = D("9")
+    elif fault == "funding":
+        snapshot.funding.append({
+            "logical_id": "v40l99", "position_id": "101",
+            "symbol": snapshot.positions[0]["symbol"],
+        })
+    elif fault == "native":
+        snapshot.native_fills.append({
+            "logical_id": "v40l99", "position_id": "101",
+            "symbol": snapshot.positions[0]["symbol"], "filled_contracts": D("1"),
+        })
+    elif fault == "nonfinite":
+        snapshot.children[-1]["filled_contracts"] = D("NaN")
+    report = observe_incident_snapshot(snapshot, positions=positions, stops=stops, orders={})
+    assert issue in report.historical_symbol_observations[0].issues
+    assert report.live_authorization is report.emergency_close_allowed is False
+    assert report.database_writes == report.mexc_posts == 0

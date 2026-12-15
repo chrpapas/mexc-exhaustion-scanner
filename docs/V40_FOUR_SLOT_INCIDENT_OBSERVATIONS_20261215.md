@@ -37,3 +37,7 @@ Five synthetic regression cases cover simultaneous faults, account-wide orphan
 halt preservation, unverified snapshots, static stop fields without execution
 certification, and a partial residual with a pending child. No production
 service or trading setting is modified.
+
+## Same-symbol historical rows
+
+A synthetic reproduction confirms that the existing guardian returns a conservation halt when a CLOSED row shares a symbol with a current, separately identified position. The incident report now adds exact-ID historical observations for this situation, including unresolved children, unmatched quantities, accounting and funding mismatches, native-fill identity, reused position IDs and active historical stops. Nine synthetic regression cases preserve the original account-wide halt. An empty issue list is not a venue closure certificate; the live guardian, permit logic and runtime are unchanged. A reviewed correction of the actual guardian policy and independently authenticated finality evidence remain separate work.
