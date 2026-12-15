@@ -28,3 +28,7 @@ Remaining evidence: authenticated production restart/recovery observations for
 owned positions, native stop execution and partial close finality, and independent
 review of the full-portfolio emergency recovery procedure. Do not substitute
 synthetic cases for exchange evidence.
+
+## Restricted PostgreSQL and HTTP fixture integration
+
+A further CI-only test seeds four logical rows directly in the ephemeral PostgreSQL fixture and corresponding in-memory venue positions/stops, without invoking the executor or a permit provider. It reopens the actual restricted guardian pool and signed GET transport twice, checks the complete unchanged snapshot, then verifies a fourth-slot protection deficiency is detected after another reader restart. It asserts no mock HTTP POST and no observed ledger mutations. The simulated venue is not real exchange evidence; production recovery remains unverified. This test requires the existing PostgreSQL CI harness.

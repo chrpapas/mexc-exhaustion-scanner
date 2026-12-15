@@ -696,3 +696,74 @@ async def test_four_slot_restart_readonly_bookends(monkeypatch, scenario, expect
         assert not origin_calls
     if expected.endswith("_HALT"):
         assert out.incident_alert is True
+
+
+@pytest.mark.asyncio
+async def test_four_slot_restart_real_postgres_reader_and_mock_http_no_posts(world):
+    """Direct fixture seed, not executor dispatch or production evidence."""
+    from tests.v40_isolated_venue import Position
+    venue, _build, _clock, conn, _notices = world
+    symbols = ("ALPHA_USDT", "BRAVO_USDT", "CHARLIE_USDT", "DELTA_USDT")
+    for n, symbol in enumerate(symbols, 1):
+        signal_id, pid, oid = 100 + n, 200 + n, 300 + n
+        lid = f"v40l{signal_id}"
+        await conn.execute("""
+            INSERT INTO public.t100_v40_logical_positions
+              (logical_id,signal_id,symbol,planned_contracts,child_count,
+               position_id,entry_price,filled_contracts,filled_at_ts,
+               native_stop_price,state)
+            VALUES ($1,$2,$3,10,1,$4,100,10,$5,175,'OPEN')
+        """, lid, signal_id, symbol, str(pid), T0)
+        await conn.execute("""
+            INSERT INTO public.t100_v40_child_orders
+              (external_oid,logical_id,purpose,child_index,planned_contracts,
+               state,exchange_order_id,filled_contracts,avg_price,fee_usdt,
+               bar_open_ts)
+            VALUES ($1,$2,'ENTRY',1,10,'RECONCILED',$3,10,100,0.4,$4)
+        """, f"v40e{signal_id}c1", lid, str(oid), T0)
+        position = Position(pid, symbol, D("10"), D("100"), 3,
+                            D("100"), venue.now_ms())
+        venue.positions[pid] = position
+        venue._place_stop(position, D("10"), D("175"), oid)
+
+    # No executor or permit provider is instantiated or invoked. Use a new
+    # restricted pool and new signed GET transport for each observation.
+    snapshots = []
+    for _ in range(2):
+        pool = await role_pool(V40_GUARDIAN_READER_ROLE, readonly=True)
+        try:
+            reader = V40LogicalGuardianReader(pool, expected_role=V40_GUARDIAN_READER_ROLE)
+            snapshots.append(await reader.read_snapshot())
+            async with venue.client() as client:
+                signed = GetOnlyMexcTransport(client, api_key=KEY, api_secret=SECRET)
+                out = await observe_v40_logical_guardian(reader=reader, signed_get=signed)
+            assert out.status == "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
+            assert out.owned_cross_positions_count == 4
+            assert out.incident_alert is False
+            assert out.entry_allowed is out.live_authorization is out.emergency_close_allowed is False
+            assert out.database_writes == out.mexc_posts == 0
+        finally:
+            await pool.close()
+    assert snapshots[0] == snapshots[1]
+    assert len(snapshots[0].positions) == 4
+    assert len(snapshots[0].children) == 4
+
+    # One degraded stop in the fourth slot must be visible after another
+    # reader restart, without modifying the ledger or mock venue.
+    target = next(s for s in venue.stops.values() if s["symbol"] == symbols[-1])
+    target["vol"] = 9
+    pool = await role_pool(V40_GUARDIAN_READER_ROLE, readonly=True)
+    try:
+        reader = V40LogicalGuardianReader(pool, expected_role=V40_GUARDIAN_READER_ROLE)
+        async with venue.client() as client:
+            signed = GetOnlyMexcTransport(client, api_key=KEY, api_secret=SECRET)
+            out = await observe_v40_logical_guardian(reader=reader, signed_get=signed)
+        assert out.status == "V40_GUARDIAN_LOGICAL_AGGREGATE_PROTECTION_HALT"
+        assert out.incident_alert is True
+        assert out.entry_allowed is out.live_authorization is out.emergency_close_allowed is False
+        assert out.database_writes == out.mexc_posts == 0
+        assert await reader.read_snapshot() == snapshots[0]
+    finally:
+        await pool.close()
+    assert venue.posts == []
+    assert venue.requests and all(method == "GET" for method, _ in venue.requests)
