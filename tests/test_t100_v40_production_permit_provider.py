@@ -392,3 +392,49 @@ async def test_supervised_validation_rejects_unapproved_signal_or_gross(tmp_path
     provider = _provider(_env_with_artifact(tmp_path, document))
     assert await _entry(provider) is None
     assert provider.last_status == "V40_SUPERVISED_VALIDATION_SCOPE_EXCEEDED"
+
+@pytest.mark.parametrize("case,expected", [
+    ("missing", "artifact_path_or_digest_missing"),
+    ("mismatch", "artifact_digest_mismatch"),
+    ("expired", "artifact_authorization_window_invalid"),
+    ("incomplete", "exact_native_market_stop_lifecycle_verified"),
+    ("valid", None),
+])
+def test_startup_evidence_diagnostic_is_readonly_and_nonauthorizing(tmp_path, case, expected):
+    from app.t100_v40_portfolio_application import release_evidence_startup_diagnostic
+
+    document = _artifact()
+    if case == "expired":
+        document["expires_at"] = 140
+    if case == "incomplete":
+        document["evidence"]["exact_native_market_stop_lifecycle_verified"] = False
+    env = _env_with_artifact(tmp_path, document)
+    if case == "missing":
+        del env[EVIDENCE_DIGEST_KEY]
+    elif case == "mismatch":
+        env[EVIDENCE_DIGEST_KEY] = "0" * 64
+    report = release_evidence_startup_diagnostic(env, clock_s=lambda: NOW)
+    assert report["status"] == "V40_APP_STARTUP_RELEASE_EVIDENCE_READONLY"
+    assert report["live_authorization"] is False
+    assert report["entry_permit_result"] == "NOT_REQUESTED"
+    assert report["release_evidence_verified"] is (expected is None)
+    if expected is None:
+        assert report["blockers"] == []
+    else:
+        assert expected in report["blockers"]
+    assert env[EVIDENCE_PATH_KEY] not in json.dumps(report)
+
+
+def test_startup_evidence_diagnostic_redacts_unexpected_failures(monkeypatch):
+    from app import t100_v40_production_permit_provider as module
+    from app.t100_v40_portfolio_application import release_evidence_startup_diagnostic
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("sensitive-detail-not-for-logs")
+
+    monkeypatch.setattr(module, "review_release_artifact", fail)
+    report = release_evidence_startup_diagnostic({})
+    assert report["blockers"] == ["unexpected_artifact_review_failure"]
+    assert report["release_evidence_verified"] is False
+    assert report["live_authorization"] is False
+    assert "sensitive-detail" not in json.dumps(report)
