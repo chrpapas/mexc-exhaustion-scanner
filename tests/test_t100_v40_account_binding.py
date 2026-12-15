@@ -135,3 +135,72 @@ def test_witness_binding_halt_code_is_stable():
         "V40_OWNED_CROSS_ACCOUNT_UID_BINDING_NOT_VERIFIED",
     )
     assert worker._safe_code(error) == str(error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", 429, 503])
+async def test_initial_uid_read_retries_transient_failure_only(monkeypatch, failure):
+    import app.t100_v40_account_uid_binding as binding
+
+    calls = []
+    pauses = []
+
+    async def pause(seconds):
+        pauses.append(seconds)
+
+    def handle(request):
+        calls.append(request.method)
+        if len(calls) == 1:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("private URL omitted", request=request)
+            return httpx.Response(failure)
+        return httpx.Response(200, json={"uid": "73000042"})
+
+    monkeypatch.setattr(binding.asyncio, "sleep", pause)
+    async with httpx.AsyncClient(
+        base_url="https://api.mexc.com", transport=httpx.MockTransport(handle),
+    ) as client:
+        out = await binding.read_v40_account_uid_binding(
+            key=KEY, secret=SECRET, client=client,
+            pinned_uid_sha256=uid_fingerprint("73000042"), retry_transient=True,
+        )
+    assert out.status == STATUS_BOUND and out.account_uid_bound
+    assert out.live_authorization is False and out.mexc_posts == 0
+    assert calls == ["GET", "GET"] and pauses == [0.5]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,expected_calls,expected_status", [
+    (503, 3, "V40_ACCOUNT_UID_GET_UNAVAILABLE"),
+    (403, 1, "V40_ACCOUNT_UID_GET_UNAVAILABLE"),
+    ("mismatch", 1, "V40_ACCOUNT_UID_PIN_MISMATCH"),
+    ("invalid", 1, "V40_ACCOUNT_UID_RESPONSE_INVALID"),
+])
+async def test_initial_uid_retry_exhaustion_or_hard_failure_is_closed(
+    monkeypatch, failure, expected_calls, expected_status,
+):
+    import app.t100_v40_account_uid_binding as binding
+    calls = []
+
+    async def pause(seconds):
+        pass
+
+    def handle(request):
+        calls.append(request.method)
+        if failure == "mismatch":
+            return httpx.Response(200, json={"uid": "73000043"})
+        if failure == "invalid":
+            return httpx.Response(200, json={})
+        return httpx.Response(failure)
+
+    monkeypatch.setattr(binding.asyncio, "sleep", pause)
+    async with httpx.AsyncClient(
+        base_url="https://api.mexc.com", transport=httpx.MockTransport(handle),
+    ) as client:
+        out = await binding.read_v40_account_uid_binding(
+            key=KEY, secret=SECRET, client=client,
+            pinned_uid_sha256=uid_fingerprint("73000042"), retry_transient=True,
+        )
+    assert out.status == expected_status
+    assert out.account_uid_bound is out.entry_allowed is out.live_authorization is False
+    assert out.mexc_posts == 0 and calls == ["GET"] * expected_calls

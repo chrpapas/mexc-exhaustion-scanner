@@ -232,11 +232,12 @@ class V40PortfolioApplication:
             raise V40PortfolioApplicationHalted("V40_APP_DAILY_LOSS_NOT_VERIFIED")
         return D(str(evidence.realized_today_loss_usdt))
 
-    async def _bound(self) -> bool:
+    async def _bound(self, *, retry_transient: bool = False) -> bool:
         binding = await read_v40_account_uid_binding(
             key=self.env.get("MEXC_API_KEY", ""), secret=self.env.get("MEXC_API_SECRET", ""),
             pinned_uid_sha256=self.env.get("T100_V40_ACCOUNT_UID_SHA256", ""),
             client=self.public_get,
+            **({"retry_transient": True} if retry_transient else {}),
         )
         return binding.account_uid_bound is True
 
@@ -371,8 +372,9 @@ class V40PortfolioApplication:
             return report
         if self.position_events is not None:
             report.events.extend(self.position_events.drain_report())
-        # Bookend 1: the pinned account before any evidence is used.
-        if not await self._bound():
+        # Bookend 1: retry only transient signed reads before using evidence.
+        # Later identity bookends remain single-attempt and fail closed.
+        if not await self._bound(retry_transient=True):
             report.status = "V40_APP_ACCOUNT_UID_BINDING_NOT_VERIFIED"
             return report
         report.account_identity_verified = True
