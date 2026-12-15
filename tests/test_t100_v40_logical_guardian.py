@@ -309,3 +309,87 @@ def test_four_slot_proven_partial_residual_observed_without_close_permission():
     assert out.owned_cross_positions_count == 4
     assert out.all_owned_cross_native_market_sl_verified is False
     assert out.incident_alert is False
+
+
+def test_incident_observation_reports_concurrent_slot_faults_without_authorization():
+    from app.t100_v40_logical_incident_observation import observe_incident_snapshot
+    snapshot, positions, stops = _four_slot_snapshot()
+    stops[0]["vol"] = "9"
+    snapshot.children[1]["state"] = "UNKNOWN"
+    positions[2]["positionId"] = 999
+    stops[2]["positionId"] = 999
+    report = observe_incident_snapshot(
+        snapshot, positions=positions, stops=stops, orders={},
+    )
+    assert len(report.slots) == 4
+    assert report.slots[0].guardian_status == "V40_GUARDIAN_LOGICAL_AGGREGATE_PROTECTION_HALT"
+    assert report.slots[1].unknown_children == 1
+    assert report.slots[2].guardian_status == "V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT"
+    assert report.slots[3].guardian_status == "V40_GUARDIAN_LOGICAL_LIFECYCLE_RECONCILED_NONAUTHORIZING"
+    assert "stopLossType" in report.slots[3].stop_field_issues
+    assert report.live_authorization is report.entry_allowed is report.emergency_close_allowed is False
+    assert report.native_stop_execution_certified is False
+    assert report.database_writes == report.mexc_posts == 0
+
+
+def test_incident_observation_preserves_global_orphan_stop_halt():
+    from app.t100_v40_logical_incident_observation import observe_incident_snapshot
+    snapshot, positions, stops = _four_slot_snapshot()
+    stops.append(dict(stops[0], symbol="ORPHAN_USDT", id=999, positionId=999))
+    report = observe_incident_snapshot(
+        snapshot, positions=positions, stops=stops, orders={},
+    )
+    assert report.account_status == "V40_GUARDIAN_LOGICAL_ORPHAN_STOP_HALT"
+    assert len(report.slots) == 4
+    assert report.emergency_close_allowed is False
+
+
+def test_incident_observation_refuses_unverified_snapshot():
+    from dataclasses import replace
+    from app.t100_v40_logical_incident_observation import observe_incident_snapshot
+    snapshot, positions, stops = _four_slot_snapshot()
+    report = observe_incident_snapshot(
+        replace(snapshot, readonly_repeatable_read=False),
+        positions=positions, stops=stops, orders={},
+    )
+    assert report.account_status == "V40_INCIDENT_SNAPSHOT_UNVERIFIED"
+    assert not report.slots
+
+
+def test_incident_observation_no_false_market_execution_certificate():
+    from app.t100_v40_logical_incident_observation import observe_incident_snapshot
+    snapshot, positions, stops = _four_slot_snapshot()
+    for stop in stops:
+        stop.update(triggerSide=0, isFinished=0, positionType=2, errorCode=0,
+                    stopLossType=0, stopLossReverse=2, lossTrend=1, volType=1,
+                    profitLossVolType="SAME", orderId=0)
+    report = observe_incident_snapshot(
+        snapshot, positions=positions, stops=stops, orders={},
+    )
+    assert all(not slot.stop_field_issues for slot in report.slots)
+    assert report.native_stop_execution_certified is False
+    assert report.live_authorization is False
+
+
+def test_incident_observation_reports_residual_and_pending_child_without_close_authority():
+    from app.t100_v40_logical_incident_observation import observe_incident_snapshot
+    snapshot, positions, stops = _four_slot_snapshot()
+    snapshot.positions[2].update(state="CLOSING", normal_exit_bar_ts=T0)
+    positions[2]["holdVol"] = "4"
+    snapshot.native_fills.append({
+        "logical_id": snapshot.positions[2]["logical_id"],
+        "filled_contracts": D("6"),
+    })
+    stops.pop(2)
+    snapshot.children.append({
+        "logical_id": snapshot.positions[2]["logical_id"], "purpose": "EXIT",
+        "state": "SUBMITTING", "recent_submitting": True,
+        "external_oid": "v40x3c1", "planned_contracts": D("4"),
+    })
+    report = observe_incident_snapshot(
+        snapshot, positions=positions, stops=stops, orders={},
+    )
+    assert report.slots[2].state == "CLOSING"
+    assert report.slots[2].active_stops == 0
+    assert report.slots[2].submitting_children == 1
+    assert report.emergency_close_allowed is False

@@ -1,0 +1,39 @@
+# Four-slot emergency incident observations (2026-12-15)
+
+**NONAUTHORIZING — offline diagnostics and synthetic tests only.**
+
+The integrated logical guardian checks all positions but returns its first
+critical fault. The separate `observe_incident_snapshot` function retains
+that account-wide result and reports each active slot independently, including
+unknown/submitting child counts, active stop count, and missing or inconsistent
+documented stop-market fields. It has no credentials, network, SQL writes,
+order dispatch, recovery state transition, or permit output. Inputs must come
+from an already obtained read-only snapshot; this tool does not authenticate
+them or provide a new inventory completeness certificate. A locally consistent
+slot never clears an account-wide fault.
+
+## Remaining limitations
+- The existing emergency close runner is restricted to the first single-owned
+  CROSS 1x pilot; it is not a four-slot emergency executor.
+- Production readback on December 15 showed no logical position, child in
+  SUBMITTING/UNKNOWN, native fill, finalized logical accounting, or V40
+  emergency close claim. No production four-slot recovery drill is evidenced.
+- The integrated guardian's aggregate coverage test does not by itself verify
+  all documented stop-market semantics. This additional static report detects
+  missing/contradictory fields without altering that guardian's policy. Passing
+  field checks does not prove attached origin, effective aggregate volume,
+  execution, liquidation survival or recovery.
+- Closed historical rows sharing an active symbol deserve explicit regression
+  review: the guardian currently indexes venue positions by symbol for every
+  ledger row, including CLOSED rows. Do not use this observation to clear a
+  halt or change admission.
+- Uncertain POST outcomes remain reconciliation-only; the report never advises
+  a second order. Existing operator and independent guardian procedures remain
+  in effect. No actual exchange behavior, release approval or recovery
+  certification is established by this change.
+
+## Verification
+Five synthetic regression cases cover simultaneous faults, account-wide orphan
+halt preservation, unverified snapshots, static stop fields without execution
+certification, and a partial residual with a pending child. No production
+service or trading setting is modified.
