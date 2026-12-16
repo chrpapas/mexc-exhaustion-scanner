@@ -378,7 +378,12 @@ class V40PortfolioApplication:
         if not ids or len(ids) != len(logicals) or len(set(ids)) != len(ids):
             self._review_baseline = None
             return {"status": "LEDGER_IDENTITIES_INCOMPLETE"}
+        ledger_symbols = {str(r["position_id"]): r["symbol"] for r in logicals}
         current = {str(p.get("positionId")) for p in positions}
+        if any(ledger_symbols.get(str(p.get("positionId"))) != p.get("symbol")
+               for p in positions):
+            self._review_baseline = None
+            return {"status": "POSITION_IDENTITY_OR_SYMBOL_DRIFT"}
         if len(current) == len(positions) and current == set(ids):
             self._review_baseline = (ids, deepcopy(positions), deepcopy(stops))
             return {"status": "BASELINE_OBSERVED_NONAUTHORIZING"}
@@ -520,6 +525,7 @@ class V40PortfolioApplication:
         # Bookend 1: retry only transient signed reads before using evidence.
         # Later identity bookends remain single-attempt and fail closed.
         if not await self._bound(retry_transient=True):
+            self._review_baseline = None
             report.status = "V40_APP_ACCOUNT_UID_BINDING_NOT_VERIFIED"
             return report
         report.account_identity_verified = True
