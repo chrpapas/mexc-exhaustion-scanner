@@ -83,3 +83,55 @@ def test_valid_terminal_record_has_exact_identity_and_quantity():
 def test_terminal_economics_reject_invalid_closed_record(change):
     with pytest.raises(V40LogicalAccountingHalted, match="V40_CLOSED_POSITION_ECONOMICS_UNVERIFIED"):
         validate_closed_position_record(LOGICAL | {"filled_contracts": "10"}, CLOSED | change)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["valid", "duplicate", "wrong_volume", "missing",
+                                    "wrong_position", "unknown_child", "order_drift"])
+async def test_observe_exact_recorded_close_deals(scenario):
+    from unittest.mock import AsyncMock
+
+    logical = LOGICAL | {"logical_id": "v40l1", "state": "REVIEW",
+                         "filled_contracts": "10"}
+    order = {
+        "orderId": "12345", "externalOid": "v40x1c1", "positionId": 9001,
+        "symbol": "ALPHA_USDT", "side": 2, "state": 3, "dealVol": "10",
+        "dealAvgPrice": "1.9", "feeCurrency": "USDT",
+    }
+    deal = {
+        "id": "23456", "orderId": "12345", "symbol": "ALPHA_USDT",
+        "side": 2, "vol": "10", "price": "1.9", "fee": "0.1",
+        "feeCurrency": "USDT", "timestamp": 123, "category": 1,
+    }
+    child = {"purpose": "EXIT", "state": "RECONCILED",
+             "filled_contracts": "10", "exchange_order_id": "12345",
+             "external_oid": "v40x1c1"}
+    deals = [deal]
+    second = dict(order)
+    if scenario == "duplicate":
+        deals = [dict(deal, vol="5"), dict(deal, vol="5")]
+    elif scenario == "wrong_volume":
+        deals = [dict(deal, vol="9")]
+    elif scenario == "missing":
+        deals = []
+    elif scenario == "wrong_position":
+        order["positionId"] = second["positionId"] = 9002
+    elif scenario == "unknown_child":
+        child["state"] = "UNKNOWN"
+    elif scenario == "order_drift":
+        second["dealVol"] = "9"
+    probe = SimpleNamespace(
+        raw_order_by_id=AsyncMock(side_effect=[order, second]),
+        raw_order_deal_details=AsyncMock(return_value=deals),
+    )
+    executor = SimpleNamespace(
+        probe=probe, load=AsyncMock(return_value=logical | {"children": [child]}),
+        _finished_stops=AsyncMock(return_value=[]), _execute=AsyncMock(),
+    )
+    result = await V40LogicalAccounting(executor=executor).observe_recorded_close_fills(
+        logical, CLOSED,
+    )
+    assert result["verified"] is (scenario == "valid")
+    executor._execute.assert_not_awaited()
+    if scenario == "valid":
+        assert result["order_count"] == result["deal_count"] == 1
