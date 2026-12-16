@@ -43,11 +43,12 @@ def validate_closed_position_record(
     logical: dict[str, Any], record: dict[str, Any],
 ) -> None:
     """Check exact terminal short-position economics; not close-order proof."""
+    if type(logical) is not dict or type(record) is not dict:
+        raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_ECONOMICS_UNVERIFIED")
     try:
         entry = _money(logical["filled_contracts"])
         valid = (
-            type(record) is dict
-            and re.fullmatch(r"[1-9][0-9]*", str(logical["position_id"])) is not None
+            re.fullmatch(r"[1-9][0-9]*", str(logical["position_id"])) is not None
             and str(record.get("positionId")) == str(logical["position_id"])
             and record.get("symbol") == logical["symbol"]
             and type(record.get("positionType")) is int and record["positionType"] == 2
