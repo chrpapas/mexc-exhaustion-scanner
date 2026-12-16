@@ -101,6 +101,7 @@ async def test_worker_review_observation_connects_existing_history_without_state
         }),
         collect_funding=AsyncMock(return_value=[]),
         finalize=AsyncMock(), sync_funding=AsyncMock(),
+        observe_recorded_close_fills=AsyncMock(return_value={"verified": False}),
     )
     assert (await app._review_reconciliation(
         logicals, data["after_positions"], data["after_stops"],

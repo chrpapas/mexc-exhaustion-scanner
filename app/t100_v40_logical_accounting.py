@@ -186,6 +186,110 @@ class V40LogicalAccounting:
             raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_RECORD_UNSTABLE")
         return first
 
+    async def observe_recorded_close_fills(
+        self, logical: dict[str, Any], record: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Read-only exact fill evidence from known journal and native stop IDs.
+
+        Unjournaled/manual closes are not adopted. This does not settle a
+        position, release a slot, or authorize any venue mutation.
+        """
+        from app.t100_live_fill_ledger import build_verified_order_fill_set
+
+        failure = {"status": "RECORDED_CLOSE_FILLS_UNVERIFIED", "verified": False}
+        try:
+            validate_closed_position_record(logical, record)
+            state = await self.executor.load(logical["logical_id"])
+            pid, symbol = str(logical["position_id"]), logical["symbol"]
+            if (
+                str(state.get("position_id")) != pid or state.get("symbol") != symbol
+                or state.get("state") != logical.get("state")
+                or _money(state.get("filled_contracts")) != _money(record["closeVol"])
+            ):
+                return failure
+            orders: dict[str, tuple[str | None, Any]] = {}
+            for child in state["children"]:
+                if child.get("purpose") != "EXIT":
+                    continue
+                if child.get("state") != "RECONCILED":
+                    return failure
+                volume = _money(child.get("filled_contracts"))
+                if volume < 0:
+                    return failure
+                if volume == 0:
+                    continue
+                oid = str(child.get("exchange_order_id") or "")
+                external = child.get("external_oid")
+                if not external or oid in orders:
+                    return failure
+                orders[oid] = (external, volume)
+            first_stops = await self.executor._finished_stops()
+            second_stops = await self.executor._finished_stops()
+            def own_stops(rows):
+                return sorted(json.dumps(r, sort_keys=True, default=str)
+                              for r in rows if str(r.get("positionId")) == pid)
+            if own_stops(first_stops) != own_stops(second_stops):
+                return failure
+            seen_stop_ids = set()
+            for stop in first_stops:
+                if str(stop.get("positionId")) != pid or stop.get("state") != 3:
+                    continue
+                sid = str(stop.get("id") or "")
+                oid = str(stop.get("placeOrderId") or "")
+                if (stop.get("symbol") != symbol or not sid.isdigit()
+                        or int(sid) <= 0 or sid in seen_stop_ids or oid in orders):
+                    return failure
+                seen_stop_ids.add(sid)
+                orders[oid] = (None, None)
+            if not orders:
+                return failure
+            total, weighted = D(0), D(0)
+            trade_ids = set()
+            for oid, (external, expected) in orders.items():
+                if not oid.isdigit() or int(oid) <= 0:
+                    return failure
+                first = await self.probe.raw_order_by_id(oid)
+                deals = await self.probe.raw_order_deal_details(oid)
+                second = await self.probe.raw_order_by_id(oid)
+                if first != second:
+                    return failure
+                if (
+                    str(first.get("orderId")) != oid
+                    or str(first.get("positionId")) != pid
+                    or first.get("symbol") != symbol or first.get("side") != 2
+                    or first.get("state") not in (3, 4, 5)
+                    or (external is not None and first.get("externalOid") != external)
+                ):
+                    return failure
+                quantity = _money(first.get("dealVol"))
+                if quantity < 0 or (expected is not None and expected != quantity):
+                    return failure
+                if quantity == 0:
+                    if deals:
+                        return failure
+                    continue
+                verified = build_verified_order_fill_set(
+                    order_id=oid, order=first, fills=deals,
+                    require_strategy_fully_filled=False,
+                )
+                ids = {fill.trade_id for fill in verified.fills}
+                if trade_ids.intersection(ids):
+                    return failure
+                trade_ids.update(ids)
+                total += verified.deal_volume
+                weighted += sum((fill.contracts * fill.price for fill in verified.fills), D(0))
+            if total <= 0 or total != _money(record["closeVol"]):
+                return failure
+            avg = _money(record["closeAvgPrice"])
+            if abs(weighted / total - avg) > max(D("0.00000001"), avg * D("0.00000001")):
+                return failure
+            return {
+                "status": "RECORDED_CLOSE_FILLS_OBSERVED_NONAUTHORIZING",
+                "verified": True, "order_count": len(orders), "deal_count": len(trade_ids),
+            }
+        except Exception:
+            return failure
+
     async def finalize(self, logical: dict[str, Any]) -> str:
         """Write the final accounting row once for a CLOSED logical position."""
         async with self.executor.pool.acquire() as conn:

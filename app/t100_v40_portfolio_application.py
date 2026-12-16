@@ -424,6 +424,7 @@ class V40PortfolioApplication:
             ):
                 raise ValueError("funding mismatch")
             report["closed_record_and_funding_observed"] = True
+            report["recorded_close_fills"] = await self.accounting.observe_recorded_close_fills(row, record)
         except Exception:
             report["closed_record_and_funding_observed"] = False
         return report
