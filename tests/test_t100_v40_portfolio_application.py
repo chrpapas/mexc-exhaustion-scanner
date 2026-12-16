@@ -329,6 +329,36 @@ async def test_full_lifecycle_through_successive_cycles(world, monkeypatch):
     assert D(report.funding_by_logical["v40l43"]) == D("0.5")      # 50 x 100 x 1e-4
     assert set(p.symbol for p in venue.positions.values()) == {"CHARLIE_USDT", "DELTA_USDT"}
 
+    # Final accounting is exactly-once and transactionally rolls back an
+    # inconsistent funding snapshot, even when the position is already closed.
+    from app.t100_v40_logical_accounting import V40LogicalAccountingHalted
+
+    closed = await app.executor.load("v40l41")
+    assert closed["state"] == "CLOSED"
+    assert await app.accounting.finalize(closed) == "V40_ACCOUNTING_ALREADY_FINAL"
+    count_before = await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_funding_settlements WHERE position_id=$1",
+        closed["position_id"],
+    )
+    assert count_before == 0
+    async def conflicting_funding(*_args):
+        return [{"id": "990001", "positionId": closed["position_id"],
+                 "symbol": closed["symbol"], "settleTime": int(clock["now"] * 1000),
+                 "rate": "0.0001", "positionValue": "5000", "funding": "0.5"}]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.accounting, "collect_funding", conflicting_funding)
+        with pytest.raises(V40LogicalAccountingHalted, match="V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE"):
+            await app.accounting.finalize(closed)
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_funding_settlements WHERE position_id=$1",
+        closed["position_id"],
+    ) == count_before
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+        closed["logical_id"],
+    ) == 1
+
     # Restart: a new application instance recovers the occupied positions.
     posts = len(venue.posts)
     restarted = build(issue_test_permit)
