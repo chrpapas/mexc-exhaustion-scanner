@@ -372,7 +372,7 @@ class V40PortfolioApplication:
     # ------------------------------------------------------------------
     async def _review_reconciliation(
         self, logicals: list[dict[str, Any]], positions: list[dict[str, Any]],
-        stops: list[dict[str, Any]],
+        stops: list[dict[str, Any]], *, verified_sets: list | None = None,
     ) -> dict[str, Any]:
         """Observe a position-specific disappearance; never settle or release it."""
         ids = tuple(sorted(str(r["position_id"]) for r in logicals if r.get("position_id")))
@@ -424,7 +424,9 @@ class V40PortfolioApplication:
             ):
                 raise ValueError("funding mismatch")
             report["closed_record_and_funding_observed"] = True
-            report["recorded_close_fills"] = await self.accounting.observe_recorded_close_fills(row, record)
+            report["recorded_close_fills"] = await self.accounting.observe_recorded_close_fills(
+                row, record, verified_sets=verified_sets,
+            )
         except Exception:
             report["closed_record_and_funding_observed"] = False
         return report
@@ -432,9 +434,9 @@ class V40PortfolioApplication:
     async def _observe_review_inventory(
         self, logicals: list[dict[str, Any]], report: V40AppCycleReport,
     ) -> None:
-        """GET-only monitoring while REVIEW blocks all execution.
+        """Venue GET-only monitoring while REVIEW blocks all execution.
 
-        Coverage is observational, not native-market-stop certification.
+        Verified fills may be journaled; coverage is not stop certification.
         Never mutate position state or infer ownership from symbol alone.
         """
         report.review_monitor_only = True
@@ -480,6 +482,7 @@ class V40PortfolioApplication:
                     ),
                     "coverage_status": status,
                 })
+            verified_sets = []
             report.review_inventory = {
                 "status": "OBSERVED_NONAUTHORIZING",
                 "positions": len(positions),
@@ -492,12 +495,24 @@ class V40PortfolioApplication:
                     s.get("symbol") not in owned for s in live_stops
                 ),
                 "logicals": details,
-                "reconciliation": await self._review_reconciliation(logicals, positions, live_stops),
+                "reconciliation": await self._review_reconciliation(
+                    logicals, positions, live_stops, verified_sets=verified_sets,
+                ),
             }
             if not await self._bound():
                 report.account_identity_verified = False
                 self._review_baseline = None
                 report.review_inventory = {"status": "ACCOUNT_IDENTITY_DRIFT"}
+                return
+            if verified_sets:
+                await self._fence()
+                from app.t100_live_fill_ledger import PostgresVerifiedFillLedger
+                ledger = PostgresVerifiedFillLedger(self.executor.pool)
+                # Each order and its deals commit atomically. Partial batches
+                # remain valid evidence, never a completed recovery claim.
+                for fill_set in verified_sets:
+                    await ledger.persist(fill_set)
+                report.review_inventory["reconciliation"]["recorded_fill_sets_persisted"] = len(verified_sets)
         except Exception:
             self._review_baseline = None
             report.review_inventory = {"status": "INVENTORY_UNVERIFIED"}
