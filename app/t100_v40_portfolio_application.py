@@ -66,6 +66,7 @@ from app.t100_v40_logical_position import (
     assess_protection, frozen_risk_trim_notional, plan_child_volumes,
 )
 from app.t100_v40_portfolio_emergency_observation import compare_emergency_inventory
+from app.t100_v40_logical_accounting import validate_closed_position_record
 from app.t100_v40_logical_position_executor import (
     V40LogicalOutcome,
     V40LogicalPositionExecutor,
@@ -413,15 +414,7 @@ class V40PortfolioApplication:
         # evidence, not order/deal reconciliation or a durable accounting write.
         try:
             record = await self.accounting._closed_record(row)
-            quantity = D(str(row["filled_contracts"]))
-            closed = D(str(record.get("closeVol")))
-            if (
-                record.get("symbol") != row["symbol"]
-                or str(record.get("positionId")) != pid
-                or record.get("state") != 3 or not quantity.is_finite()
-                or quantity <= 0 or closed != quantity
-            ):
-                raise ValueError("closed position identity or volume mismatch")
+            validate_closed_position_record(row, record)
             funding = await self.accounting.collect_funding(pid, row["symbol"])
             observed_funding = sum((D(str(r["funding"])) for r in funding), D(0))
             venue_funding = D(str(record["holdFee"]))
