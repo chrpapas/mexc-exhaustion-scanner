@@ -61,7 +61,9 @@ from app.t100_v40_exchange_leverage_plan import (
     V40CrossLeverageInputs,
     assess_exact_v40_cross_leverage,
 )
-from app.t100_v40_logical_position import frozen_risk_trim_notional, plan_child_volumes
+from app.t100_v40_logical_position import (
+    assess_protection, frozen_risk_trim_notional, plan_child_volumes,
+)
 from app.t100_v40_logical_position_executor import (
     V40LogicalOutcome,
     V40LogicalPositionExecutor,
@@ -130,6 +132,8 @@ class V40AppCycleReport:
     # entry permit separately, without claiming that a venue order was posted.
     live_authorization: bool = False
     entry_permit_result: str = "NOT_REQUESTED"
+    review_monitor_only: bool = False
+    review_inventory: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ordinary(self) -> bool:
@@ -361,6 +365,72 @@ class V40PortfolioApplication:
         return max(D(0), quota - used), used
 
     # ------------------------------------------------------------------
+    async def _observe_review_inventory(
+        self, logicals: list[dict[str, Any]], report: V40AppCycleReport,
+    ) -> None:
+        """GET-only monitoring while REVIEW blocks all execution.
+
+        Coverage is observational, not native-market-stop certification.
+        Never mutate position state or infer ownership from symbol alone.
+        """
+        report.review_monitor_only = True
+        try:
+            positions = await self.probe.raw_open_positions()
+            stops = await self.probe.raw_open_stops()
+            orders = await self.probe.raw_open_order_counts()
+            if not await self._bound():
+                report.account_identity_verified = False
+                report.review_inventory = {"status": "ACCOUNT_IDENTITY_DRIFT"}
+                return
+            owned = {r["symbol"] for r in logicals}
+            live_stops = [s for s in stops if s.get("state") == 1]
+            details = []
+            for row in logicals:
+                symbol = row["symbol"]
+                matches = [p for p in positions if p.get("symbol") == symbol]
+                if len(matches) > 1:
+                    status = "AMBIGUOUS_POSITION"
+                elif matches and (
+                    not row.get("position_id")
+                    or str(matches[0].get("positionId")) != str(row["position_id"])
+                ):
+                    status = "POSITION_IDENTITY_UNVERIFIED"
+                else:
+                    try:
+                        result = assess_protection(
+                            position=matches[0] if matches else None,
+                            stops=live_stops, symbol=symbol,
+                            logical_stop_price=D(row["native_stop_price"]),
+                        )
+                        status = result.status
+                    except Exception:
+                        status = "STOP_COVERAGE_UNVERIFIED"
+                details.append({
+                    "logical_id": row["logical_id"],
+                    "symbol": symbol,
+                    "ledger_state": row["state"],
+                    "observed_positions": len(matches),
+                    "observed_live_stops": sum(
+                        s.get("symbol") == symbol for s in live_stops
+                    ),
+                    "coverage_status": status,
+                })
+            report.review_inventory = {
+                "status": "OBSERVED_NONAUTHORIZING",
+                "positions": len(positions),
+                "live_stops": len(live_stops),
+                "open_orders": orders["sumCount"],
+                "unowned_symbol_positions": sum(
+                    p.get("symbol") not in owned for p in positions
+                ),
+                "unowned_symbol_stops": sum(
+                    s.get("symbol") not in owned for s in live_stops
+                ),
+                "logicals": details,
+            }
+        except Exception:
+            report.review_inventory = {"status": "INVENTORY_UNVERIFIED"}
+
     async def run_cycle(self) -> V40AppCycleReport:
         from app.t100_live_leader_fencing import LeaderLeaseHalted
 
@@ -388,8 +458,15 @@ class V40PortfolioApplication:
         if any(r["state"] == "REVIEW" for r in logicals):
             report.status = "V40_APP_OPERATOR_REVIEW_REQUIRED"
             report.slots_in_use = len(logicals)
-            await self._notify("review", logical=[r["logical_id"] for r in logicals
-                                                  if r["state"] == "REVIEW"])
+            await self._observe_review_inventory(logicals, report)
+            await self._notify(
+                "review", logical=[r["logical_id"] for r in logicals
+                                  if r["state"] == "REVIEW"],
+                inventory_status=report.review_inventory["status"],
+                positions=report.review_inventory.get("positions", "unverified"),
+                coverage=[r["coverage_status"]
+                          for r in report.review_inventory.get("logicals", [])],
+            )
             return report
         owned = {r["symbol"] for r in logicals}
         positions = await self.probe.raw_open_positions()
@@ -1028,16 +1105,17 @@ async def run_application_monitor(
                     order_post_may_have_occurred=True,
                 )
             print(json.dumps(asdict(report), sort_keys=True, default=str), flush=True)
-            if not report.ordinary:
+            if not report.ordinary and not report.review_monitor_only:
                 try:
                     await notify("halt", {"status": report.status})
                 except Exception:
                     pass
                 return 2
-            events.mark_rest_reconciled(int(app.clock_s() * 1000))
+            if report.ordinary:
+                events.mark_rest_reconciled(int(app.clock_s() * 1000))
             count += 1
             if max_cycles is not None and count >= max_cycles:
-                return 0
+                return 2 if report.review_monitor_only else 0
             # A verified private WebSocket event wakes the next REST cycle
             # early; otherwise the fixed cadence applies.
             try:
