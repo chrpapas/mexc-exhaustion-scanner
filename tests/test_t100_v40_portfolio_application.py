@@ -381,10 +381,33 @@ async def test_foreign_account_and_review_state_fail_closed(world, monkeypatch):
     venue.stop_aggregation = "replace"                 # unverified hazard
     report = await build(issue_test_permit).run_cycle()
     assert report.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
-    again = await build(issue_test_permit).run_cycle()
+    posts = len(venue.posts)
+    review_app = build(issue_test_permit)
+    again = await review_app.run_cycle()
     assert again.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"   # latched
-    assert any(kind == "review" for kind, _ in notices)
+    assert again.review_monitor_only is True
+    assert not again.ordinary
+    assert again.entry_permit_result == "NOT_REQUESTED"
+    assert again.review_inventory["status"] == "OBSERVED_NONAUTHORIZING"
+    assert again.review_inventory["positions"] == 1
+    assert again.review_inventory["logicals"][0]["symbol"] == "ALPHA_USDT"
+    assert again.review_inventory["logicals"][0]["observed_positions"] == 1
+    assert len(venue.posts) == posts
+    assert any(kind == "review" and
+               payload.get("inventory_status") == "OBSERVED_NONAUTHORIZING"
+               for kind, payload in notices)
     assert json.dumps(again.events) is not None
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("simulated GET failure")
+
+    monkeypatch.setattr(review_app.probe, "raw_open_positions", unavailable)
+    failed_read = await review_app.run_cycle()
+    assert failed_read.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
+    assert failed_read.review_monitor_only is True
+    assert failed_read.review_inventory == {"status": "INVENTORY_UNVERIFIED"}
+    assert failed_read.entry_permit_result == "NOT_REQUESTED"
+    assert len(venue.posts) == posts
 
 
 @pytest.mark.asyncio
