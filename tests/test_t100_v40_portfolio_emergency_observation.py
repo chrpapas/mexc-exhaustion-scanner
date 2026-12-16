@@ -1,0 +1,77 @@
+from copy import deepcopy
+
+import pytest
+
+from app.t100_v40_portfolio_emergency_observation import compare_emergency_inventory
+
+
+def fixture():
+    positions = [
+        {"positionId": str(i), "symbol": f"TEST{i}_USDT",
+         "positionType": 2, "openType": 2, "state": 1, "holdVol": "4"}
+        for i in range(1, 5)
+    ]
+    stops = [
+        {"id": str(10 * i + j), "positionId": str(i),
+         "symbol": f"TEST{i}_USDT", "state": 1,
+         "vol": "2", "stopLossPrice": "175"}
+        for i in range(2, 5) for j in (1, 2)
+    ]
+    return dict(
+        target_position_id="1", ledger_position_ids=("1", "2", "3", "4"),
+        before_positions=positions, before_stops=stops,
+        after_positions=deepcopy(positions[1:]), after_stops=deepcopy(stops),
+    )
+
+
+def test_observe_target_absence_with_three_unchanged_peers():
+    result = compare_emergency_inventory(**fixture())
+    assert result.status == "TARGET_ABSENCE_AND_PEER_INVENTORY_OBSERVED"
+    assert result.unchanged_peer_count == 3
+    assert result.target_absent_observed is True
+    assert result.close_verified is False
+    assert result.slot_release_allowed is False
+    assert result.live_authorization is False
+
+
+@pytest.mark.parametrize("scenario", [
+    "peer_missing", "peer_quantity_changed", "stop_missing",
+    "stop_changed", "foreign_position", "foreign_stop", "target_still_open",
+    "duplicate_position", "duplicate_stop", "ambiguous_ledger", "invalid_number",
+    "underprotected_peer", "divergent_peer_stop",
+])
+def test_inconsistent_snapshots_do_not_report_success(scenario):
+    data = fixture()
+    if scenario == "peer_missing":
+        data["after_positions"].pop()
+    elif scenario == "peer_quantity_changed":
+        data["after_positions"][0]["holdVol"] = "3"
+    elif scenario == "stop_missing":
+        data["after_stops"].pop()
+    elif scenario == "stop_changed":
+        data["after_stops"][0]["stopLossPrice"] = "176"
+    elif scenario == "foreign_position":
+        data["after_positions"][0]["positionId"] = "99"
+    elif scenario == "foreign_stop":
+        data["after_stops"][0]["positionId"] = "99"
+    elif scenario == "target_still_open":
+        data["after_positions"].append(deepcopy(data["before_positions"][0]))
+    elif scenario == "duplicate_position":
+        data["after_positions"].append(deepcopy(data["after_positions"][0]))
+    elif scenario == "duplicate_stop":
+        data["after_stops"].append(deepcopy(data["after_stops"][0]))
+    elif scenario == "ambiguous_ledger":
+        data["ledger_position_ids"] = ("1", "2", "3", "3")
+    elif scenario == "invalid_number":
+        data["after_positions"][0]["holdVol"] = "NaN"
+    elif scenario == "underprotected_peer":
+        data["before_stops"][0]["vol"] = "1"
+        data["after_stops"][0]["vol"] = "1"
+    elif scenario == "divergent_peer_stop":
+        data["before_stops"][0]["stopLossPrice"] = "176"
+        data["after_stops"][0]["stopLossPrice"] = "176"
+    result = compare_emergency_inventory(**data)
+    assert result.target_absent_observed is False
+    assert result.close_verified is False
+    assert result.slot_release_allowed is False
+    assert result.live_authorization is False
