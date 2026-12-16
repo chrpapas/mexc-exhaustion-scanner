@@ -441,6 +441,79 @@ async def test_foreign_account_and_review_state_fail_closed(world, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_four_slot_review_native_close_durable_evidence_and_restart(world, monkeypatch):
+    """Exercise real restricted-role storage and signed simulated GETs.
+
+    Native close occurs in the isolated venue, not by a production POST.
+    REVIEW remains latched and the other three positions are untouched.
+    """
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    for signal_id, symbol in zip(range(41, 45), SYMBOLS[:4]):
+        await add_stage2(conn, signal_id, symbol)
+    app = build(issue_test_permit)
+    for _ in range(4):
+        assert (await app.run_cycle()).status == "V40_APP_ENTRY_OPENED"
+    target = await app.executor.load("v40l41")
+    pid = target["position_id"]
+    # Isolated fixture only: simulate an incident after a known protected entry.
+    await conn.execute(
+        "UPDATE public.t100_v40_logical_positions SET state='REVIEW', "
+        "review_reason='TEST_ISOLATED_INCIDENT' WHERE logical_id=$1",
+        target["logical_id"],
+    )
+    posts = len(venue.posts)
+    baseline = await app.run_cycle()
+    assert baseline.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
+    assert baseline.review_inventory["reconciliation"]["status"] == "BASELINE_OBSERVED_NONAUTHORIZING"
+    # Three attached stop children execute on the target only.
+    venue.move_price("ALPHA_USDT", "176")
+    assert len(venue.positions) == 3
+    after = await app.run_cycle()
+    assert after.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
+    reconciliation = after.review_inventory["reconciliation"]
+    assert reconciliation["unchanged_peer_count"] == 3
+    assert reconciliation["closed_record_and_funding_observed"] is True
+    assert reconciliation["recorded_close_fills"]["verified"] is True
+    count = reconciliation["recorded_fill_sets_persisted"]
+    assert count > 0
+    assert reconciliation["slot_release_allowed"] is False
+    assert after.slots_in_use == 4
+    assert after.live_authorization is False
+    assert len(venue.posts) == posts
+    stored = await conn.fetchrow(
+        "SELECT count(*) AS n, sum(deal_volume) AS quantity "
+        "FROM public.t100_live_order_fill_sets "
+        "WHERE position_id=$1 AND side='CLOSE_SHORT'", pid,
+    )
+    assert stored["n"] == count
+    assert stored["quantity"] == target["filled_contracts"]
+    deals = await conn.fetchval(
+        "SELECT count(*) FROM public.t100_live_order_fills "
+        "WHERE position_id=$1 AND side='CLOSE_SHORT'", pid,
+    )
+    assert deals == reconciliation["recorded_close_fills"]["deal_count"]
+    repeated = await app.run_cycle()
+    assert repeated.review_inventory["reconciliation"]["recorded_fill_sets_persisted"] == count
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_live_order_fill_sets "
+        "WHERE position_id=$1 AND side='CLOSE_SHORT'", pid,
+    ) == count
+    # A new worker cannot invent the missing pre-incident inventory, but the
+    # exact observed deals remain available in the durable ledger.
+    restarted = build(issue_test_permit)
+    result = await restarted.run_cycle()
+    assert result.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
+    assert result.review_inventory["reconciliation"]["status"] == "NO_MATCHING_PRIOR_OBSERVATION"
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_live_order_fills "
+        "WHERE position_id=$1 AND side='CLOSE_SHORT'", pid,
+    ) == deals
+    assert (await restarted.executor.load("v40l41"))["state"] == "REVIEW"
+    assert len(venue.posts) == posts
+
+
+@pytest.mark.asyncio
 async def test_paper_transport_forwards_only_gets_and_closes_delegate():
     from app.t100_v40_portfolio_application import (
         V40PortfolioApplicationHalted,V40ReadOnlyMexcClient,
