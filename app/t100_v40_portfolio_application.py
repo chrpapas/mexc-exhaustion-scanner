@@ -38,7 +38,8 @@ from __future__ import annotations
 
 import inspect
 import time
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -64,6 +65,7 @@ from app.t100_v40_exchange_leverage_plan import (
 from app.t100_v40_logical_position import (
     assess_protection, frozen_risk_trim_notional, plan_child_volumes,
 )
+from app.t100_v40_portfolio_emergency_observation import compare_emergency_inventory
 from app.t100_v40_logical_position_executor import (
     V40LogicalOutcome,
     V40LogicalPositionExecutor,
@@ -181,6 +183,8 @@ class V40PortfolioApplication:
         self.daily_loss = daily_loss or self._venue_daily_loss
         self.position_events = position_events
         self.frozen_rejections: dict[int, V40FrozenRejection] = {}
+        # Process-local observation only; never reconstruct a pre-incident snapshot.
+        self._review_baseline: tuple | None = None
         from app.t100_v40_legacy_recovery_guard import V40LegacyRecoveryGuard
         self.legacy_recovery = V40LegacyRecoveryGuard(pool=runtime_pool, client=client)
 
@@ -365,6 +369,72 @@ class V40PortfolioApplication:
         return max(D(0), quota - used), used
 
     # ------------------------------------------------------------------
+    async def _review_reconciliation(
+        self, logicals: list[dict[str, Any]], positions: list[dict[str, Any]],
+        stops: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Observe a position-specific disappearance; never settle or release it."""
+        ids = tuple(sorted(str(r["position_id"]) for r in logicals if r.get("position_id")))
+        if not ids or len(ids) != len(logicals) or len(set(ids)) != len(ids):
+            self._review_baseline = None
+            return {"status": "LEDGER_IDENTITIES_INCOMPLETE"}
+        ledger_symbols = {str(r["position_id"]): r["symbol"] for r in logicals}
+        current = {str(p.get("positionId")) for p in positions}
+        if any(ledger_symbols.get(str(p.get("positionId"))) != p.get("symbol")
+               for p in positions):
+            self._review_baseline = None
+            return {"status": "POSITION_IDENTITY_OR_SYMBOL_DRIFT"}
+        if len(current) == len(positions) and current == set(ids):
+            self._review_baseline = (ids, deepcopy(positions), deepcopy(stops))
+            return {"status": "BASELINE_OBSERVED_NONAUTHORIZING"}
+        baseline = self._review_baseline
+        if baseline is None or baseline[0] != ids:
+            return {"status": "NO_MATCHING_PRIOR_OBSERVATION"}
+        missing = set(ids) - current
+        if len(missing) != 1:
+            self._review_baseline = None
+            return {"status": "MULTIPLE_OR_NO_TARGET_ABSENCES"}
+        pid = next(iter(missing))
+        row = next(r for r in logicals if str(r["position_id"]) == pid)
+        if row["state"] != "REVIEW":
+            self._review_baseline = None
+            return {"status": "ABSENT_POSITION_NOT_IN_REVIEW"}
+        observed = compare_emergency_inventory(
+            target_position_id=pid, ledger_position_ids=ids,
+            before_positions=baseline[1], before_stops=baseline[2],
+            after_positions=positions, after_stops=stops,
+        )
+        report = asdict(observed)
+        report["logical_id"] = row["logical_id"]
+        if not observed.target_absent_observed:
+            self._review_baseline = None
+            return report
+        # Exact closed-position history and funding reads are supplementary
+        # evidence, not order/deal reconciliation or a durable accounting write.
+        try:
+            record = await self.accounting._closed_record(row)
+            quantity = D(str(row["filled_contracts"]))
+            closed = D(str(record.get("closeVol")))
+            if (
+                record.get("symbol") != row["symbol"]
+                or str(record.get("positionId")) != pid
+                or record.get("state") != 3 or not quantity.is_finite()
+                or quantity <= 0 or closed != quantity
+            ):
+                raise ValueError("closed position identity or volume mismatch")
+            funding = await self.accounting.collect_funding(pid, row["symbol"])
+            observed_funding = sum((D(str(r["funding"])) for r in funding), D(0))
+            venue_funding = D(str(record["holdFee"]))
+            if (
+                not observed_funding.is_finite() or not venue_funding.is_finite()
+                or abs(observed_funding - venue_funding) > D("0.00000001")
+            ):
+                raise ValueError("funding mismatch")
+            report["closed_record_and_funding_observed"] = True
+        except Exception:
+            report["closed_record_and_funding_observed"] = False
+        return report
+
     async def _observe_review_inventory(
         self, logicals: list[dict[str, Any]], report: V40AppCycleReport,
     ) -> None:
@@ -380,6 +450,7 @@ class V40PortfolioApplication:
             orders = await self.probe.raw_open_order_counts()
             if not await self._bound():
                 report.account_identity_verified = False
+                self._review_baseline = None
                 report.review_inventory = {"status": "ACCOUNT_IDENTITY_DRIFT"}
                 return
             owned = {r["symbol"] for r in logicals}
@@ -427,8 +498,14 @@ class V40PortfolioApplication:
                     s.get("symbol") not in owned for s in live_stops
                 ),
                 "logicals": details,
+                "reconciliation": await self._review_reconciliation(logicals, positions, live_stops),
             }
+            if not await self._bound():
+                report.account_identity_verified = False
+                self._review_baseline = None
+                report.review_inventory = {"status": "ACCOUNT_IDENTITY_DRIFT"}
         except Exception:
+            self._review_baseline = None
             report.review_inventory = {"status": "INVENTORY_UNVERIFIED"}
 
     async def run_cycle(self) -> V40AppCycleReport:
@@ -448,6 +525,7 @@ class V40PortfolioApplication:
         # Bookend 1: retry only transient signed reads before using evidence.
         # Later identity bookends remain single-attempt and fail closed.
         if not await self._bound(retry_transient=True):
+            self._review_baseline = None
             report.status = "V40_APP_ACCOUNT_UID_BINDING_NOT_VERIFIED"
             return report
         report.account_identity_verified = True
@@ -468,6 +546,7 @@ class V40PortfolioApplication:
                           for r in report.review_inventory.get("logicals", [])],
             )
             return report
+        self._review_baseline = None
         owned = {r["symbol"] for r in logicals}
         positions = await self.probe.raw_open_positions()
         stops = await self.probe.raw_open_stops()
