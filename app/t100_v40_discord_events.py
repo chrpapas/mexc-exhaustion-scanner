@@ -294,8 +294,14 @@ async def send_v40_notice(
             sender = T100LiveOpsNotifier(webhook, cooldown_seconds=0)
             sent = bool(await asyncio.wait_for(sender.send(notice), timeout_seconds))
             reason = "DELIVERED" if sent else "NOT_ACKNOWLEDGED"
+        except asyncio.TimeoutError:
+            reason = "DELIVERY_TIMEOUT"
+        except (ImportError, ModuleNotFoundError):
+            reason = "NOTIFIER_DEPENDENCY_UNAVAILABLE"
+        except (TypeError, ValueError):
+            reason = "NOTIFIER_INPUT_OR_CONFIGURATION_ERROR"
         except Exception:
-            pass
+            reason = "NOTIFIER_UNEXPECTED_ERROR"
         finally:
             if sender is not None:
                 try:
