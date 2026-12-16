@@ -42,6 +42,8 @@ from app.t100_v40_guardian_get_failure_codes import (
     SAFE_GUARDIAN_MODE_HALTS, SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS,
 )
 
+from app.t100_v40_guardian_operational_recovery import operational_recovery_status
+
 SCOPE=hashlib.sha256(b"T100_V40_DEDICATED_FIRST_CANARY_GUARDIAN").hexdigest()
 
 
@@ -67,6 +69,7 @@ class V40DurableGuardianStatus:
     trading_database_writes: int=0
     legacy_retirement_archive_verified: bool=False
     legacy_retirement_failure_predicate: str=""
+    operational_recovery_status: str="NOT_ASSESSED"
 
 
 class V40DurableGuardianHalted(RuntimeError):
@@ -740,6 +743,11 @@ async def run(
             pending_count=await outbox.pending_count()
             report=V40DurableGuardianStatus(
                 status=code,
+                operational_recovery_status=operational_recovery_status(
+                    observer_detail=_safe_observer_detail(heartbeat),
+                    healthy=healthy, critical_latched=state.critical_latched,
+                    pending_count=pending_count,
+                ),
                 observer_detail=_safe_observer_detail(heartbeat),
                 legacy_retirement_archive_verified=(
                     type(heartbeat) is V40CanaryGuardianHeartbeat
