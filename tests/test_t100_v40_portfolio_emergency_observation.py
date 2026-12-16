@@ -126,3 +126,50 @@ async def test_worker_review_observation_connects_existing_history_without_state
     )
     assert result["closed_record_and_funding_observed"] is False
     assert not result["slot_release_allowed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity_ok", [True, False])
+async def test_review_persists_only_after_account_bookend(identity_ok, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.t100_v40_portfolio_application import V40PortfolioApplication, V40AppCycleReport
+    from app import t100_live_fill_ledger
+
+    app = object.__new__(V40PortfolioApplication)
+    app._review_baseline = None
+    app.probe = SimpleNamespace(
+        raw_open_positions=AsyncMock(return_value=[]),
+        raw_open_stops=AsyncMock(return_value=[]),
+        raw_open_order_counts=AsyncMock(return_value={"sumCount": 0}),
+    )
+    app._bound = AsyncMock(side_effect=[True, identity_ok])
+    app._fence = AsyncMock()
+    app.executor = SimpleNamespace(pool=object())
+    evidence = object()
+
+    async def observe(*args, verified_sets):
+        verified_sets.append(evidence)
+        return {"close_verified": False, "slot_release_allowed": False,
+                "live_authorization": False}
+
+    app._review_reconciliation = observe
+    persist = AsyncMock(return_value="PERSISTED")
+    monkeypatch.setattr(t100_live_fill_ledger, "PostgresVerifiedFillLedger",
+                        lambda pool: SimpleNamespace(persist=persist))
+    report = V40AppCycleReport("V40_APP_OPERATOR_REVIEW_REQUIRED")
+    row = {"logical_id": "v40l1", "symbol": "TEST1_USDT", "state": "REVIEW",
+           "position_id": "1", "native_stop_price": "175"}
+    await app._observe_review_inventory([row], report)
+    if identity_ok:
+        persist.assert_awaited_once_with(evidence)
+        app._fence.assert_awaited_once()
+        assert report.review_inventory["reconciliation"]["recorded_fill_sets_persisted"] == 1
+        assert report.review_inventory["reconciliation"]["slot_release_allowed"] is False
+    else:
+        persist.assert_not_awaited()
+        app._fence.assert_not_awaited()
+        assert report.review_inventory["status"] == "ACCOUNT_IDENTITY_DRIFT"
+    assert row["state"] == "REVIEW"
+    assert report.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
+    assert report.live_authorization is False

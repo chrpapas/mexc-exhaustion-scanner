@@ -128,10 +128,15 @@ async def test_observe_exact_recorded_close_deals(scenario):
         probe=probe, load=AsyncMock(return_value=logical | {"children": [child]}),
         _finished_stops=AsyncMock(return_value=[]), _execute=AsyncMock(),
     )
+    verified_sets = []
     result = await V40LogicalAccounting(executor=executor).observe_recorded_close_fills(
-        logical, CLOSED,
+        logical, CLOSED, verified_sets=verified_sets,
     )
     assert result["verified"] is (scenario == "valid")
+    assert len(verified_sets) == (1 if scenario == "valid" else 0)
+    if verified_sets:
+        assert verified_sets[0].position_id == logical["position_id"]
+        assert verified_sets[0].order_id == "12345"
     executor._execute.assert_not_awaited()
     if scenario == "valid":
         assert result["order_count"] == result["deal_count"] == 1

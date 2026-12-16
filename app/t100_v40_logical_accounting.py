@@ -199,7 +199,8 @@ class V40LogicalAccounting:
         return first
 
     async def observe_recorded_close_fills(
-        self, logical: dict[str, Any], record: dict[str, Any],
+        self, logical: dict[str, Any], record: dict[str, Any], *,
+        verified_sets: list | None = None,
     ) -> dict[str, Any]:
         """Read-only exact fill evidence from known journal and native stop IDs.
 
@@ -257,6 +258,7 @@ class V40LogicalAccounting:
                 return failure
             total, weighted = D(0), D(0)
             trade_ids = set()
+            collected = []
             for oid, (external, expected) in orders.items():
                 if not oid.isdigit() or int(oid) <= 0:
                     return failure
@@ -288,6 +290,7 @@ class V40LogicalAccounting:
                 if trade_ids.intersection(ids):
                     return failure
                 trade_ids.update(ids)
+                collected.append(verified)
                 total += verified.deal_volume
                 weighted += sum((fill.contracts * fill.price for fill in verified.fills), D(0))
             if total <= 0 or total != _money(record["closeVol"]):
@@ -295,6 +298,8 @@ class V40LogicalAccounting:
             avg = _money(record["closeAvgPrice"])
             if abs(weighted / total - avg) > max(D("0.00000001"), avg * D("0.00000001")):
                 return failure
+            if verified_sets is not None:
+                verified_sets.extend(collected)
             return {
                 "status": "RECORDED_CLOSE_FILLS_OBSERVED_NONAUTHORIZING",
                 "verified": True, "order_count": len(orders), "deal_count": len(trade_ids),
