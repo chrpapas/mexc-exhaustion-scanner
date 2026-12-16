@@ -61,7 +61,14 @@ async def read_v40_account_uid_binding(
     response, credential/configuration error, or non-transient HTTP status.
     Existing callers retain one attempt unless explicitly opting in.
     """
-    fail = V40AccountUidBinding
+    def fail(status: str) -> V40AccountUidBinding:
+        # Fixed status from this function only; never serialize UID, pin,
+        # credentials, request metadata or remote response content.
+        print(json.dumps({
+            "status": "V40_ACCOUNT_UID_BINDING_FAILURE",
+            "reason": status,
+        }, sort_keys=True), flush=True)
+        return V40AccountUidBinding(status)
     if (
         type(key) is not str or len(key) < 12 or key != key.strip()
         or type(secret) is not str or len(secret) < 16 or secret != secret.strip()
@@ -109,12 +116,11 @@ async def read_v40_account_uid_binding(
                 break
             # Fixed codes only; no request URLs, headers, bodies or UID.
             will_retry = retryable and attempt < len(delays)
-            if retry_transient is True:
-                print(json.dumps({
-                    "status": "V40_ACCOUNT_UID_READ_FAILURE",
-                    "attempt": attempt + 1, "reason": detail,
-                    "retrying": will_retry,
-                }, sort_keys=True), flush=True)
+            print(json.dumps({
+                "status": "V40_ACCOUNT_UID_READ_FAILURE",
+                "attempt": attempt + 1, "reason": detail,
+                "retrying": will_retry,
+            }, sort_keys=True), flush=True)
             if not will_retry:
                 return fail("V40_ACCOUNT_UID_GET_UNAVAILABLE")
             await asyncio.sleep(delays[attempt])

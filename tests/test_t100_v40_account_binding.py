@@ -204,3 +204,40 @@ async def test_initial_uid_retry_exhaustion_or_hard_failure_is_closed(
     assert out.status == expected_status
     assert out.account_uid_bound is out.entry_allowed is out.live_authorization is False
     assert out.mexc_posts == 0 and calls == ["GET"] * expected_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,reason", [
+    (503, "V40_ACCOUNT_UID_GET_UNAVAILABLE"),
+    (403, "V40_ACCOUNT_UID_GET_UNAVAILABLE"),
+    ("mismatch", "V40_ACCOUNT_UID_PIN_MISMATCH"),
+    ("invalid", "V40_ACCOUNT_UID_RESPONSE_INVALID"),
+])
+async def test_single_read_failure_emits_safe_reason(failure, reason, capsys):
+    calls = []
+
+    def handle(request):
+        calls.append(request.method)
+        if failure == "mismatch":
+            return httpx.Response(200, json={"uid": "73000043"})
+        if failure == "invalid":
+            return httpx.Response(200, json={"detail": "private body"})
+        return httpx.Response(failure)
+
+    async with httpx.AsyncClient(
+        base_url="https://api.mexc.com", transport=httpx.MockTransport(handle),
+    ) as client:
+        out = await read_v40_account_uid_binding(
+            key=KEY, secret=SECRET, client=client,
+            pinned_uid_sha256=uid_fingerprint("73000042"),
+        )
+    assert out.status == reason and not out.account_uid_bound
+    assert calls == ["GET"]
+    output = capsys.readouterr().out
+    assert "V40_ACCOUNT_UID_BINDING_FAILURE" in output and reason in output
+    if isinstance(failure, int):
+        assert "V40_ACCOUNT_UID_READ_FAILURE" in output
+        assert '"retrying": false' in output
+    for sensitive in (KEY, SECRET, "73000042", "73000043", "private body",
+                      uid_fingerprint("73000042")):
+        assert sensitive not in output
