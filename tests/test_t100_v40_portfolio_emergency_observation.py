@@ -75,3 +75,51 @@ def test_inconsistent_snapshots_do_not_report_success(scenario):
     assert result.close_verified is False
     assert result.slot_release_allowed is False
     assert result.live_authorization is False
+
+
+@pytest.mark.asyncio
+async def test_worker_review_observation_connects_existing_history_without_state_changes():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.t100_v40_portfolio_application import V40PortfolioApplication
+
+    data = fixture()
+    logicals = [
+        {"position_id": str(i), "symbol": f"TEST{i}_USDT",
+         "logical_id": f"v40l{i}", "state": "REVIEW" if i == 1 else "OPEN",
+         "filled_contracts": "4"}
+        for i in range(1, 5)
+    ]
+    app = object.__new__(V40PortfolioApplication)
+    app._review_baseline = None
+    app.accounting = SimpleNamespace(
+        _closed_record=AsyncMock(return_value={
+            "positionId": "1", "symbol": "TEST1_USDT", "state": 3,
+            "closeVol": "4", "holdFee": "0",
+        }),
+        collect_funding=AsyncMock(return_value=[]),
+        finalize=AsyncMock(), sync_funding=AsyncMock(),
+    )
+    assert (await app._review_reconciliation(
+        logicals, data["after_positions"], data["after_stops"],
+    ))["status"] == "NO_MATCHING_PRIOR_OBSERVATION"
+    assert (await app._review_reconciliation(
+        logicals, data["before_positions"], data["before_stops"],
+    ))["status"] == "BASELINE_OBSERVED_NONAUTHORIZING"
+    result = await app._review_reconciliation(
+        logicals, data["after_positions"], data["after_stops"],
+    )
+    assert result["unchanged_peer_count"] == 3
+    assert result["closed_record_and_funding_observed"] is True
+    assert result["close_verified"] is False
+    assert result["slot_release_allowed"] is False
+    assert result["live_authorization"] is False
+    app.accounting.finalize.assert_not_awaited()
+    app.accounting.sync_funding.assert_not_awaited()
+    assert logicals[0]["state"] == "REVIEW"
+    app.accounting._closed_record.return_value["closeVol"] = "3"
+    result = await app._review_reconciliation(
+        logicals, data["after_positions"], data["after_stops"],
+    )
+    assert result["closed_record_and_funding_observed"] is False
+    assert not result["slot_release_allowed"]
