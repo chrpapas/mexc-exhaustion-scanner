@@ -111,13 +111,14 @@ class V40LogicalAccounting:
             raise V40LogicalAccountingHalted("V40_FUNDING_HISTORY_DRIFT_BETWEEN_PASSES")
         return first
 
-    async def sync_funding(self, logical: dict[str, Any]) -> tuple[int, D]:
-        """Persist every complete settlement exactly once; returns (new, total)."""
+    async def _persist_funding(
+        self, conn: Any, logical: dict[str, Any], rows: list[dict[str, Any]],
+    ) -> tuple[int, D]:
+        """Insert and verify all funding rows inside the caller's transaction."""
         position_id, symbol = logical["position_id"], logical["symbol"]
-        rows = await self.collect_funding(position_id, symbol)
         inserted = 0
         for row in rows:
-            status = await self.executor._execute(
+            status = await conn.execute(
                 "INSERT INTO public.t100_v40_funding_settlements (position_id, record_id, "
                 "logical_id, symbol, settle_time_ms, rate, position_value_usdt, "
                 "amount_usdt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) "
@@ -127,25 +128,36 @@ class V40LogicalAccounting:
                 _money(row["positionValue"]), _money(row["funding"]),
             )
             inserted += status.endswith(" 1")
-        async with self.executor.pool.acquire() as conn:
-            stored = {
-                r["record_id"]: r for r in await conn.fetch(
-                    "SELECT record_id, logical_id, amount_usdt, settle_time_ms "
-                    "FROM public.t100_v40_funding_settlements WHERE position_id=$1",
-                    position_id,
-                )
-            }
+        stored = {
+            r["record_id"]: r for r in await conn.fetch(
+                "SELECT record_id, logical_id, symbol, amount_usdt, settle_time_ms, "
+                "rate, position_value_usdt "
+                "FROM public.t100_v40_funding_settlements WHERE position_id=$1",
+                position_id,
+            )
+        }
         for row in rows:
             mine = stored.get(str(row["id"]))
             if (
                 mine is None or mine["logical_id"] != logical["logical_id"]
+                or mine["symbol"] != symbol
                 or mine["amount_usdt"] != _money(row["funding"])
                 or mine["settle_time_ms"] != int(row["settleTime"])
+                or mine["rate"] != _money(row["rate"])
+                or mine["position_value_usdt"] != _money(row["positionValue"])
             ):
                 raise V40LogicalAccountingHalted("V40_FUNDING_SETTLEMENT_IDENTITY_CONFLICT")
         if len(stored) != len(rows):
             raise V40LogicalAccountingHalted("V40_FUNDING_PERSISTED_NOT_ON_VENUE")
         return inserted, sum((r["amount_usdt"] for r in stored.values()), D(0))
+
+    async def sync_funding(self, logical: dict[str, Any]) -> tuple[int, D]:
+        """Persist a complete verified funding snapshot atomically."""
+        rows = await self.collect_funding(logical["position_id"], logical["symbol"])
+        async with self.executor.pool.acquire() as conn:
+            async with conn.transaction():
+                await self.executor._verified(conn)
+                return await self._persist_funding(conn, logical, rows)
 
     async def _closed_record_once(self, logical: dict[str, Any]) -> dict[str, Any]:
         """Find the exact closed position ID in either documented response shape.
@@ -291,49 +303,54 @@ class V40LogicalAccounting:
             return failure
 
     async def finalize(self, logical: dict[str, Any]) -> str:
-        """Write the final accounting row once for a CLOSED logical position."""
-        async with self.executor.pool.acquire() as conn:
-            if await conn.fetchval(
-                "SELECT 1 FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
-                logical["logical_id"],
-            ):
-                return "V40_ACCOUNTING_ALREADY_FINAL"
+        """Atomically record funding and final accounting for CLOSED positions."""
         if logical["state"] != "CLOSED" or not logical["position_id"]:
             raise V40LogicalAccountingHalted("V40_ACCOUNTING_POSITION_NOT_CLOSED")
         record = await self._closed_record(logical)
-        entry = D(logical["filled_contracts"])
         validate_closed_position_record(logical, record)
-        _records, funding = await self.sync_funding(logical)
-        if abs(funding - _money(record.get("holdFee"))) > D("0.00000001"):
-            raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
+        entry = _money(logical["filled_contracts"])
+        entry_price = _money(logical["entry_price"])
+        if entry_price <= 0:
+            raise V40LogicalAccountingHalted("V40_ACCOUNTING_ENTRY_PRICE_INVALID")
+        rows = await self.collect_funding(logical["position_id"], logical["symbol"])
         async with self.executor.pool.acquire() as conn:
-            count = await conn.fetchval(
-                "SELECT count(*) FROM public.t100_v40_funding_settlements "
-                "WHERE position_id=$1", logical["position_id"],
-            )
-        values = (
-            logical["logical_id"], logical["position_id"], logical["symbol"], entry,
-            D(logical["entry_price"]), _money(record["closeVol"]),
-            _money(record["closeAvgPrice"]), _money(record["realised"]),
-            _money(record["totalFee"]), funding, int(count),
-            int(record["updateTime"]),
-        )
-        inserted = await self.executor._execute(
-            "INSERT INTO public.t100_v40_logical_accounting (logical_id, position_id, "
-            "symbol, entry_contracts, entry_price, closed_contracts, close_avg_price, "
-            "realised_usdt, fees_usdt, funding_usdt, funding_records, closed_at_ms) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) "
-            "ON CONFLICT (logical_id) DO NOTHING RETURNING logical_id", *values,
-        )
-        if inserted is None:
-            async with self.executor.pool.acquire() as conn:
-                existing = await conn.fetchrow(
-                    "SELECT logical_id,position_id,symbol,entry_contracts,entry_price,"
-                    "closed_contracts,close_avg_price,realised_usdt,fees_usdt,"
-                    "funding_usdt,funding_records,closed_at_ms "
-                    "FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+            async with conn.transaction():
+                await self.executor._verified(conn)
+                current = await conn.fetchrow(
+                    "SELECT state,position_id,symbol,filled_contracts,entry_price "
+                    "FROM public.t100_v40_logical_positions WHERE logical_id=$1 FOR UPDATE",
                     logical["logical_id"],
                 )
-            if existing is None or tuple(existing.values()) != values:
-                raise V40LogicalAccountingHalted("V40_ACCOUNTING_IDENTITY_CONFLICT")
-        return "V40_ACCOUNTING_FINAL_RECORDED"
+                if current is None or tuple(current.values()) != (
+                    "CLOSED", logical["position_id"], logical["symbol"], entry, entry_price,
+                ):
+                    raise V40LogicalAccountingHalted("V40_ACCOUNTING_LOGICAL_STATE_CHANGED")
+                _new, funding = await self._persist_funding(conn, logical, rows)
+                if abs(funding - _money(record.get("holdFee"))) > D("0.00000001"):
+                    raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
+                values = (
+                    logical["logical_id"], logical["position_id"], logical["symbol"], entry,
+                    entry_price, _money(record["closeVol"]),
+                    _money(record["closeAvgPrice"]), _money(record["realised"]),
+                    _money(record["totalFee"]), funding, len(rows),
+                    int(record["updateTime"]),
+                )
+                inserted = await conn.fetchrow(
+                    "INSERT INTO public.t100_v40_logical_accounting (logical_id, position_id, "
+                    "symbol, entry_contracts, entry_price, closed_contracts, close_avg_price, "
+                    "realised_usdt, fees_usdt, funding_usdt, funding_records, closed_at_ms) "
+                    "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) "
+                    "ON CONFLICT (logical_id) DO NOTHING RETURNING logical_id", *values,
+                )
+                if inserted is None:
+                    existing = await conn.fetchrow(
+                        "SELECT logical_id,position_id,symbol,entry_contracts,entry_price,"
+                        "closed_contracts,close_avg_price,realised_usdt,fees_usdt,"
+                        "funding_usdt,funding_records,closed_at_ms "
+                        "FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+                        logical["logical_id"],
+                    )
+                    if existing is None or tuple(existing.values()) != values:
+                        raise V40LogicalAccountingHalted("V40_ACCOUNTING_IDENTITY_CONFLICT")
+                    return "V40_ACCOUNTING_ALREADY_FINAL"
+                return "V40_ACCOUNTING_FINAL_RECORDED"
