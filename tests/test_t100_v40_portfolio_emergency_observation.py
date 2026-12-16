@@ -95,7 +95,9 @@ async def test_worker_review_observation_connects_existing_history_without_state
     app.accounting = SimpleNamespace(
         _closed_record=AsyncMock(return_value={
             "positionId": "1", "symbol": "TEST1_USDT", "state": 3,
-            "closeVol": "4", "holdFee": "0",
+            "closeVol": "4", "holdFee": "0", "positionType": 2,
+            "holdVol": "0", "closeAvgPrice": "100", "realised": "0",
+            "totalFee": "0", "updateTime": 123,
         }),
         collect_funding=AsyncMock(return_value=[]),
         finalize=AsyncMock(), sync_funding=AsyncMock(),

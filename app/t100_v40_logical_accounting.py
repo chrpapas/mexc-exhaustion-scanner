@@ -18,6 +18,7 @@ is the persisted settlement sum and must equal the venue's position funding
 from __future__ import annotations
 
 import json
+import re
 from decimal import Decimal as D
 from typing import Any
 
@@ -36,6 +37,33 @@ def _money(value: Any) -> D:
     if not out.is_finite():
         raise V40LogicalAccountingHalted("V40_ACCOUNTING_NON_DECIMAL")
     return out
+
+
+def validate_closed_position_record(
+    logical: dict[str, Any], record: dict[str, Any],
+) -> None:
+    """Check exact terminal short-position economics; not close-order proof."""
+    if type(logical) is not dict or type(record) is not dict:
+        raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_ECONOMICS_UNVERIFIED")
+    try:
+        entry = _money(logical["filled_contracts"])
+        valid = (
+            re.fullmatch(r"[1-9][0-9]*", str(logical["position_id"])) is not None
+            and str(record.get("positionId")) == str(logical["position_id"])
+            and record.get("symbol") == logical["symbol"]
+            and type(record.get("positionType")) is int and record["positionType"] == 2
+            and type(record.get("state")) is int and record["state"] == 3
+            and entry > 0 and _money(record.get("closeVol")) == entry
+            and _money(record.get("holdVol")) == 0
+            and _money(record.get("closeAvgPrice")) > 0
+            and type(record.get("updateTime")) is int and record["updateTime"] > 0
+        )
+        for key in ("holdFee", "realised", "totalFee"):
+            _money(record.get(key))
+    except (KeyError, TypeError, ValueError, ArithmeticError, V40LogicalAccountingHalted):
+        valid = False
+    if not valid:
+        raise V40LogicalAccountingHalted("V40_CLOSED_POSITION_ECONOMICS_UNVERIFIED")
 
 
 class V40LogicalAccounting:
@@ -170,8 +198,7 @@ class V40LogicalAccounting:
             raise V40LogicalAccountingHalted("V40_ACCOUNTING_POSITION_NOT_CLOSED")
         record = await self._closed_record(logical)
         entry = D(logical["filled_contracts"])
-        if record.get("state") != 3 or _money(record.get("closeVol")) != entry:
-            raise V40LogicalAccountingHalted("V40_CLOSED_RECORD_QUANTITY_MISMATCH")
+        validate_closed_position_record(logical, record)
         _records, funding = await self.sync_funding(logical)
         if abs(funding - _money(record.get("holdFee"))) > D("0.00000001"):
             raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.t100_v40_logical_accounting import (
-    V40LogicalAccounting, V40LogicalAccountingHalted,
+    V40LogicalAccounting, V40LogicalAccountingHalted, validate_closed_position_record,
 )
 
 
@@ -68,3 +68,18 @@ def test_closed_record_must_be_stable_across_two_reads():
         V40LogicalAccountingHalted, match="V40_CLOSED_POSITION_RECORD_UNSTABLE",
     ):
         asyncio.run(accounting(history)._closed_record(LOGICAL))
+
+
+def test_valid_terminal_record_has_exact_identity_and_quantity():
+    validate_closed_position_record(LOGICAL | {"filled_contracts": "10"}, CLOSED)
+
+
+@pytest.mark.parametrize("change", [
+    {"positionId": 9002}, {"symbol": "BRAVO_USDT"}, {"positionType": 1},
+    {"state": 1}, {"holdVol": "1"}, {"closeVol": "9"},
+    {"closeAvgPrice": "0"}, {"closeAvgPrice": "NaN"}, {"updateTime": 0},
+    {"holdFee": None}, {"realised": "Infinity"}, {"totalFee": None},
+])
+def test_terminal_economics_reject_invalid_closed_record(change):
+    with pytest.raises(V40LogicalAccountingHalted, match="V40_CLOSED_POSITION_ECONOMICS_UNVERIFIED"):
+        validate_closed_position_record(LOGICAL | {"filled_contracts": "10"}, CLOSED | change)
