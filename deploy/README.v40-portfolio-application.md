@@ -280,6 +280,16 @@ the disabled idle state.
    false attestations, wrong account/commit or wrong digest are non-authorizing
    for every purpose. An expired window always blocks NEW entries.
 
+   The supervised-validation schema
+   `t100-v40-four-slot-supervised-validation-evidence/v1` additionally requires
+   the top-level `owner_risk_acceptance` object and the validation scope/limit
+   fields. The account owner may list any subset of the six waivable pre-trade
+   attestations there; those fields may then be `false`, while every other
+   check (guardian, UID, key permissions, ledger, kill switch, operator
+   confirmation, exact signals/caps, positive SL75 surplus) remains mandatory.
+   The three code release constants stay uncertified and the five exchange
+   outcome fields stay `false`. See `docs/V40_PRODUCTION_VALIDATION.md`.
+
    **Renewal and open-position recovery.** Renew the independently reviewed
    artifact before its entry expiry, retaining overlap for validation and
    restart. Keep the last valid artifact until every logical position is closed.

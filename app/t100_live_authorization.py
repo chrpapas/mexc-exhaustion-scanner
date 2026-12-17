@@ -95,6 +95,23 @@ V40_PORTFOLIO_SCOPE = "T100_V40_FOUR_SLOT_PRODUCTION_TRIAL"
 # Do NOT promote this gate on the strength of offline backtest parity.
 V40_PORTFOLIO_RELEASE_STATUS = "NOT_CERTIFIED"
 
+# Substantive pre-trade attestations that the account owner may explicitly
+# accept as unverified for the bounded supervised trial. The signed artifact
+# must list each accepted field; nothing is waived by an environment flag and
+# the five exchange-outcome fields remain separately deferred. These fields
+# are never silently removed from the review.
+OWNER_RISK_ACCEPTANCE_FIELDS = frozenset({
+    "full_strategy_108_trade_parity_verified",
+    "genuine_stage2_ordering_and_candidate_selection_verified",
+    "independent_current_cross_margin_tiers_verified",
+    "emergency_exit_and_orphan_position_recovery_verified",
+    "independent_live_release_review_verified",
+    "native_attached_market_stop_request_contract_reviewed",
+})
+OWNER_RISK_ACCEPTANCE_STATEMENT = (
+    "ACCOUNT_OWNER_ACCEPTS_UNVERIFIED_SUPERVISED_TRIAL_RISK"
+)
+
 
 
 @dataclass(frozen=True)
@@ -185,6 +202,9 @@ class LiveMutationPermit:
     # Separately approved first production validation. This is NOT a normal
     # release marker and is issued only with independently bound evidence.
     supervised_validation: bool = False
+    # Explicit account-owner risk acceptance carried on the supervised permit.
+    # Empty for every normal/canary/legacy permit.
+    owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
 
     def __init__(
         self,
@@ -200,6 +220,7 @@ class LiveMutationPermit:
         production_trial_accepted: bool = False,
         management_only: bool = False,
         supervised_validation: bool = False,
+        owner_risk_accepted_unverified_fields: frozenset[str] = frozenset(),
     ) -> None:
         if _sentinel is not _PERMIT_SENTINEL:
             raise LiveAuthorizationHalted(
@@ -229,6 +250,11 @@ class LiveMutationPermit:
         )
         object.__setattr__(self, "management_only", management_only)
         object.__setattr__(self, "supervised_validation", supervised_validation)
+        object.__setattr__(
+            self,
+            "owner_risk_accepted_unverified_fields",
+            owner_risk_accepted_unverified_fields,
+        )
 
 
 def issue_v40_supervised_canary_permit(
@@ -349,6 +375,11 @@ def require_live_mutation_permit(
         )
         or type(permit.production_trial_accepted) is not bool
         or type(permit.management_only) is not bool
+        or type(permit.owner_risk_accepted_unverified_fields) is not frozenset
+        or not (
+            permit.owner_risk_accepted_unverified_fields
+            <= OWNER_RISK_ACCEPTANCE_FIELDS
+        )
         or any(
             type(value) is not Decimal
             or not value.is_finite()
@@ -375,6 +406,7 @@ def require_live_mutation_permit(
             or re.fullmatch(r"[A-Z0-9]+_USDT",permit.symbol) is None
             or permit.symbol in ("BTC_USDT","ETH_USDT")
             or permit.management_only is not False
+            or permit.owner_risk_accepted_unverified_fields
         ):
             raise LiveAuthorizationHalted("V40_CANARY_SIGNAL_BOUND_PERMIT_INVALID")
     elif permit.scope==V40_PORTFOLIO_SCOPE:
@@ -386,12 +418,17 @@ def require_live_mutation_permit(
             or permit.symbol in ("BTC_USDT","ETH_USDT")
             or permit.production_trial_accepted is not False
             or type(permit.supervised_validation) is not bool
+            or (
+                permit.owner_risk_accepted_unverified_fields
+                and permit.supervised_validation is not True
+            )
         ):
             raise LiveAuthorizationHalted("V40_PORTFOLIO_SIGNAL_BOUND_PERMIT_INVALID")
     elif (
         permit.signal_id is not None or permit.symbol is not None
         or permit.production_trial_accepted is not False
         or permit.management_only is not False
+        or permit.owner_risk_accepted_unverified_fields
     ):
         raise LiveAuthorizationHalted("LIVE_LEGACY_PERMIT_CANNOT_PIN_CANARY")
     return permit
@@ -406,7 +443,10 @@ def require_certified_transport_permit(
     constant, but normal production remains blocked while the repository's
     status is NOT_IMPLEMENTED. A separately issued supervised-validation permit
     is the sole exception and is checked again here; it never certifies the
-    adapter, normal release, leader fencing or current account readiness.
+    adapter, normal release, leader fencing or current account readiness. The
+    supervised permit may carry an explicit owner risk acceptance for listed
+    unverified pre-trade attestations; that acceptance is validated by the
+    permit policy and is not a certification.
     """
     checked = require_live_mutation_permit(permit)
     if checked.scope==V40_CANARY_SCOPE:
@@ -469,6 +509,10 @@ class V40FourSlotReleaseEvidence:
     # parity, not a hidden reduction to tiny pilot notional caps.
     supervised_first_full_portfolio_validation: bool = False
     native_attached_market_stop_request_contract_reviewed: bool = False
+    # Explicit owner acceptance of the listed unverified attestations. Only
+    # honored together with the supervised-trial and operator-authorization
+    # booleans above; never a blanket waiver.
+    owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
 
     def failures(self) -> tuple[str, ...]:
         names=(
@@ -490,18 +534,23 @@ class V40FourSlotReleaseEvidence:
             "operator_authorized_exact_full_portfolio_trial",
             "native_attached_market_stop_request_contract_reviewed",
         )
-        deferred_outcomes=(
-            frozenset({
+        deferred_outcomes=frozenset()
+        if (
+            self.supervised_first_full_portfolio_validation is True
+            and self.operator_authorized_exact_full_portfolio_trial is True
+        ):
+            accepted = (
+                self.owner_risk_accepted_unverified_fields
+                if type(self.owner_risk_accepted_unverified_fields) is frozenset
+                else frozenset()
+            )
+            deferred_outcomes=frozenset({
                 "exact_native_market_stop_lifecycle_verified",
                 "live_liquidation_survival_through_sl75_verified",
                 "per_position_trailing_and_delayed_exit_verified",
                 "stop_amendment_terminal_reconciliation_verified",
                 "four_slot_positive_close_and_funding_reconciliation_verified",
-            })
-            if self.supervised_first_full_portfolio_validation is True
-            and self.operator_authorized_exact_full_portfolio_trial is True
-            else frozenset()
-        )
+            }) | (accepted & OWNER_RISK_ACCEPTANCE_FIELDS)
         return tuple(
             name for name in names
             if name not in deferred_outcomes and getattr(self,name) is not True
@@ -535,6 +584,10 @@ class V40FourSlotManagementEvidence:
     observed_open_position_count: int
     supervised_first_full_portfolio_validation: bool = False
     native_attached_market_stop_request_contract_reviewed: bool = False
+    # Explicit owner acceptance of the listed unverified attestations. Only
+    # honored together with the supervised-trial and operator-authorization
+    # booleans above; never a blanket waiver.
+    owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
 
     def failures(self) -> tuple[str, ...]:
         names = (
@@ -553,17 +606,22 @@ class V40FourSlotManagementEvidence:
             "risk_reducing_management_only_verified",
             "native_attached_market_stop_request_contract_reviewed",
         )
-        deferred_outcomes=(
-            frozenset({
+        deferred_outcomes=frozenset()
+        if (
+            self.supervised_first_full_portfolio_validation is True
+            and self.operator_authorized_exact_full_portfolio_trial is True
+        ):
+            accepted = (
+                self.owner_risk_accepted_unverified_fields
+                if type(self.owner_risk_accepted_unverified_fields) is frozenset
+                else frozenset()
+            )
+            deferred_outcomes=frozenset({
                 "exact_native_market_stop_lifecycle_verified",
                 "per_position_trailing_and_delayed_exit_verified",
                 "stop_amendment_terminal_reconciliation_verified",
                 "four_slot_positive_close_and_funding_reconciliation_verified",
-            })
-            if self.supervised_first_full_portfolio_validation is True
-            and self.operator_authorized_exact_full_portfolio_trial is True
-            else frozenset()
-        )
+            }) | (accepted & OWNER_RISK_ACCEPTANCE_FIELDS)
         return tuple(
             name for name in names
             if name not in deferred_outcomes and getattr(self, name) is not True
@@ -617,6 +675,9 @@ def issue_v40_four_slot_management_permit(
         production_trial_accepted=False,
         management_only=True,
         supervised_validation=evidence.supervised_first_full_portfolio_validation,
+        owner_risk_accepted_unverified_fields=(
+            evidence.owner_risk_accepted_unverified_fields
+        ),
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)
@@ -806,6 +867,9 @@ def issue_v40_four_slot_portfolio_permit(
         symbol=symbol,
         production_trial_accepted=False,
         supervised_validation=evidence.supervised_first_full_portfolio_validation,
+        owner_risk_accepted_unverified_fields=(
+            evidence.owner_risk_accepted_unverified_fields
+        ),
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)

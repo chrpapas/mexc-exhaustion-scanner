@@ -5,6 +5,12 @@
   "account_uid_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "issued_at": 0,
   "expires_at": 1,
+  "owner_risk_acceptance": {
+    "accepted_by": "ACCOUNT_OWNER",
+    "accepted_at": 0,
+    "accepted_unverified_fields": [],
+    "statement": "ACCOUNT_OWNER_ACCEPTS_UNVERIFIED_SUPERVISED_TRIAL_RISK"
+  },
   "evidence": {
     "full_strategy_108_trade_parity_verified": false,
     "genuine_stage2_ordering_and_candidate_selection_verified": false,
