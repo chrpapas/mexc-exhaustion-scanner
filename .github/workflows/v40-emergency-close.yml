@@ -9,6 +9,7 @@ on:
       - "app/t100_v40_portfolio_emergency_observation.py"
       - "app/t100_v40_portfolio_emergency_recovery.py"
       - "app/t100_v40_scope012_incident_evidence.py"
+      - "app/t100_v40_scope012_incident_evidence_cli.py"
       - "app/t100_v40_production_permit_provider.py"
       - "app/t100_live_readonly_probe.py"
       - "app/t100_live_authorization.py"
