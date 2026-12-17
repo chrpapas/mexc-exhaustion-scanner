@@ -57,6 +57,22 @@ def _validation_artifact():
         "max_open_positions": 4,
         "max_portfolio_gross_after_entry_usdt": "1000",
     })
+    document["owner_risk_acceptance"] = {
+        "accepted_by": "ACCOUNT_OWNER",
+        "accepted_at": 100,
+        "accepted_unverified_fields": [],
+        "statement": authorization.OWNER_RISK_ACCEPTANCE_STATEMENT,
+    }
+    return document
+
+
+def _owner_risk_artifact():
+    document = _validation_artifact()
+    for name in authorization.OWNER_RISK_ACCEPTANCE_FIELDS:
+        document["evidence"][name] = False
+    document["owner_risk_acceptance"]["accepted_unverified_fields"] = sorted(
+        authorization.OWNER_RISK_ACCEPTANCE_FIELDS,
+    )
     return document
 
 
@@ -347,6 +363,129 @@ async def test_supervised_validation_defers_only_outcomes_and_marks_permit(tmp_p
     assert managed.supervised_validation is True
     assert managed.management_only is True
     assert provider.last_status == "V40_SUPERVISED_VALIDATION_MANAGEMENT_PERMIT_ISSUED"
+
+
+@pytest.mark.asyncio
+async def test_owner_risk_acceptance_allows_unverified_attestations_and_marks_permit(tmp_path):
+    document = _owner_risk_artifact()
+    env = _env_with_artifact(tmp_path, document)
+    review = review_release_artifact(env, clock_s=lambda: NOW)
+    assert review.verified is True, review.failures
+    assert review.status == (
+        "V40_SUPERVISED_VALIDATION_ARTIFACT_VALID_OWNER_RISK_ACCEPTED_NONAUTHORIZING"
+    )
+    assert (
+        review.owner_risk_accepted_unverified_fields
+        == authorization.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    provider = _provider(env)
+    permit = await _entry(provider)
+    assert permit is not None, (provider.last_status, provider.last_failures)
+    assert permit.supervised_validation is True
+    assert permit.production_trial_accepted is False
+    assert (
+        permit.owner_risk_accepted_unverified_fields
+        == authorization.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    assert provider.last_status == (
+        "V40_SUPERVISED_VALIDATION_ENTRY_PERMIT_ISSUED_OWNER_RISK_ACCEPTED"
+    )
+    assert provider.last_owner_risk_accepted_unverified_fields == (
+        authorization.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    assert authorization.require_certified_transport_permit(permit) is permit
+
+    managed = await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    )
+    assert managed is not None, (provider.last_status, provider.last_failures)
+    assert managed.management_only is True
+    assert managed.owner_risk_accepted_unverified_fields == (
+        authorization.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    assert provider.last_status == (
+        "V40_SUPERVISED_VALIDATION_MANAGEMENT_PERMIT_ISSUED_OWNER_RISK_ACCEPTED"
+    )
+
+
+@pytest.mark.asyncio
+async def test_owner_risk_acceptance_is_explicit_and_not_a_blanket_waiver(tmp_path):
+    # A false waivable field that is not listed still blocks.
+    document = _owner_risk_artifact()
+    document["owner_risk_acceptance"]["accepted_unverified_fields"].remove(
+        "full_strategy_108_trade_parity_verified",
+    )
+    review = review_release_artifact(
+        _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+    )
+    assert review.verified is False
+    assert "full_strategy_108_trade_parity_verified" in review.failures
+
+    # Non-waivable fields cannot be listed.
+    document = _owner_risk_artifact()
+    document["owner_risk_acceptance"]["accepted_unverified_fields"].append(
+        "operator_authorized_exact_full_portfolio_trial",
+    )
+    review = review_release_artifact(
+        _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+    )
+    assert review.verified is False
+    assert "artifact_owner_risk_acceptance_fields_invalid" in review.failures
+
+    # The listed field must actually be false; a true attestation is not
+    # relabeled as unverified.
+    document = _owner_risk_artifact()
+    document["evidence"]["full_strategy_108_trade_parity_verified"] = True
+    review = review_release_artifact(
+        _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+    )
+    assert review.verified is False
+    assert "artifact_owner_risk_acceptance_field_not_unverified" in review.failures
+
+    # Wrong owner, statement, or timestamp fails closed.
+    for mutator, expected in (
+        (lambda doc: doc["owner_risk_acceptance"].update(
+            accepted_by="NOT_THE_OWNER"), "artifact_owner_risk_acceptance_invalid"),
+        (lambda doc: doc["owner_risk_acceptance"].update(
+            statement="OK"), "artifact_owner_risk_acceptance_statement_invalid"),
+        (lambda doc: doc["owner_risk_acceptance"].update(
+            accepted_at=201), "artifact_owner_risk_acceptance_window_invalid"),
+    ):
+        document = _owner_risk_artifact()
+        mutator(document)
+        review = review_release_artifact(
+            _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+        )
+        assert review.verified is False
+        assert expected in review.failures
+
+
+@pytest.mark.asyncio
+async def test_owner_risk_acceptance_requires_supervised_and_operator_scope(tmp_path):
+    for field in (
+        "supervised_first_full_portfolio_validation",
+        "operator_authorized_exact_full_portfolio_trial",
+    ):
+        document = _owner_risk_artifact()
+        document["evidence"][field] = False
+        review = review_release_artifact(
+            _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+        )
+        assert review.verified is False
+        assert field in review.failures
+        assert "full_strategy_108_trade_parity_verified" in review.failures
+
+    # The normal release schema does not accept the waiver key at all.
+    ordinary = _artifact()
+    ordinary["owner_risk_acceptance"] = _owner_risk_artifact()[
+        "owner_risk_acceptance"
+    ]
+    review = review_release_artifact(
+        _env_with_artifact(tmp_path, ordinary), clock_s=lambda: NOW,
+    )
+    assert review.verified is False
+    assert "artifact_schema_invalid" in review.failures
 
 
 @pytest.mark.asyncio

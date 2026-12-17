@@ -1030,6 +1030,17 @@ class V40PortfolioApplication:
             if failures:
                 report.events.append("permit_failures:" + ",".join(failures)[:900])
             return
+        diagnostic = getattr(self.permit_provider, "last_status", None)
+        if type(diagnostic) is str:
+            report.events.append(f"permit:{diagnostic}")
+        accepted = getattr(
+            permit, "owner_risk_accepted_unverified_fields", frozenset(),
+        )
+        if accepted:
+            report.events.append(
+                "permit_risk_accepted_unverified:"
+                + ",".join(sorted(accepted))[:900]
+            )
         try:
             out = await self.executor.open_logical_position(
                 permit, signal_id=signal.signal_id, symbol=signal.symbol,
@@ -1098,15 +1109,18 @@ def release_evidence_startup_diagnostic(
         evidence_status = review.status
         verified = review.verified is True
         failures = list(review.failures)
+        accepted = sorted(review.owner_risk_accepted_unverified_fields)
     except Exception:  # noqa: BLE001 - diagnostic must not disrupt management
         evidence_status = "V40_RELEASE_ARTIFACT_REVIEW_UNAVAILABLE"
         verified = False
         failures = ["unexpected_artifact_review_failure"]
+        accepted = []
     return {
         "status": "V40_APP_STARTUP_RELEASE_EVIDENCE_READONLY",
         "release_evidence_status": evidence_status,
         "release_evidence_verified": verified,
         "blockers": failures,
+        "owner_risk_accepted_unverified_fields": accepted,
         "live_authorization": False,
         "entry_permit_result": "NOT_REQUESTED",
     }

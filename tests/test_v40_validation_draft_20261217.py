@@ -63,6 +63,10 @@ def test_draft_schema_loads_but_is_not_authorizing(tmp_path):
         assert evidence[name] is False
     for name in OWNER_SCOPE:
         assert evidence[name] is True
+    assert document["owner_risk_accepted_unverified_fields"] == frozenset()
+    acceptance = json.loads(DRAFT.read_text())["owner_risk_acceptance"]
+    assert acceptance["accepted_by"] == "ACCOUNT_OWNER"
+    assert acceptance["accepted_unverified_fields"] == []
     review = review_release_artifact(env(tmp_path), clock_s=lambda: 0.5)
     assert review.verified is False
     assert set(review.failures) == SUBSTANTIVE | {

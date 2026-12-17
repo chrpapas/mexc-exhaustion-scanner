@@ -49,7 +49,7 @@ portfolio authorization is granted by the validation path.
 | Role | Required decision before each bounded trial |
 |---|---|
 | Independent reviewer | Review the exact validation commit and original strategy parity, native attached-stop request contract, immutable journal/fencing, emergency runbook and release evidence. Sign the validation artifact out of band; do not create it from environment flags. |
-| Account owner | Approve the exact signal IDs, maximum open positions, gross cap and loss window. Supply `T100_LIVE_OPERATOR_CONFIRM=I_UNDERSTAND_MEXC_REAL_FUNDS_AT_RISK` only for that trial. Authorize a POST-capable dedicated key with order read/write only and no withdrawal permission. |
+| Account owner | Approve the exact signal IDs, maximum open positions, gross cap and loss window. Supply `T100_LIVE_OPERATOR_CONFIRM=I_UNDERSTAND_MEXC_REAL_FUNDS_AT_RISK` only for that trial. Authorize a POST-capable dedicated key with order read/write only and no withdrawal permission. May explicitly accept the risk for any of the six waivable pre-trade attestations via `owner_risk_acceptance`; this is recorded as unverified risk acceptance, not certification. |
 | Incident responder | Be continuously present with MEXC and Discord visible. Acknowledge the emergency-close/reconciliation procedure and the fact that market orders/stops can slip or partially fill. |
 | Database owner | Confirm migrations 054 and 055 remain verified and role grants unchanged. Migration 055 is the current guardian connection-isolation migration; no new migration is required by this validation path. |
 
@@ -76,6 +76,12 @@ Schema: `t100-v40-four-slot-supervised-validation-evidence/v1`.
   "account_uid_sha256": "<sha256 of the dedicated futures UID>",
   "issued_at": 0,
   "expires_at": 0,
+  "owner_risk_acceptance": {
+    "accepted_by": "ACCOUNT_OWNER",
+    "accepted_at": 0,
+    "accepted_unverified_fields": [],
+    "statement": "ACCOUNT_OWNER_ACCEPTS_UNVERIFIED_SUPERVISED_TRIAL_RISK"
+  },
   "evidence": {
     "full_strategy_108_trade_parity_verified": true,
     "genuine_stage2_ordering_and_candidate_selection_verified": true,
@@ -106,12 +112,43 @@ Only these five outcome fields may start `false`:
 - `stop_amendment_terminal_reconciliation_verified`
 - `four_slot_positive_close_and_funding_reconciliation_verified`
 
-Every other Boolean must be independently established `true`. `approved_signal_ids`
-contains one to four unique positive Stage2 IDs. `max_open_positions` is 1–4.
-The gross cap and modeled SL75 collateral surplus must be finite positive
-decimals. `issued_at < expires_at <= issued_at + 86400`; entry requires an
-unexpired artifact. Existing-position management may use that same valid
-artifact after expiry, never a new entry.
+Every other Boolean must be independently established `true`, except for a
+field explicitly listed in `owner_risk_acceptance.accepted_unverified_fields`
+as described below. `approved_signal_ids` contains one to four unique positive
+Stage2 IDs. `max_open_positions` is 1–4. The gross cap and modeled SL75
+collateral surplus must be finite positive decimals. `issued_at < expires_at <=
+issued_at + 86400`; entry requires an unexpired artifact. Existing-position
+management may use that same valid artifact after expiry, never a new entry.
+
+### Explicit account-owner risk acceptance
+
+The account owner may accept the risk of running the bounded supervised trial
+without independent verification of any subset of these six substantive
+pre-trade attestations:
+
+- `full_strategy_108_trade_parity_verified`
+- `genuine_stage2_ordering_and_candidate_selection_verified`
+- `independent_current_cross_margin_tiers_verified`
+- `emergency_exit_and_orphan_position_recovery_verified`
+- `independent_live_release_review_verified`
+- `native_attached_market_stop_request_contract_reviewed`
+
+To do so, list those exact field names in
+`owner_risk_acceptance.accepted_unverified_fields` and set their evidence values
+to `false`. The object is strict: `accepted_by` must be `"ACCOUNT_OWNER"`, the
+statement must be exactly `"ACCOUNT_OWNER_ACCEPTS_UNVERIFIED_SUPERVISED_TRIAL_RISK"`,
+and `accepted_at` must be an integer inside `[issued_at, expires_at]` and not
+in the future. Every listed field must actually be `false`; listing a `true`
+field fails closed. An unlisted `false` field still blocks the artifact. Fields
+outside the six above, the five deferred outcome fields, the operator and
+supervised-scope flags, the approved signal/position/gross limits, and the
+positive SL75 surplus are never waivable.
+
+The acceptance is a risk acceptance, not a certification. It does not change
+the three release constants, does not waive the guardian latch, UID/key
+permission, ledger, kill-switch, operator-confirmation, or runtime evidence
+checks, and does not certify any deferred exchange outcome. The permit carries
+the accepted field list and the application logs it on entry.
 
 The validation permit is marked `supervised_validation=true` and checked again
 at transport. It cannot promote a normal release, authorize another signal,

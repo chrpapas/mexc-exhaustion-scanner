@@ -33,6 +33,7 @@ def controls(*, leverage="2",max_order="60",max_total="140",max_loss="40"):
 
 def evidence(**overrides):
     facts={x.name:True for x in fields(policy.V40FourSlotReleaseEvidence)}
+    facts["owner_risk_accepted_unverified_fields"]=frozenset()
     facts.update(
         observed_equity_usdt=D("75"),
         projected_gross_notional_after_entry_usdt=D("130"),
@@ -77,6 +78,93 @@ def issue(c=None,e=None,signal_id=497,symbol="SIREN_USDT"):
         c or controls(), e or evidence(),
         signal_id=signal_id,symbol=symbol,
     )
+
+
+def supervised_evidence(**overrides):
+    base = evidence()
+    facts = dict(
+        supervised_first_full_portfolio_validation=True,
+        full_strategy_108_trade_parity_verified=False,
+        genuine_stage2_ordering_and_candidate_selection_verified=False,
+        independent_current_cross_margin_tiers_verified=False,
+        emergency_exit_and_orphan_position_recovery_verified=False,
+        independent_live_release_review_verified=False,
+        native_attached_market_stop_request_contract_reviewed=False,
+        owner_risk_accepted_unverified_fields=(
+            policy.OWNER_RISK_ACCEPTANCE_FIELDS
+        ),
+    )
+    facts.update(overrides)
+    return replace(base, **facts)
+
+
+def test_supervised_owner_risk_acceptance_issues_without_release_constants():
+    permit = issue(e=supervised_evidence())
+    assert permit.supervised_validation is True
+    assert (
+        permit.owner_risk_accepted_unverified_fields
+        == policy.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    assert policy.require_certified_transport_permit(permit) is permit
+    assert policy.V40_PORTFOLIO_RELEASE_STATUS == "NOT_CERTIFIED"
+
+
+def test_owner_risk_acceptance_is_not_honored_without_supervised_scope():
+    with pytest.raises(
+        policy.LiveAuthorizationHalted,
+        match="full_strategy_108_trade_parity_verified",
+    ):
+        issue(e=supervised_evidence(
+            supervised_first_full_portfolio_validation=False,
+        ))
+
+
+def test_owner_risk_acceptance_cannot_leak_to_canary_or_legacy():
+    for scope in (policy.V40_CANARY_SCOPE, "T100_TINY_PILOT"):
+        permit = policy.LiveMutationPermit(
+            max_position_notional_usdt=D("10"),
+            max_total_notional_usdt=D("10"),
+            max_daily_loss_usdt=D("10"),
+            leverage=1,
+            scope=scope,
+            signal_id=497 if scope == policy.V40_CANARY_SCOPE else None,
+            symbol="SIREN_USDT" if scope == policy.V40_CANARY_SCOPE else None,
+            production_trial_accepted=(
+                scope == policy.V40_CANARY_SCOPE
+            ),
+            management_only=False,
+            supervised_validation=True,
+            owner_risk_accepted_unverified_fields=(
+                policy.OWNER_RISK_ACCEPTANCE_FIELDS
+            ),
+            _sentinel=policy._PERMIT_SENTINEL,
+        )
+        with pytest.raises(policy.LiveAuthorizationHalted):
+            policy.require_live_mutation_permit(permit)
+
+
+def test_owner_risk_acceptance_rejected_on_unsupervised_portfolio_permit():
+    permit = policy.LiveMutationPermit(
+        max_position_notional_usdt=D("10"),
+        max_total_notional_usdt=D("10"),
+        max_daily_loss_usdt=D("10"),
+        leverage=3,
+        scope=policy.V40_PORTFOLIO_SCOPE,
+        signal_id=497,
+        symbol="SIREN_USDT",
+        production_trial_accepted=False,
+        management_only=False,
+        supervised_validation=False,
+        owner_risk_accepted_unverified_fields=(
+            policy.OWNER_RISK_ACCEPTANCE_FIELDS
+        ),
+        _sentinel=policy._PERMIT_SENTINEL,
+    )
+    with pytest.raises(
+        policy.LiveAuthorizationHalted,
+        match="V40_PORTFOLIO_SIGNAL_BOUND_PERMIT_INVALID",
+    ):
+        policy.require_live_mutation_permit(permit)
 
 
 def test_normal_production_release_stays_closed_even_with_all_fake_positive_proofs():
