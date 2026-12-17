@@ -7,7 +7,9 @@ from decimal import Decimal as D
 import pytest
 
 from app import t100_live_authorization as authorization
-from app.t100_v40_portfolio_emergency_recovery import V40EmergencyApproval
+from app.t100_v40_portfolio_emergency_recovery import (
+    V40EmergencyApproval, V40ResidualApproval,
+)
 from tests.test_t100_v40_portfolio_application import (  # noqa: F401
     SYMBOLS, add_stage2, certify_in_test_only, issue_test_permit, world,
 )
@@ -83,6 +85,19 @@ def close_posts(venue):
         body for path, body in venue.posts
         if path == CLOSE_PATH and body.get("side") == 2
     ]
+
+
+def residual_approval(app, target, previous, *, index, contracts):
+    return V40ResidualApproval(
+        logical_id=target["logical_id"],
+        approved_by="ACCOUNT_OWNER",
+        approval_reference=REFERENCE,
+        approved_at_ms=app.executor.clock_ms(),
+        review_reason=target["review_reason"],
+        residual_index=index,
+        residual_contracts=D(contracts),
+        residual_of_order_id=previous.order_id,
+    )
 
 
 @pytest.mark.asyncio
@@ -270,3 +285,182 @@ async def test_approval_and_peer_protection_are_mandatory_before_any_post(world,
     )
     assert drift.status == "V40_EMERGENCY_PEER_PROTECTION_UNVERIFIED_NO_CLOSE"
     assert close_posts(venue) == []
+
+
+@pytest.mark.asyncio
+async def test_fresh_application_acquires_lease_before_any_close(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    app, target, provider = await four_review(world, monkeypatch)
+    fresh = build(issue_test_permit)
+    fresh.permit_provider = provider
+    assert fresh.lease is None
+    result = await fresh.run_emergency_recovery(
+        target["logical_id"], approval=approval(fresh, target),
+    )
+    assert result.status == "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED", result
+    assert fresh.lease is not None
+    assert len(close_posts(venue)) == 1
+
+
+@pytest.mark.asyncio
+async def test_fresh_application_lease_conflict_blocks_close(world, monkeypatch):
+    from app.t100_live_leader_fencing import LeaderLeaseHalted
+    venue, build, clock, conn, notices = world
+    app, target, provider = await four_review(world, monkeypatch)
+    fresh = build(issue_test_permit)
+    fresh.permit_provider = provider
+    async def held(_holder):
+        raise LeaderLeaseHalted("other-holder")
+    fresh.leases.acquire = held
+    result = await fresh.run_emergency_recovery(
+        target["logical_id"], approval=approval(fresh, target),
+    )
+    assert result.status == "V40_APP_LEADER_LEASE_HELD"
+    assert fresh.lease is None
+    assert close_posts(venue) == []
+
+
+@pytest.mark.asyncio
+async def test_finalization_failure_leaves_review_and_slot_intact(world, monkeypatch):
+    from app.t100_v40_logical_accounting import V40LogicalAccountingHalted
+    venue, build, clock, conn, notices = world
+    app, target, provider = await four_review(world, monkeypatch)
+    async def fail(*_args, **_kwargs):
+        raise V40LogicalAccountingHalted("TEST_ACCOUNTING_COMMIT_FAILURE")
+    app.accounting._persist_funding = fail
+    result = await app.run_emergency_recovery(
+        target["logical_id"], approval=approval(app, target),
+    )
+    assert result.status == "V40_EMERGENCY_RECOVERY_UNVERIFIED_NO_RETRY", result
+    assert result.slot_released is False
+    state = await app.executor.load(target["logical_id"])
+    assert state["state"] == "REVIEW"
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+        target["logical_id"],
+    ) == 0
+    # No close was repeated: a fresh worker can finish only after the venue
+    # evidence and the atomic accounting transaction both verify.
+    restarted = build(issue_test_permit)
+    restarted.permit_provider = provider
+    recovered = await restarted.run_emergency_recovery(target["logical_id"])
+    assert recovered.status == "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED", recovered
+    assert recovered.slot_released is True
+    assert len(close_posts(venue)) == 1
+
+
+@pytest.mark.asyncio
+async def test_residual_close_requires_new_exact_supervision(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    app, target, provider = await four_review(world, monkeypatch)
+    venue.set_asks(target["symbol"], [("100.01", "5")])
+    partial = await app.run_emergency_recovery(
+        target["logical_id"], approval=approval(app, target),
+    )
+    assert partial.status == "V40_EMERGENCY_CLOSE_PARTIAL_NO_RETRY"
+    assert partial.filled_contracts == D("5")
+    missing = await app.run_emergency_residual(target["logical_id"])
+    assert missing.status == "V40_EMERGENCY_RESIDUAL_APPROVAL_REQUIRED"
+    assert len(close_posts(venue)) == 1
+    wrong = residual_approval(app, target, partial, index=1, contracts="44")
+    rejected = await app.run_emergency_residual(target["logical_id"], approval=wrong)
+    assert rejected.status == "V40_EMERGENCY_RESIDUAL_APPROVAL_INVALID"
+    assert len(close_posts(venue)) == 1
+    approved = residual_approval(app, target, partial, index=1, contracts="45")
+    venue.set_asks(target["symbol"], [("100.01", "45")])
+    recovered = await app.run_emergency_residual(target["logical_id"], approval=approved)
+    assert recovered.status == "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED", recovered
+    assert recovered.unchanged_peer_count == 3
+    assert recovered.slot_released is True
+    kinds = await conn.fetch(
+        "SELECT exit_kind,state FROM public.t100_v40_child_orders "
+        "WHERE logical_id=$1 AND purpose='EXIT' ORDER BY child_index",
+        target["logical_id"],
+    )
+    assert [r["exit_kind"] for r in kinds] == ["emergency_close", "emergency_residual"]
+    assert all(r["state"] == "RECONCILED" for r in kinds)
+    assert len(close_posts(venue)) == 2
+    again = await app.run_emergency_residual(target["logical_id"])
+    assert again.status == "V40_EMERGENCY_ALREADY_CLOSED_NO_POST"
+    assert len(close_posts(venue)) == 2
+
+
+@pytest.mark.asyncio
+async def test_second_residual_partial_needs_another_explicit_approval(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    app, target, provider = await four_review(world, monkeypatch)
+    venue.set_asks(target["symbol"], [("100.01", "5")])
+    partial = await app.run_emergency_recovery(
+        target["logical_id"], approval=approval(app, target),
+    )
+    assert partial.status == "V40_EMERGENCY_CLOSE_PARTIAL_NO_RETRY"
+    first = residual_approval(app, target, partial, index=1, contracts="45")
+    venue.set_asks(target["symbol"], [("100.01", "5")])
+    second = await app.run_emergency_residual(target["logical_id"], approval=first)
+    assert second.status == "V40_EMERGENCY_RESIDUAL_PARTIAL_NO_RETRY", second
+    assert second.filled_contracts == D("5")
+    assert (await app.executor.load(target["logical_id"]))["state"] == "REVIEW"
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+        target["logical_id"],
+    ) == 0
+    # Reconciling the same residual order never creates a third close by itself.
+    repeated = await app.run_emergency_residual(target["logical_id"])
+    assert repeated.status == "V40_EMERGENCY_RESIDUAL_PARTIAL_NO_RETRY"
+    assert len(close_posts(venue)) == 2
+    final = residual_approval(app, target, second, index=2, contracts="40")
+    venue.set_asks(target["symbol"], [("100.01", "40")])
+    recovered = await app.run_emergency_residual(target["logical_id"], approval=final)
+    assert recovered.status == "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED", recovered
+    assert recovered.slot_released is True
+    assert len(close_posts(venue)) == 3
+
+
+@pytest.mark.asyncio
+async def test_restart_reconciliation_still_requires_current_authorization(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    app, target, provider = await four_review(world, monkeypatch)
+    venue.inject("order/create", "timeout_after")
+    venue.inject("v40x41c1", "http_500")
+    result = await app.run_emergency_recovery(
+        target["logical_id"], approval=approval(app, target),
+    )
+    assert result.status == "V40_EMERGENCY_OUTCOME_UNKNOWN_NO_RETRY"
+    class Unavailable:
+        async def emergency_recovery_permit(self, *_args, **_kwargs):
+            return None
+    restarted = build(issue_test_permit)
+    restarted.permit_provider = Unavailable()
+    blocked = await restarted.run_emergency_recovery(target["logical_id"])
+    assert blocked.status == "V40_EMERGENCY_PERMIT_UNAVAILABLE"
+    assert (await restarted.executor.load(target["logical_id"]))["state"] == "REVIEW"
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+        target["logical_id"],
+    ) == 0
+    assert len(close_posts(venue)) == 1
+    restarted.permit_provider = provider
+    recovered = await restarted.run_emergency_recovery(target["logical_id"])
+    assert recovered.status == "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED", recovered
+    assert len(close_posts(venue)) == 1
+
+
+@pytest.mark.asyncio
+async def test_restart_identity_drift_blocks_reconciliation(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    app, target, provider = await four_review(world, monkeypatch)
+    venue.inject("order/create", "timeout_after")
+    venue.inject("v40x41c1", "http_500")
+    result = await app.run_emergency_recovery(
+        target["logical_id"], approval=approval(app, target),
+    )
+    assert result.status == "V40_EMERGENCY_OUTCOME_UNKNOWN_NO_RETRY"
+    restarted = build(issue_test_permit)
+    restarted.permit_provider = provider
+    async def drift():
+        return False
+    restarted._bound = drift
+    blocked = await restarted.run_emergency_recovery(target["logical_id"])
+    assert blocked.status == "V40_EMERGENCY_ACCOUNT_IDENTITY_DRIFT"
+    assert (await restarted.executor.load(target["logical_id"]))["state"] == "REVIEW"
+    assert len(close_posts(venue)) == 1

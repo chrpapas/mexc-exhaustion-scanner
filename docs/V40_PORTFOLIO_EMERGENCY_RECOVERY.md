@@ -57,9 +57,12 @@ logical position and the `emergency_close` child kind.
   market CLOSE_SHORT be attempted.
 5. Any error, timeout, cancellation or ambiguity is never retried. The existing
   external OID is read back; the same child is marked RECONCILED or UNKNOWN.
+  The standalone CLI acquires the leader lease itself; a fresh application
+  instance cannot rely on a prior normal cycle.
 6. Partial fills are persisted as exact order/deal evidence only. The logical
   row remains REVIEW, no accounting row is created and the slot is not
-  released. No second close is allowed.
+  released. No second close is allowed without a new, exact supervised
+  residual approval.
 
 ## Verified finalization
 
@@ -76,9 +79,43 @@ before changing state:
 - only then `REVIEW -> CLOSED` and the existing atomic funding/final accounting
   (`V40LogicalAccounting.finalize`).
 
+The REVIEW -> CLOSED transition, funding rows and final accounting row commit
+in **one** role-verified transaction (`finalize_emergency_close`). A failure
+rolls back every write, so a slot is never released before accounting commits.
 A subsequent invocation or restart returns `ALREADY_CLOSED` and never posts
 again. If final accounting cannot complete, the closed row remains available to
 the existing idempotent accounting path; no close is repeated.
+
+## Operator-supervised residual recovery
+
+A partial close is not a license for another attempt. The residual procedure is
+a new, separately approved action, not a retry:
+
+1. Reconcile the original partial order and require its final order/deal state.
+2. Require the venue residual quantity to equal `planned - filled` exactly and
+   the peer inventory/protection to be unchanged.
+3. Obtain a new `V40ResidualApproval` with the exact residual index, quantity,
+   prior close order ID, REVIEW reason, owner and runbook reference. An index
+   mismatch or quantity mismatch blocks before any POST.
+4. Create a distinct immutable residual claim and deterministic child OID
+   (`emergency_residual`), then repeat the same identity, authorization,
+   pre/post inventory and one-POST rules. Each later partial requires another
+   explicit approval; there is no automatic next attempt.
+5. Finalize only when the whole original position is closed and the terminal
+   record/funding verify, using the same atomic accounting transaction.
+
+CLI:
+
+```sh
+python -m app.t100_v40_portfolio_application \
+  --emergency-residual v40l<exact-signal-id> \
+  --approval-reference <sha256-of-reviewed-recovery-runbook> \
+  --residual-index 1 \
+  --residual-contracts <exact-remaining-contracts> \
+  --residual-of-order-id <previous-close-order-id>
+```
+
+Omitting approval permits only reconciliation of an existing residual claim.
 
 ## Isolated lifecycle regression
 
@@ -89,7 +126,10 @@ the signed isolated venue with four protected positions:
 - partial fill persisted as evidence only, no slot release and no retry;
 - timeout after execution, restart reconciliation by the same external OID;
 - timeout before execution, no fill and no retry;
-- approval and peer-protection requirements before any POST;
+- fresh-application leader-lease acquisition and lease-conflict refusal;
+- accounting failure rollback with REVIEW/slot preserved, then restart completion;
+- supervised residual completion, repeated partial residuals requiring new
+  approval, and restart authorization/identity-drift refusals;
 - immutable claim/baseline and idempotent already-closed behavior.
 
 `tests/test_t100_v40_emergency_recovery_permit.py` additionally proves that the
@@ -119,11 +159,13 @@ not promote a release or enable a normal trial.
 
 ## Still unverified in production
 
-- Real MEXC acceptance of the exact close payload and full/partial fills.
+- Real MEXC acceptance of the exact close payload and full/partial fills,
+  including the separately supervised residual procedure.
 - Real native-stop behavior and any close that races a stop trigger.
 - Venue closed-position and funding-history parity on the dedicated account.
 - Actual account inventory with three unaffected peer positions.
-- A genuine timeout/restart and concurrent-worker recovery drill.
+- A genuine timeout/restart, standalone-CLI lease acquisition and
+  concurrent-worker recovery drill.
 - An isolated running emergency worker and incident-responder acknowledgement.
 
 Those items require dated production evidence. The implementation and isolated

@@ -528,6 +528,17 @@ class V40PortfolioApplication:
             logical_id, approval=approval,
         )
 
+    async def run_emergency_residual(
+        self, logical_id: str, *, approval: Any = None,
+    ) -> Any:
+        """Separately supervised residual recovery; never an automatic retry."""
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40PortfolioEmergencyRecovery,
+        )
+        return await V40PortfolioEmergencyRecovery(self).recover_residual(
+            logical_id, approval=approval,
+        )
+
     async def run_cycle(self) -> V40AppCycleReport:
         from app.t100_live_leader_fencing import LeaderLeaseHalted
 
@@ -1239,11 +1250,50 @@ def main() -> int:
     mode.add_argument("--run", action="store_true")
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--emergency-recover", metavar="LOGICAL_ID")
+    mode.add_argument("--emergency-residual", metavar="LOGICAL_ID")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--websocket", action="store_true")
     parser.add_argument("--approval-reference")
     parser.add_argument("--approved-at-ms", type=int)
+    parser.add_argument("--residual-index", type=int)
+    parser.add_argument("--residual-contracts")
+    parser.add_argument("--residual-of-order-id")
     args = parser.parse_args()
+    if args.emergency_residual:
+        import json
+        from decimal import Decimal as D
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40ResidualApproval, run_application_emergency_recovery,
+        )
+        if (
+            not args.approval_reference or not args.residual_index
+            or not args.residual_contracts or not args.residual_of_order_id
+        ):
+            print(json.dumps({
+                "status": "V40_EMERGENCY_RESIDUAL_APPROVAL_INVALID",
+                "live_authorization": False,
+            }), flush=True)
+            return 2
+        result = asyncio.run(run_application_emergency_recovery(
+            dict(os.environ), logical_id=args.emergency_residual,
+            approval_reference=args.approval_reference,
+            approved_at_ms=args.approved_at_ms,
+            residual_approval=V40ResidualApproval(
+                logical_id=args.emergency_residual,
+                approved_by="ACCOUNT_OWNER",
+                approval_reference=args.approval_reference,
+                approved_at_ms=args.approved_at_ms or 0,
+                review_reason="",
+                residual_index=args.residual_index,
+                residual_contracts=D(args.residual_contracts),
+                residual_of_order_id=args.residual_of_order_id,
+            ),
+        ))
+        print(json.dumps(result, sort_keys=True, default=str), flush=True)
+        return 0 if result.get("status") in {
+            "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED",
+            "V40_EMERGENCY_ALREADY_CLOSED_NO_POST",
+        } else 2
     if args.emergency_recover:
         import json
         from app.t100_v40_portfolio_emergency_recovery import (

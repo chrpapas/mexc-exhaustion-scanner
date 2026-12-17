@@ -57,7 +57,8 @@ ALTER TABLE public.t100_v40_child_orders
     ADD CONSTRAINT t100_v40_child_orders_exit_kind_check
     CHECK (exit_kind IS NULL OR
            (purpose='EXIT' AND
-            exit_kind IN ('normal_exit','delayed_exit','trim','emergency_close')));
+            exit_kind IN ('normal_exit','delayed_exit','trim',
+                          'emergency_close','emergency_residual')));
 
 REVOKE ALL ON TABLE public.t100_v40_emergency_close_claims FROM PUBLIC;
 REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
