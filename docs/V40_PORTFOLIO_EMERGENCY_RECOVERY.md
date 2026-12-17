@@ -92,6 +92,9 @@ A partial close is not a license for another attempt. The residual procedure is
 a new, separately approved action, not a retry:
 
 1. Reconcile the original partial order and require its final order/deal state.
+   If any newer emergency child is SUBMITTING or UNKNOWN, no older partial can
+   be used for a new residual approval; only that exact newer OID may be
+   reconciled.
 2. Require the venue residual quantity to equal `planned - filled` exactly and
    the peer inventory/protection to be unchanged.
 3. Obtain a new `V40ResidualApproval` with the exact residual index, quantity,

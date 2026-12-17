@@ -598,6 +598,19 @@ class V40PortfolioEmergencyRecovery:
     async def _create_residual_claim(
         self, state: dict[str, Any], baseline: dict[str, Any], approval: V40ResidualApproval,
     ) -> dict[str, Any]:
+        latest_emergency = next(
+            (c for c in reversed(state["children"])
+             if c["purpose"] == "EXIT"
+             and c["exit_kind"] in ("emergency_close", "emergency_residual")),
+            None,
+        )
+        if (
+            latest_emergency is not None
+            and latest_emergency["state"] in ("SUBMITTING", "UNKNOWN")
+        ):
+            # An older RECONCILED partial must never be used to bypass a newer
+            # ambiguous order. Resolve that exact order by its OID first.
+            raise V40EmergencyRecoveryHalted("V40_EMERGENCY_RESIDUAL_UNRESOLVED_ORDER")
         previous = next(
             (c for c in reversed(state["children"])
              if c["purpose"] == "EXIT"

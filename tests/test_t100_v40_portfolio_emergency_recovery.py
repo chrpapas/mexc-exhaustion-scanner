@@ -446,6 +446,46 @@ async def test_restart_reconciliation_still_requires_current_authorization(world
 
 
 @pytest.mark.asyncio
+async def test_unresolved_residual_blocks_any_new_approval(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    app, target, provider = await four_review(world, monkeypatch)
+    venue.set_asks(target["symbol"], [("100.01", "5")])
+    partial = await app.run_emergency_recovery(
+        target["logical_id"], approval=approval(app, target),
+    )
+    assert partial.status == "V40_EMERGENCY_CLOSE_PARTIAL_NO_RETRY"
+    first = residual_approval(app, target, partial, index=1, contracts="45")
+    # The residual POST is ambiguous before execution and its readback fails.
+    venue.inject("order/create", "timeout_before")
+    venue.inject("v40x41c2", "http_500")
+    ambiguous = await app.run_emergency_residual(target["logical_id"], approval=first)
+    assert ambiguous.status == "V40_EMERGENCY_OUTCOME_UNKNOWN_NO_RETRY", ambiguous
+    children = await conn.fetch(
+        "SELECT exit_kind,state FROM public.t100_v40_child_orders "
+        "WHERE logical_id=$1 AND purpose='EXIT' ORDER BY child_index",
+        target["logical_id"],
+    )
+    assert [r["state"] for r in children] == ["RECONCILED", "UNKNOWN"]
+    # Another approval must not resurrect the older partial while the newer
+    # emergency order is unresolved. Only that exact OID can be reconciled.
+    another = residual_approval(app, target, ambiguous, index=2, contracts="45")
+    blocked = await app.run_emergency_residual(target["logical_id"], approval=another)
+    assert blocked.status == "V40_EMERGENCY_RESIDUAL_UNRESOLVED_ORDER", blocked
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_emergency_residual_claims "
+        "WHERE logical_id=$1", target["logical_id"],
+    ) == 1
+    assert len(close_posts(venue)) == 1
+    repeated = await app.run_emergency_residual(target["logical_id"])
+    assert repeated.status == "V40_EMERGENCY_OUTCOME_UNKNOWN_NO_RETRY"
+    assert len(close_posts(venue)) == 1
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_child_orders "
+        "WHERE logical_id=$1 AND purpose='EXIT'", target["logical_id"],
+    ) == 2
+
+
+@pytest.mark.asyncio
 async def test_restart_identity_drift_blocks_reconciliation(world, monkeypatch):
     venue, build, clock, conn, notices = world
     app, target, provider = await four_review(world, monkeypatch)
