@@ -16,6 +16,10 @@ async def test_invalid_configuration_fails_before_any_connection_and_is_redacted
     assert "V40_PORTFOLIO_WORKER_DISABLED" in report.blockers
     assert "artifact_path_or_digest_missing" in report.artifact_failures
     assert "password" not in str(report).lower()
+    assert report.runtime_readiness_status == "RUNTIME_CHECKS_INCOMPLETE"
+    assert report.entry_artifact_review_status == "V40_RELEASE_ARTIFACT_INVALID"
+    assert report.emergency_recovery_attestation_status == "NOT_ASSESSED"
+    assert report.full_production_certified_by_this_tool is False
 
 
 @pytest.mark.asyncio
@@ -90,3 +94,55 @@ async def test_retirement_diagnostic_is_separate_nonauthorizing_readback(
     assert report.guardian_ready is False
     assert report.retirement_consistency_is_independent_guardian_evidence is False
     assert report.live_authorization is False
+
+
+@pytest.mark.parametrize("artifact_status,artifact_failures,expected", [
+    ("V40_RELEASE_ARTIFACT_INVALID", ("artifact_path_or_digest_missing",), "NOT_ASSESSED"),
+    ("V40_SUPERVISED_VALIDATION_ARTIFACT_INCOMPLETE",
+     ("emergency_exit_and_orphan_position_recovery_verified",), "REQUIRED_MISSING"),
+    ("V40_SUPERVISED_VALIDATION_ARTIFACT_VALID_NONAUTHORIZING", (),
+     "ATTESTATION_PRESENT_NOT_INDEPENDENTLY_VERIFIED"),
+    ("V40_RELEASE_ARTIFACT_VALID_NONAUTHORIZING", (),
+     "ATTESTATION_PRESENT_NOT_INDEPENDENTLY_VERIFIED"),
+])
+def test_runtime_readiness_never_certifies_release_or_grants_permission(
+    artifact_status, artifact_failures, expected,
+):
+    from app.t100_v40_production_permit_provider import V40ReleaseArtifactReview
+    from app.t100_v40_production_runtime_preflight import (
+        _readiness_fields, V40ProductionPreflightReport,
+    )
+    artifact = V40ReleaseArtifactReview(artifact_status, failures=artifact_failures)
+    report = V40ProductionPreflightReport(
+        artifact_failures=artifact_failures,
+        **_readiness_fields(runtime_failures=(), artifact=artifact, websocket_checked=True),
+    )
+    assert report.runtime_readiness_status == "RUNTIME_CHECKS_PASSED_NONAUTHORIZING"
+    assert report.runtime_readiness_failures == ()
+    assert report.entry_artifact_review_status == artifact_status
+    assert report.emergency_recovery_attestation_status == expected
+    assert report.full_production_certified_by_this_tool is False
+    assert report.native_stop_exchange_behavior_verified_by_this_tool is False
+    assert report.live_authorization is False
+    assert report.mexc_posts == report.database_writes == 0
+
+
+@pytest.mark.parametrize("failures,ws_checked,expected", [
+    (("fresh_guardian_or_outbox",), True, ("fresh_guardian_or_outbox",)),
+    ((), False, ("private_websocket_not_checked",)),
+    (("dedicated_account_uid_binding",), False,
+     ("dedicated_account_uid_binding", "private_websocket_not_checked")),
+])
+def test_artifact_review_cannot_mask_failed_or_unobserved_runtime_checks(
+    failures, ws_checked, expected,
+):
+    from app.t100_v40_production_permit_provider import V40ReleaseArtifactReview
+    from app.t100_v40_production_runtime_preflight import _readiness_fields
+    artifact = V40ReleaseArtifactReview(
+        "V40_SUPERVISED_VALIDATION_ARTIFACT_VALID_NONAUTHORIZING", verified=True,
+    )
+    result = _readiness_fields(
+        runtime_failures=failures, artifact=artifact, websocket_checked=ws_checked,
+    )
+    assert result["runtime_readiness_status"] == "RUNTIME_CHECKS_INCOMPLETE"
+    assert result["runtime_readiness_failures"] == expected
