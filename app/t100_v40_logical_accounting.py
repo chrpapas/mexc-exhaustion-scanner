@@ -359,3 +359,72 @@ class V40LogicalAccounting:
                         raise V40LogicalAccountingHalted("V40_ACCOUNTING_IDENTITY_CONFLICT")
                     return "V40_ACCOUNTING_ALREADY_FINAL"
                 return "V40_ACCOUNTING_FINAL_RECORDED"
+
+    async def finalize_emergency_close(self, logical: dict[str, Any]) -> str:
+        """Atomically close a REVIEW row and record funding/final accounting.
+
+        Unlike ``_set_state(CLOSED)`` followed by ``finalize``, this performs
+        the funding rows, the final accounting row and the REVIEW -> CLOSED
+        transition in ONE role-verified transaction. Any failure rolls back
+        every write, so the logical position and its slot are not released
+        prematurely. Restart replays only GET/SQL verification, never a close.
+        """
+        if logical["state"] not in ("REVIEW", "CLOSED") or not logical["position_id"]:
+            raise V40LogicalAccountingHalted("V40_ACCOUNTING_POSITION_NOT_CLOSED")
+        record = await self._closed_record(logical)
+        validate_closed_position_record(logical, record)
+        entry = _money(logical["filled_contracts"])
+        entry_price = _money(logical["entry_price"])
+        if entry_price <= 0:
+            raise V40LogicalAccountingHalted("V40_ACCOUNTING_ENTRY_PRICE_INVALID")
+        rows = await self.collect_funding(logical["position_id"], logical["symbol"])
+        async with self.executor.pool.acquire() as conn:
+            async with conn.transaction():
+                await self.executor._verified(conn)
+                current = await conn.fetchrow(
+                    "SELECT state,position_id,symbol,filled_contracts,entry_price "
+                    "FROM public.t100_v40_logical_positions WHERE logical_id=$1 FOR UPDATE",
+                    logical["logical_id"],
+                )
+                if current is None or tuple(current.values()) != (
+                    logical["state"], logical["position_id"], logical["symbol"],
+                    entry, entry_price,
+                ):
+                    raise V40LogicalAccountingHalted("V40_ACCOUNTING_LOGICAL_STATE_CHANGED")
+                _new, funding = await self._persist_funding(conn, logical, rows)
+                if abs(funding - _money(record.get("holdFee"))) > D("0.00000001"):
+                    raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
+                values = (
+                    logical["logical_id"], logical["position_id"], logical["symbol"], entry,
+                    entry_price, _money(record["closeVol"]),
+                    _money(record["closeAvgPrice"]), _money(record["realised"]),
+                    _money(record["totalFee"]), funding, len(rows),
+                    int(record["updateTime"]),
+                )
+                inserted = await conn.fetchrow(
+                    "INSERT INTO public.t100_v40_logical_accounting (logical_id, position_id, "
+                    "symbol, entry_contracts, entry_price, closed_contracts, close_avg_price, "
+                    "realised_usdt, fees_usdt, funding_usdt, funding_records, closed_at_ms) "
+                    "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) "
+                    "ON CONFLICT (logical_id) DO NOTHING RETURNING logical_id", *values,
+                )
+                if inserted is None:
+                    existing = await conn.fetchrow(
+                        "SELECT logical_id,position_id,symbol,entry_contracts,entry_price,"
+                        "closed_contracts,close_avg_price,realised_usdt,fees_usdt,"
+                        "funding_usdt,funding_records,closed_at_ms "
+                        "FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+                        logical["logical_id"],
+                    )
+                    if existing is None or tuple(existing.values()) != values:
+                        raise V40LogicalAccountingHalted("V40_ACCOUNTING_IDENTITY_CONFLICT")
+                if logical["state"] == "REVIEW":
+                    await conn.execute(
+                        "UPDATE public.t100_v40_logical_positions SET state='CLOSED', "
+                        "review_reason=$2, updated_at=now() WHERE logical_id=$1",
+                        logical["logical_id"], "V40_EMERGENCY_CLOSE_VERIFIED",
+                    )
+                return (
+                    "V40_ACCOUNTING_FINAL_RECORDED" if inserted is not None
+                    else "V40_ACCOUNTING_ALREADY_FINAL"
+                )
