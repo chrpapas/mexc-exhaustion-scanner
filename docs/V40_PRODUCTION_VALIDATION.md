@@ -144,6 +144,28 @@ outside the six above, the five deferred outcome fields, the operator and
 supervised-scope flags, the approved signal/position/gross limits, and the
 positive SL75 surplus are never waivable.
 
+For a full six-field acceptance, set those six evidence booleans to `false`
+and include:
+
+```json
+"owner_risk_acceptance": {
+  "accepted_by": "ACCOUNT_OWNER",
+  "accepted_at": 1766000000,
+  "accepted_unverified_fields": [
+    "full_strategy_108_trade_parity_verified",
+    "genuine_stage2_ordering_and_candidate_selection_verified",
+    "independent_current_cross_margin_tiers_verified",
+    "emergency_exit_and_orphan_position_recovery_verified",
+    "independent_live_release_review_verified",
+    "native_attached_market_stop_request_contract_reviewed"
+  ],
+  "statement": "ACCOUNT_OWNER_ACCEPTS_UNVERIFIED_SUPERVISED_TRIAL_RISK"
+}
+```
+
+`accepted_at` in that example is a timestamp placeholder; use the actual
+current Unix time inside the artifact window.
+
 The acceptance is a risk acceptance, not a certification. It does not change
 the three release constants, does not waive the guardian latch, UID/key
 permission, ledger, kill-switch, operator-confirmation, or runtime evidence
