@@ -36,6 +36,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping
@@ -57,6 +58,7 @@ from app.t100_v40_scope012_incident_evidence import (
 FLAG = "T100_V40_SCOPE012_INCIDENT_EVIDENCE_READONLY"
 PROFILE = "DEDICATED_WEB_PILOT"
 HISTORY_ORDERS_PATH = "/api/v1/private/order/list/history_orders"
+LEVERAGE_PATH = "/api/v1/private/position/leverage"
 INCIDENT_WINDOWS = (
     ("2026-12-16T02:03:37Z", "2026-12-16T02:04:44Z"),
     ("2026-12-16T08:10:16Z", "2026-12-16T08:10:42Z"),
@@ -73,11 +75,11 @@ STATUS_CONNECTION_FAILED = (
 
 
 class V40Scope012IncidentGetOnly(GetOnlyMexcTransport):
-    """Existing GET-only transport plus the history-orders census endpoint."""
+    """Existing GET-only transport plus scoped history and leverage reads."""
 
     @classmethod
     def _allowed(cls, path: str) -> bool:
-        return path == HISTORY_ORDERS_PATH or super()._allowed(path)
+        return path in (HISTORY_ORDERS_PATH, LEVERAGE_PATH) or super()._allowed(path)
 
     async def _private_get(
         self, path: str, params: dict[str, Any] | None = None,
@@ -93,6 +95,15 @@ class V40Scope012IncidentGetOnly(GetOnlyMexcTransport):
             ):
                 raise GuardianOnceHalted(
                     "INCIDENT_HISTORY_QUERY_NOT_ALLOWLISTED",
+                )
+        if path == LEVERAGE_PATH:
+            if (
+                type(params) is not dict or set(params) != {"symbol"}
+                or type(params.get("symbol")) is not str
+                or re.fullmatch(r"[A-Z0-9]+_USDT", params["symbol"]) is None
+            ):
+                raise GuardianOnceHalted(
+                    "INCIDENT_LEVERAGE_QUERY_NOT_ALLOWLISTED",
                 )
         return await super()._private_get(path, params)
 
