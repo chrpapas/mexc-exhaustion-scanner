@@ -62,7 +62,7 @@ class V40ProductionPreflightReport:
     runtime_readiness_status: str = "NOT_VERIFIED"
     runtime_readiness_failures: tuple[str, ...] = ()
     entry_artifact_review_status: str = "NOT_REVIEWED"
-    emergency_recovery_exchange_evidence_required: bool = False
+    emergency_recovery_attestation_status: str = "NOT_ASSESSED"
     full_production_certified_by_this_tool: bool = False
     live_authorization: bool = False
     mexc_posts: int = 0
@@ -197,8 +197,11 @@ def _readiness_fields(
         ),
         "runtime_readiness_failures": failures,
         "entry_artifact_review_status": artifact.status,
-        "emergency_recovery_exchange_evidence_required": (
-            "emergency_exit_and_orphan_position_recovery_verified" in artifact.failures
+        "emergency_recovery_attestation_status": (
+            "NOT_ASSESSED" if artifact.status == "V40_RELEASE_ARTIFACT_INVALID"
+            else "REQUIRED_MISSING"
+            if "emergency_exit_and_orphan_position_recovery_verified" in artifact.failures
+            else "ATTESTATION_PRESENT_NOT_INDEPENDENTLY_VERIFIED"
         ),
     }
 
