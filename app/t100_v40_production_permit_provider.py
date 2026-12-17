@@ -26,8 +26,10 @@ from typing import Any, Callable, Mapping
 
 from app.t100_live_authorization import (
     LiveAuthorizationHalted,
+    V40FourSlotEmergencyRecoveryEvidence,
     V40FourSlotManagementEvidence,
     V40FourSlotReleaseEvidence,
+    issue_v40_four_slot_emergency_recovery_permit,
     issue_v40_four_slot_management_permit,
     issue_v40_four_slot_portfolio_permit,
 )
@@ -197,6 +199,7 @@ def load_release_artifact(
 def review_release_artifact(
     env: Mapping[str, str], *, clock_s: Callable[[], float] = time.time,
     allow_expired_for_management: bool = False,
+    for_emergency_recovery: bool = False,
 ) -> V40ReleaseArtifactReview:
     try:
         artifact = load_release_artifact(
@@ -223,6 +226,13 @@ def review_release_artifact(
         and evidence["operator_authorized_exact_full_portfolio_trial"] is True
         else frozenset()
     )
+    if for_emergency_recovery and validation and deferred:
+        # A REVIEW close is the action that may establish recovery. Requiring
+        # the completed-recovery attestation here would be circular; every
+        # other substantive prerequisite still applies.
+        deferred = deferred | frozenset({
+            "emergency_exit_and_orphan_position_recovery_verified",
+        })
     failures = tuple(
         name for name in _STATIC_FIELDS
         if name not in deferred and evidence[name] is not True
@@ -488,5 +498,84 @@ class V40ProductionPermitProvider:
             "V40_PRODUCTION_MANAGEMENT_PERMIT_ISSUED" if management
             else "V40_PRODUCTION_ENTRY_PERMIT_ISSUED"
         )
+        self.last_failures = ()
+        return permit
+
+    async def emergency_recovery_permit(
+        self, signal_id: int, symbol: str, *,
+        account_ownership_verified: bool,
+        legacy_recovery_verified: bool,
+        emergency_recovery_target_and_approval_verified: bool,
+    ) -> Any:
+        """Issue a risk-reducing REVIEW close permit, not recovery proof.
+
+        Ordinary management excludes REVIEW and requires the very recovery
+        attestation the close is meant to establish. This separate path keeps
+        current account/guardian/key/journal safeguards and the supervised
+        artifact, but never treats an unobserved recovery as certified. Signal
+        approval for a NEW entry is irrelevant to this management-only action.
+        """
+        self.last_status = "V40_EMERGENCY_RECOVERY_PERMIT_NOT_AUTHORIZED"
+        self.last_failures = ()
+        try:
+            controls = portfolio_execution_controls(self.env)
+            artifact = load_release_artifact(
+                self.env, clock_s=self.clock_s, allow_expired_for_management=True,
+            )
+        except (TypeError, ValueError) as error:
+            self._fail(
+                "V40_EMERGENCY_RECOVERY_CONFIGURATION_OR_ARTIFACT_INVALID",
+                str(error) if str(error).isascii() else "artifact_or_controls_invalid",
+            )
+            return None
+        if artifact["schema"] != VALIDATION_SCHEMA:
+            self._fail("V40_EMERGENCY_RECOVERY_SUPERVISED_ARTIFACT_REQUIRED")
+            return None
+        try:
+            guardian_ok, key_ok = await self._current_evidence()
+            review = review_release_artifact(
+                self.env, clock_s=self.clock_s, allow_expired_for_management=True,
+                for_emergency_recovery=True,
+            )
+        except Exception:
+            self._fail("V40_EMERGENCY_RECOVERY_CURRENT_EVIDENCE_UNAVAILABLE")
+            return None
+        if review.verified is not True:
+            self._fail(
+                "V40_SUPERVISED_VALIDATION_REVIEW_INCOMPLETE", *review.failures,
+            )
+            return None
+        static = artifact["evidence"]
+        evidence = V40FourSlotEmergencyRecoveryEvidence(
+            full_account_signed_get_ownership_verified=account_ownership_verified is True,
+            fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
+            recovered_four_slot_immutable_journal_and_fence_verified=(
+                legacy_recovery_verified is True
+            ),
+            current_exchange_api_key_trade_scope_verified=key_ok,
+            operator_authorized_exact_full_portfolio_trial=(
+                static["operator_authorized_exact_full_portfolio_trial"]
+            ),
+            emergency_recovery_target_and_approval_verified=(
+                emergency_recovery_target_and_approval_verified is True
+            ),
+            supervised_first_full_portfolio_validation=(
+                static["supervised_first_full_portfolio_validation"]
+            ),
+        )
+        try:
+            permit = issue_v40_four_slot_emergency_recovery_permit(
+                controls, evidence, signal_id=signal_id, symbol=symbol,
+            )
+        except LiveAuthorizationHalted as error:
+            self.last_status = "V40_EMERGENCY_RECOVERY_PERMIT_NOT_AUTHORIZED"
+            code = str(error)
+            if re.fullmatch(r"[A-Za-z0-9_:,\-]{1,900}", code):
+                self.last_failures = tuple(dict.fromkeys((*self.last_failures, code)))
+            return None
+        except (AttributeError, TypeError, ValueError):
+            self._fail("V40_EMERGENCY_RECOVERY_CONTEXT_OR_SQL_INVALID")
+            return None
+        self.last_status = "V40_SUPERVISED_EMERGENCY_RECOVERY_PERMIT_ISSUED"
         self.last_failures = ()
         return permit

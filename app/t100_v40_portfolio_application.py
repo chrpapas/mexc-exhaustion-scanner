@@ -517,6 +517,17 @@ class V40PortfolioApplication:
             self._review_baseline = None
             report.review_inventory = {"status": "INVENTORY_UNVERIFIED"}
 
+    async def run_emergency_recovery(
+        self, logical_id: str, *, approval: Any = None,
+    ) -> Any:
+        """Explicit owner-approved REVIEW recovery; never called by run_cycle."""
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40PortfolioEmergencyRecovery,
+        )
+        return await V40PortfolioEmergencyRecovery(self).recover(
+            logical_id, approval=approval,
+        )
+
     async def run_cycle(self) -> V40AppCycleReport:
         from app.t100_live_leader_fencing import LeaderLeaseHalted
 
@@ -1227,9 +1238,27 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", action="store_true")
     mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--emergency-recover", metavar="LOGICAL_ID")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--websocket", action="store_true")
+    parser.add_argument("--approval-reference")
+    parser.add_argument("--approved-at-ms", type=int)
     args = parser.parse_args()
+    if args.emergency_recover:
+        import json
+        from app.t100_v40_portfolio_emergency_recovery import (
+            run_application_emergency_recovery,
+        )
+        result = asyncio.run(run_application_emergency_recovery(
+            dict(os.environ), logical_id=args.emergency_recover,
+            approval_reference=args.approval_reference,
+            approved_at_ms=args.approved_at_ms,
+        ))
+        print(json.dumps(result, sort_keys=True, default=str), flush=True)
+        return 0 if result.get("status") in {
+            "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED",
+            "V40_EMERGENCY_ALREADY_CLOSED_NO_POST",
+        } else 2
     if args.preflight:
         import json
         from dataclasses import asdict
