@@ -824,6 +824,39 @@ async def test_cli_transport_allows_history_orders_get_only_with_no_post():
         await transport._private_get(HISTORY_ORDERS_PATH, {"page_num": 1})
 
 
+
+@pytest.mark.asyncio
+async def test_cli_transport_allows_only_symbol_scoped_leverage_get():
+    from app.t100_v40_scope012_incident_evidence_cli import (
+        LEVERAGE_PATH, V40Scope012IncidentGetOnly,
+    )
+    from app.t100_live_guardian_readonly_once import GuardianOnceHalted
+
+    rows = [{"positionType": 2, "openType": 2, "leverage": 1}]
+    client = FakeHttpxClient({
+        (LEVERAGE_PATH, (("symbol", "ALPHA_USDT"),)): rows,
+    })
+    transport = V40Scope012IncidentGetOnly(
+        client, api_key="k" * 12, api_secret="s" * 16,
+    )
+    probe = ReadOnlyMexcProbe(transport)
+    assert await probe.raw_position_leverage("ALPHA_USDT") == rows
+    assert client.calls[0][0] == LEVERAGE_PATH
+    assert "Signature" in client.calls[0][2]
+    assert not hasattr(transport, "_private_post")
+    for params in (
+        None, {}, {"symbol": "alpha_usdt"},
+        {"symbol": "ALPHA_USDT", "leverage": 5},
+        {"symbol": 1},
+    ):
+        with pytest.raises(
+            GuardianOnceHalted, match="INCIDENT_LEVERAGE_QUERY_NOT_ALLOWLISTED",
+        ):
+            await transport._private_get(LEVERAGE_PATH, params)
+    assert len(client.calls) == 1
+    assert not transport._allowed("/api/v1/private/position/change_leverage")
+
+
 ENV = {
     "T100_V40_SCOPE012_INCIDENT_EVIDENCE_READONLY": "true",
     "T100_V40_ACCOUNT_PROFILE": "DEDICATED_WEB_PILOT",
