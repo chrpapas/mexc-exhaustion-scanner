@@ -12,9 +12,12 @@ MODE_PATH = "/api/v1/private/position/position_mode"
 _CODES = frozenset({
     "POSITION_MODE_HTTP_401",
     "POSITION_MODE_HTTP_403",
+    "POSITION_MODE_HTTP_408",
     "POSITION_MODE_HTTP_429",
     "POSITION_MODE_HTTP_5XX",
     "POSITION_MODE_HTTP_OTHER",
+    "POSITION_MODE_HTTP_CLIENT",
+    "POSITION_MODE_HTTP_REQUEST_TIMEOUT",
     "POSITION_MODE_TIMEOUT",
     "POSITION_MODE_NETWORK",
     "POSITION_MODE_TRANSPORT_OTHER",
@@ -41,6 +44,10 @@ def classify_mode_transport_failure(error: Exception) -> str:
             return "POSITION_MODE_HTTP_401"
         if status == 403:
             return "POSITION_MODE_HTTP_403"
+        if status == 408:
+            return "POSITION_MODE_HTTP_REQUEST_TIMEOUT"
+        if status in (400, 404, 409, 422):
+            return "POSITION_MODE_HTTP_CLIENT"
         if status == 429:
             return "POSITION_MODE_HTTP_429"
         if 500 <= status <= 599:
@@ -91,7 +98,8 @@ SAFE_GUARDIAN_MODE_HALTS = frozenset(
 # Values are finite constants. Never log endpoint URLs, request/response bodies,
 # headers, free-form exception strings, SQL values or MEXC account identifiers.
 _GENERIC_GET_SUFFIXES=frozenset({
-    "HTTP_401","HTTP_403","HTTP_429","HTTP_5XX","HTTP_OTHER",
+    "HTTP_401","HTTP_403","HTTP_408","HTTP_429","HTTP_5XX","HTTP_OTHER",
+    "HTTP_CLIENT","HTTP_REQUEST_TIMEOUT",
     "TIMEOUT","NETWORK","TRANSPORT_OTHER",
     "API_RATE_LIMIT","API_AUTH","API_PERMISSION","API_SERVER","API_REJECTION",
 })
