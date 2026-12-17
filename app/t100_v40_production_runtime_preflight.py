@@ -58,6 +58,12 @@ class V40ProductionPreflightReport:
     legacy_diagnostics: tuple[str, ...] = ()
     artifact_failures: tuple[str, ...] = ()
     recovery_artifact_failures: tuple[str, ...] = ()
+    # Advisory facts only: runtime readiness is not a permit or certification.
+    runtime_readiness_status: str = "NOT_VERIFIED"
+    runtime_readiness_failures: tuple[str, ...] = ()
+    entry_artifact_review_status: str = "NOT_REVIEWED"
+    emergency_recovery_exchange_evidence_required: bool = False
+    full_production_certified_by_this_tool: bool = False
     live_authorization: bool = False
     mexc_posts: int = 0
     database_writes: int = 0
@@ -176,6 +182,27 @@ async def _retirement_diagnostic(pool: Any) -> tuple[bool, str]:
     )
 
 
+def _readiness_fields(
+    *, runtime_failures: tuple[str, ...], artifact: Any,
+    websocket_checked: bool,
+) -> dict[str, Any]:
+    """Separate observed prerequisites from release evidence without issuing permits."""
+    failures = tuple(dict.fromkeys(runtime_failures + (
+        () if websocket_checked else ("private_websocket_not_checked",)
+    )))
+    return {
+        "runtime_readiness_status": (
+            "RUNTIME_CHECKS_PASSED_NONAUTHORIZING" if not failures
+            else "RUNTIME_CHECKS_INCOMPLETE"
+        ),
+        "runtime_readiness_failures": failures,
+        "entry_artifact_review_status": artifact.status,
+        "emergency_recovery_exchange_evidence_required": (
+            "emergency_exit_and_orphan_position_recovery_verified" in artifact.failures
+        ),
+    }
+
+
 async def run_production_preflight(
     env: Mapping[str, str], *, check_websocket: bool = False,
 ) -> V40ProductionPreflightReport:
@@ -190,6 +217,10 @@ async def run_production_preflight(
             artifact_failures=artifact.failures,
             management_recovery_evidence_verified=recovery_artifact.verified,
             recovery_artifact_failures=recovery_artifact.failures,
+            **_readiness_fields(
+                runtime_failures=(configured.status,), artifact=artifact,
+                websocket_checked=False,
+            ),
         )
     import asyncpg
     import httpx
@@ -311,9 +342,10 @@ async def run_production_preflight(
         (legacy_ok, "legacy_review_or_submitting_recovery"),
         (wired, "integrated_application_composition"),
     )
-    blockers.extend(name for ok, name in checks if not ok)
+    runtime_failures = tuple(name for ok, name in checks if not ok)
     if check_websocket and not ws_ok:
-        blockers.append("private_websocket_connectivity")
+        runtime_failures += ("private_websocket_connectivity",)
+    blockers.extend(runtime_failures)
     ready = not blockers
     return V40ProductionPreflightReport(
         status=("V40_PRODUCTION_PREFLIGHT_READY_FOR_INDEPENDENT_RELEASE_REVIEW"
@@ -334,6 +366,10 @@ async def run_production_preflight(
         legacy_diagnostics=legacy_diagnostics,
         artifact_failures=artifact.failures,
         recovery_artifact_failures=recovery_artifact.failures,
+        **_readiness_fields(
+            runtime_failures=runtime_failures, artifact=artifact,
+            websocket_checked=check_websocket,
+        ),
     )
 
 
