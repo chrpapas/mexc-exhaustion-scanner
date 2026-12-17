@@ -665,7 +665,9 @@ def test_retirement_diagnostic_reader_substitution_is_rejected():
     assert heartbeat.incident_alert is True
 
 
-def test_scope013_selection_precedes_012_and_preserves_normal_gate(monkeypatch):
+@pytest.mark.parametrize("uid_bound", [True, False])
+def test_scope013_selection_precedes_012_and_preserves_normal_gate(monkeypatch, uid_bound):
+    from dataclasses import replace
     from app import t100_v40_guardian_recovery_012 as r12
     from app import t100_v40_guardian_recovery_013 as r13
 
@@ -681,7 +683,7 @@ def test_scope013_selection_precedes_012_and_preserves_normal_gate(monkeypatch):
     async def connect(_dsn,_ca):
         return db
     async def observe(_env):
-        return flat()
+        return replace(flat(), account_uid_bound=uid_bound)
     monkeypatch.setattr(r13,"select_thirteenth_reviewed_scope",select13)
     monkeypatch.setattr(r12,"select_twelfth_reviewed_scope",select12)
     result=asyncio.run(m.run(
@@ -694,8 +696,14 @@ def test_scope013_selection_precedes_012_and_preserves_normal_gate(monkeypatch):
         notifier_factory=lambda *_args,**_kwargs:FakeNotifier(HOOK),
     ))
     assert calls==["013"]
-    assert result.status=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
-    assert result.critical_latched is False
+    assert result.status==(
+        "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET" if uid_bound else
+        "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    )
+    assert result.critical_latched is (not uid_bound)
+    if not uid_bound:
+        assert result.observer_detail=="V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+        assert db.events[0]["severity"]=="critical"
     assert result.entry_allowed is result.live_authorization is False
     assert result.mexc_posts==result.trading_database_writes==0
     first=json.loads(logs[0])
@@ -727,3 +735,46 @@ def test_scope013_safe_halt_code_is_preserved_without_secrets(monkeypatch):
     assert str(error.value)=="V40_RECOVERY_013_HISTORICAL_REVIEW_INCOMPLETE"
     assert m._redacted_startup_status(error.value)==str(error.value)
     assert db.revision==0 and db.closed is True
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_scope013_uid_loss_after_healthy_observation_latches_even_after_restoration(
+    monkeypatch, protected,
+):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_013 as r13
+
+    db = FakeConnection()
+    logs = []
+    good = replace(owned_cross() if protected else flat(), account_uid_bound=True)
+    readings = iter([good, replace(good, account_uid_bound=False), good])
+
+    async def select13(_connection, *, env, observe, pause):
+        return r13.RECOVERY_SCOPE_013, "EXISTING_RECOVERY_013_SCOPE_STICKY"
+
+    async def connect(_dsn, _ca):
+        return db
+
+    async def observe(_env):
+        return next(readings)
+
+    async def pause(_seconds):
+        pass
+
+    monkeypatch.setattr(r13, "select_thirteenth_reviewed_scope", select13)
+    result = asyncio.run(m.run(
+        env(
+            T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED="true",
+        ),
+        connect=connect, observe=observe, pause=pause, max_cycles=3,
+        emit=logs.append,
+        notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
+    ))
+    reports = [json.loads(line) for line in logs[1:]]
+    assert [r["critical_latched"] for r in reports] == [False, True, True]
+    assert reports[1]["observer_detail"] == "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+    assert reports[1]["status"] == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert result.critical_latched is True
+    assert result.entry_allowed is result.live_authorization is False
+    assert result.mexc_posts == 0
