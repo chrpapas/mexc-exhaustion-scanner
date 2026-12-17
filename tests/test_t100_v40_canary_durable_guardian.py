@@ -663,3 +663,67 @@ def test_retirement_diagnostic_reader_substitution_is_rejected():
     heartbeat = asyncio.run(_historical_finality_halt(object()))
     assert heartbeat.legacy_retirement_archive_verified is False
     assert heartbeat.incident_alert is True
+
+
+def test_scope013_selection_precedes_012_and_preserves_normal_gate(monkeypatch):
+    from app import t100_v40_guardian_recovery_012 as r12
+    from app import t100_v40_guardian_recovery_013 as r13
+
+    calls=[]
+    db=FakeConnection()
+    logs=[]
+    async def select13(_connection,*,env,observe,pause):
+        calls.append("013")
+        return r13.RECOVERY_SCOPE_013,"EXISTING_RECOVERY_013_SCOPE_STICKY"
+    async def select12(_connection,*,env,observe,pause):
+        calls.append("012")
+        raise AssertionError("013 approval must select the newest scope first")
+    async def connect(_dsn,_ca):
+        return db
+    async def observe(_env):
+        return flat()
+    monkeypatch.setattr(r13,"select_thirteenth_reviewed_scope",select13)
+    monkeypatch.setattr(r12,"select_twelfth_reviewed_scope",select12)
+    result=asyncio.run(m.run(
+        env(
+            T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED="true",
+            T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED="true",
+        ),
+        connect=connect,observe=observe,max_cycles=1,emit=logs.append,
+        notifier_factory=lambda *_args,**_kwargs:FakeNotifier(HOOK),
+    ))
+    assert calls==["013"]
+    assert result.status=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+    assert result.critical_latched is False
+    assert result.entry_allowed is result.live_authorization is False
+    assert result.mexc_posts==result.trading_database_writes==0
+    first=json.loads(logs[0])
+    assert first["status"]=="V40_AUDITED_GUARDIAN_REVIEWED_SCOPE_ACTIVE"
+    assert first["reviewed_reason"]=="EXISTING_RECOVERY_013_SCOPE_STICKY"
+    assert first["old_latch_untouched"] is True
+
+
+def test_scope013_safe_halt_code_is_preserved_without_secrets(monkeypatch):
+    from app import t100_v40_guardian_recovery_013 as r13
+
+    db=FakeConnection()
+    async def select13(_connection,*,env,observe,pause):
+        raise r13.V40GuardianRecovery013Halted(
+            "V40_RECOVERY_013_HISTORICAL_REVIEW_INCOMPLETE"
+        )
+    async def connect(_dsn,_ca):
+        return db
+    monkeypatch.setattr(r13,"select_thirteenth_reviewed_scope",select13)
+    with pytest.raises(m.V40DurableGuardianHalted) as error:
+        asyncio.run(m.run(
+            env(
+                T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+                T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED="true",
+            ),
+            connect=connect,observe=lambda _:flat(),max_cycles=1,
+            notifier_factory=lambda *_args,**_kwargs:FakeNotifier(HOOK),
+        ))
+    assert str(error.value)=="V40_RECOVERY_013_HISTORICAL_REVIEW_INCOMPLETE"
+    assert m._redacted_startup_status(error.value)==str(error.value)
+    assert db.revision==0 and db.closed is True

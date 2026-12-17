@@ -8,12 +8,14 @@ bad leverage or unverified fills is a CRITICAL incident, never adopted or
 auto-closed.
 
 No API key fingerprint/enrollment table is used. The dedicated observer
-credential must be scoped to the same isolated V40 subaccount; that account
-relationship must be checked out of band by the operator before deployment.
+credential must be scoped to the same isolated V40 subaccount; the operator
+pins that enrollment out of band. Each network observation also compares a
+fresh signed UID GET with T100_V40_ACCOUNT_UID_SHA256 for recovery identity.
 """
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import ssl
 from typing import Any,Mapping
 
@@ -461,8 +463,26 @@ async def _observe_v40_account_and_owned_once(
                         =="true"
                     ),
                 )
-            return await asyncio.wait_for(
+            heartbeat = await asyncio.wait_for(
                 _observe_current_ledger(),timeout=45,
+            )
+            # A separate signed Spot UID GET binds this exact observation to
+            # the operator-pinned account. A missing/mismatched pin does NOT
+            # turn an inventory failure healthy and does NOT change the old
+            # guardian mapping; scope-013 recovery independently requires the
+            # resulting account_uid_bound fact on both fresh observations.
+            from app.t100_v40_account_uid_binding import (
+                read_v40_account_uid_binding,
+            )
+            binding = await read_v40_account_uid_binding(
+                key=env["T100_V40_GUARDIAN_READONLY_API_KEY"],
+                secret=env["T100_V40_GUARDIAN_READONLY_API_SECRET"],
+                pinned_uid_sha256=env.get("T100_V40_ACCOUNT_UID_SHA256",""),
+                client=client,
+            )
+            return replace(
+                heartbeat,
+                account_uid_bound=binding.account_uid_bound is True,
             )
     except Exception as error:
         from app.t100_v40_guardian_db_resilience import safe_db_halt

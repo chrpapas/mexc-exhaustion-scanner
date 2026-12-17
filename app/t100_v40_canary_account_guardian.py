@@ -36,6 +36,9 @@ class V40CanaryGuardianHeartbeat:
     monitored_account_flat: bool=False
     inventory_two_signed_get_bookends: bool=False
     hedge_mode_verified: bool=False
+    # Fresh signed GET /api/v3/uid matched the operator-pinned account hash
+    # for THIS observation. Never an entry or live-trading authorization.
+    account_uid_bound: bool=False
     ledger_provenance_verified: bool=False
     single_owned_cross_native_sl_verified: bool=False
     unexpected_positions: int=0
