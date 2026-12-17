@@ -38,7 +38,8 @@ from __future__ import annotations
 
 import inspect
 import time
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -61,7 +62,11 @@ from app.t100_v40_exchange_leverage_plan import (
     V40CrossLeverageInputs,
     assess_exact_v40_cross_leverage,
 )
-from app.t100_v40_logical_position import frozen_risk_trim_notional, plan_child_volumes
+from app.t100_v40_logical_position import (
+    assess_protection, frozen_risk_trim_notional, plan_child_volumes,
+)
+from app.t100_v40_portfolio_emergency_observation import compare_emergency_inventory
+from app.t100_v40_logical_accounting import validate_closed_position_record
 from app.t100_v40_logical_position_executor import (
     V40LogicalOutcome,
     V40LogicalPositionExecutor,
@@ -126,7 +131,12 @@ class V40AppCycleReport:
     trim_required_usdt: str | None = None
     account_identity_verified: bool = False
     order_post_may_have_occurred: bool = False
+    # No cycle grants blanket live authorization. Report the signal-specific
+    # entry permit separately, without claiming that a venue order was posted.
     live_authorization: bool = False
+    entry_permit_result: str = "NOT_REQUESTED"
+    review_monitor_only: bool = False
+    review_inventory: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ordinary(self) -> bool:
@@ -174,6 +184,8 @@ class V40PortfolioApplication:
         self.daily_loss = daily_loss or self._venue_daily_loss
         self.position_events = position_events
         self.frozen_rejections: dict[int, V40FrozenRejection] = {}
+        # Process-local observation only; never reconstruct a pre-incident snapshot.
+        self._review_baseline: tuple | None = None
         from app.t100_v40_legacy_recovery_guard import V40LegacyRecoveryGuard
         self.legacy_recovery = V40LegacyRecoveryGuard(pool=runtime_pool, client=client)
 
@@ -232,11 +244,12 @@ class V40PortfolioApplication:
             raise V40PortfolioApplicationHalted("V40_APP_DAILY_LOSS_NOT_VERIFIED")
         return D(str(evidence.realized_today_loss_usdt))
 
-    async def _bound(self) -> bool:
+    async def _bound(self, *, retry_transient: bool = False) -> bool:
         binding = await read_v40_account_uid_binding(
             key=self.env.get("MEXC_API_KEY", ""), secret=self.env.get("MEXC_API_SECRET", ""),
             pinned_uid_sha256=self.env.get("T100_V40_ACCOUNT_UID_SHA256", ""),
             client=self.public_get,
+            **({"retry_transient": True} if retry_transient else {}),
         )
         return binding.account_uid_bound is True
 
@@ -357,6 +370,175 @@ class V40PortfolioApplication:
         return max(D(0), quota - used), used
 
     # ------------------------------------------------------------------
+    async def _review_reconciliation(
+        self, logicals: list[dict[str, Any]], positions: list[dict[str, Any]],
+        stops: list[dict[str, Any]], *, verified_sets: list | None = None,
+    ) -> dict[str, Any]:
+        """Observe a position-specific disappearance; never settle or release it."""
+        ids = tuple(sorted(str(r["position_id"]) for r in logicals if r.get("position_id")))
+        if not ids or len(ids) != len(logicals) or len(set(ids)) != len(ids):
+            self._review_baseline = None
+            return {"status": "LEDGER_IDENTITIES_INCOMPLETE"}
+        ledger_symbols = {str(r["position_id"]): r["symbol"] for r in logicals}
+        current = {str(p.get("positionId")) for p in positions}
+        if any(ledger_symbols.get(str(p.get("positionId"))) != p.get("symbol")
+               for p in positions):
+            self._review_baseline = None
+            return {"status": "POSITION_IDENTITY_OR_SYMBOL_DRIFT"}
+        if len(current) == len(positions) and current == set(ids):
+            self._review_baseline = (ids, deepcopy(positions), deepcopy(stops))
+            return {"status": "BASELINE_OBSERVED_NONAUTHORIZING"}
+        baseline = self._review_baseline
+        if baseline is None or baseline[0] != ids:
+            return {"status": "NO_MATCHING_PRIOR_OBSERVATION"}
+        missing = set(ids) - current
+        if len(missing) != 1:
+            self._review_baseline = None
+            return {"status": "MULTIPLE_OR_NO_TARGET_ABSENCES"}
+        pid = next(iter(missing))
+        row = next(r for r in logicals if str(r["position_id"]) == pid)
+        if row["state"] != "REVIEW":
+            self._review_baseline = None
+            return {"status": "ABSENT_POSITION_NOT_IN_REVIEW"}
+        observed = compare_emergency_inventory(
+            target_position_id=pid, ledger_position_ids=ids,
+            before_positions=baseline[1], before_stops=baseline[2],
+            after_positions=positions, after_stops=stops,
+        )
+        report = asdict(observed)
+        report["logical_id"] = row["logical_id"]
+        if not observed.target_absent_observed:
+            self._review_baseline = None
+            return report
+        # Exact closed-position history and funding reads are supplementary
+        # evidence, not order/deal reconciliation or a durable accounting write.
+        try:
+            record = await self.accounting._closed_record(row)
+            validate_closed_position_record(row, record)
+            funding = await self.accounting.collect_funding(pid, row["symbol"])
+            observed_funding = sum((D(str(r["funding"])) for r in funding), D(0))
+            venue_funding = D(str(record["holdFee"]))
+            if (
+                not observed_funding.is_finite() or not venue_funding.is_finite()
+                or abs(observed_funding - venue_funding) > D("0.00000001")
+            ):
+                raise ValueError("funding mismatch")
+            report["closed_record_and_funding_observed"] = True
+            report["recorded_close_fills"] = await self.accounting.observe_recorded_close_fills(
+                row, record, verified_sets=verified_sets,
+            )
+        except Exception:
+            report["closed_record_and_funding_observed"] = False
+        return report
+
+    async def _observe_review_inventory(
+        self, logicals: list[dict[str, Any]], report: V40AppCycleReport,
+    ) -> None:
+        """Venue GET-only monitoring while REVIEW blocks all execution.
+
+        Verified fills may be journaled; coverage is not stop certification.
+        Never mutate position state or infer ownership from symbol alone.
+        """
+        report.review_monitor_only = True
+        try:
+            positions = await self.probe.raw_open_positions()
+            stops = await self.probe.raw_open_stops()
+            orders = await self.probe.raw_open_order_counts()
+            if not await self._bound():
+                report.account_identity_verified = False
+                self._review_baseline = None
+                report.review_inventory = {"status": "ACCOUNT_IDENTITY_DRIFT"}
+                return
+            owned = {r["symbol"] for r in logicals}
+            live_stops = [s for s in stops if s.get("state") == 1]
+            details = []
+            for row in logicals:
+                symbol = row["symbol"]
+                matches = [p for p in positions if p.get("symbol") == symbol]
+                if len(matches) > 1:
+                    status = "AMBIGUOUS_POSITION"
+                elif matches and (
+                    not row.get("position_id")
+                    or str(matches[0].get("positionId")) != str(row["position_id"])
+                ):
+                    status = "POSITION_IDENTITY_UNVERIFIED"
+                else:
+                    try:
+                        result = assess_protection(
+                            position=matches[0] if matches else None,
+                            stops=live_stops, symbol=symbol,
+                            logical_stop_price=D(row["native_stop_price"]),
+                        )
+                        status = result.status
+                    except Exception:
+                        status = "STOP_COVERAGE_UNVERIFIED"
+                details.append({
+                    "logical_id": row["logical_id"],
+                    "symbol": symbol,
+                    "ledger_state": row["state"],
+                    "observed_positions": len(matches),
+                    "observed_live_stops": sum(
+                        s.get("symbol") == symbol for s in live_stops
+                    ),
+                    "coverage_status": status,
+                })
+            verified_sets = []
+            report.review_inventory = {
+                "status": "OBSERVED_NONAUTHORIZING",
+                "positions": len(positions),
+                "live_stops": len(live_stops),
+                "open_orders": orders["sumCount"],
+                "unowned_symbol_positions": sum(
+                    p.get("symbol") not in owned for p in positions
+                ),
+                "unowned_symbol_stops": sum(
+                    s.get("symbol") not in owned for s in live_stops
+                ),
+                "logicals": details,
+                "reconciliation": await self._review_reconciliation(
+                    logicals, positions, live_stops, verified_sets=verified_sets,
+                ),
+            }
+            if not await self._bound():
+                report.account_identity_verified = False
+                self._review_baseline = None
+                report.review_inventory = {"status": "ACCOUNT_IDENTITY_DRIFT"}
+                return
+            if verified_sets:
+                await self._fence()
+                from app.t100_live_fill_ledger import PostgresVerifiedFillLedger
+                ledger = PostgresVerifiedFillLedger(self.executor.pool)
+                # Each order and its deals commit atomically. Partial batches
+                # remain valid evidence, never a completed recovery claim.
+                for fill_set in verified_sets:
+                    await ledger.persist(fill_set)
+                report.review_inventory["reconciliation"]["recorded_fill_sets_persisted"] = len(verified_sets)
+        except Exception:
+            self._review_baseline = None
+            report.review_inventory = {"status": "INVENTORY_UNVERIFIED"}
+
+    async def run_emergency_recovery(
+        self, logical_id: str, *, approval: Any = None,
+    ) -> Any:
+        """Explicit owner-approved REVIEW recovery; never called by run_cycle."""
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40PortfolioEmergencyRecovery,
+        )
+        return await V40PortfolioEmergencyRecovery(self).recover(
+            logical_id, approval=approval,
+        )
+
+    async def run_emergency_residual(
+        self, logical_id: str, *, approval: Any = None,
+    ) -> Any:
+        """Separately supervised residual recovery; never an automatic retry."""
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40PortfolioEmergencyRecovery,
+        )
+        return await V40PortfolioEmergencyRecovery(self).recover_residual(
+            logical_id, approval=approval,
+        )
+
     async def run_cycle(self) -> V40AppCycleReport:
         from app.t100_live_leader_fencing import LeaderLeaseHalted
 
@@ -371,8 +553,10 @@ class V40PortfolioApplication:
             return report
         if self.position_events is not None:
             report.events.extend(self.position_events.drain_report())
-        # Bookend 1: the pinned account before any evidence is used.
-        if not await self._bound():
+        # Bookend 1: retry only transient signed reads before using evidence.
+        # Later identity bookends remain single-attempt and fail closed.
+        if not await self._bound(retry_transient=True):
+            self._review_baseline = None
             report.status = "V40_APP_ACCOUNT_UID_BINDING_NOT_VERIFIED"
             return report
         report.account_identity_verified = True
@@ -383,9 +567,17 @@ class V40PortfolioApplication:
         if any(r["state"] == "REVIEW" for r in logicals):
             report.status = "V40_APP_OPERATOR_REVIEW_REQUIRED"
             report.slots_in_use = len(logicals)
-            await self._notify("review", logical=[r["logical_id"] for r in logicals
-                                                  if r["state"] == "REVIEW"])
+            await self._observe_review_inventory(logicals, report)
+            await self._notify(
+                "review", logical=[r["logical_id"] for r in logicals
+                                  if r["state"] == "REVIEW"],
+                inventory_status=report.review_inventory["status"],
+                positions=report.review_inventory.get("positions", "unverified"),
+                coverage=[r["coverage_status"]
+                          for r in report.review_inventory.get("logicals", [])],
+            )
             return report
+        self._review_baseline = None
         owned = {r["symbol"] for r in logicals}
         positions = await self.probe.raw_open_positions()
         stops = await self.probe.raw_open_stops()
@@ -826,6 +1018,9 @@ class V40PortfolioApplication:
             projected_open_position_count_after_entry=report.slots_in_use + 1,
             current_contract_lots_ticks_and_liquidity_verified=True,
         )
+        report.entry_permit_result = (
+            "UNAVAILABLE" if permit is None else "RETURNED"
+        )
         if permit is None:
             report.status = "V40_APP_ENTRY_PERMIT_UNAVAILABLE"
             diagnostic = getattr(self.permit_provider, "last_status", None)
@@ -892,6 +1087,31 @@ def production_permit_provider(
     )
 
 
+def release_evidence_startup_diagnostic(
+    env: dict[str, str], *, clock_s: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Read local evidence only; never issue permits or touch SQL/exchange."""
+    from app.t100_v40_production_permit_provider import review_release_artifact
+
+    try:
+        review = review_release_artifact(env, clock_s=clock_s)
+        evidence_status = review.status
+        verified = review.verified is True
+        failures = list(review.failures)
+    except Exception:  # noqa: BLE001 - diagnostic must not disrupt management
+        evidence_status = "V40_RELEASE_ARTIFACT_REVIEW_UNAVAILABLE"
+        verified = False
+        failures = ["unexpected_artifact_review_failure"]
+    return {
+        "status": "V40_APP_STARTUP_RELEASE_EVIDENCE_READONLY",
+        "release_evidence_status": evidence_status,
+        "release_evidence_verified": verified,
+        "blockers": failures,
+        "live_authorization": False,
+        "entry_permit_result": "NOT_REQUESTED",
+    }
+
+
 async def run_application_monitor(
     env: dict[str, str], *, max_cycles: int | None = None,
     pause: Callable[[float], Awaitable[Any]] | None = None,
@@ -931,6 +1151,7 @@ async def run_application_monitor(
     if not configured.release_config_verified:
         print(json.dumps(asdict(configured), sort_keys=True), flush=True)
         return 2
+    print(json.dumps(release_evidence_startup_diagnostic(env), sort_keys=True), flush=True)
     source = runtime = None
     try:
         source = await asyncpg.create_pool(
@@ -994,16 +1215,17 @@ async def run_application_monitor(
                     order_post_may_have_occurred=True,
                 )
             print(json.dumps(asdict(report), sort_keys=True, default=str), flush=True)
-            if not report.ordinary:
+            if not report.ordinary and not report.review_monitor_only:
                 try:
                     await notify("halt", {"status": report.status})
                 except Exception:
                     pass
                 return 2
-            events.mark_rest_reconciled(int(app.clock_s() * 1000))
+            if report.ordinary:
+                events.mark_rest_reconciled(int(app.clock_s() * 1000))
             count += 1
             if max_cycles is not None and count >= max_cycles:
-                return 0
+                return 2 if report.review_monitor_only else 0
             # A verified private WebSocket event wakes the next REST cycle
             # early; otherwise the fixed cadence applies.
             try:
@@ -1027,9 +1249,66 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", action="store_true")
     mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--emergency-recover", metavar="LOGICAL_ID")
+    mode.add_argument("--emergency-residual", metavar="LOGICAL_ID")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--websocket", action="store_true")
+    parser.add_argument("--approval-reference")
+    parser.add_argument("--approved-at-ms", type=int)
+    parser.add_argument("--residual-index", type=int)
+    parser.add_argument("--residual-contracts")
+    parser.add_argument("--residual-of-order-id")
     args = parser.parse_args()
+    if args.emergency_residual:
+        import json
+        from decimal import Decimal as D
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40ResidualApproval, run_application_emergency_recovery,
+        )
+        if (
+            not args.approval_reference or not args.residual_index
+            or not args.residual_contracts or not args.residual_of_order_id
+        ):
+            print(json.dumps({
+                "status": "V40_EMERGENCY_RESIDUAL_APPROVAL_INVALID",
+                "live_authorization": False,
+            }), flush=True)
+            return 2
+        result = asyncio.run(run_application_emergency_recovery(
+            dict(os.environ), logical_id=args.emergency_residual,
+            approval_reference=args.approval_reference,
+            approved_at_ms=args.approved_at_ms,
+            residual_approval=V40ResidualApproval(
+                logical_id=args.emergency_residual,
+                approved_by="ACCOUNT_OWNER",
+                approval_reference=args.approval_reference,
+                approved_at_ms=args.approved_at_ms or 0,
+                review_reason="",
+                residual_index=args.residual_index,
+                residual_contracts=D(args.residual_contracts),
+                residual_of_order_id=args.residual_of_order_id,
+            ),
+        ))
+        print(json.dumps(result, sort_keys=True, default=str), flush=True)
+        return 0 if result.get("status") in {
+            "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED",
+            "V40_EMERGENCY_ALREADY_CLOSED_NO_POST",
+        } else 2
+    if args.emergency_recover:
+        import json
+        from app.t100_v40_portfolio_emergency_recovery import (
+            run_application_emergency_recovery,
+        )
+        result = asyncio.run(run_application_emergency_recovery(
+            dict(os.environ), logical_id=args.emergency_recover,
+            approval_reference=args.approval_reference,
+            approved_at_ms=args.approved_at_ms,
+        ))
+        print(json.dumps(result, sort_keys=True, default=str), flush=True)
+        return 0 if result.get("status") in {
+            "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED",
+            "V40_EMERGENCY_ALREADY_CLOSED_NO_POST",
+        } else 2
     if args.preflight:
         import json
         from dataclasses import asdict

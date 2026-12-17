@@ -42,6 +42,8 @@ from app.t100_v40_guardian_get_failure_codes import (
     SAFE_GUARDIAN_MODE_HALTS, SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS,
 )
 
+from app.t100_v40_guardian_operational_recovery import operational_recovery_status
+
 SCOPE=hashlib.sha256(b"T100_V40_DEDICATED_FIRST_CANARY_GUARDIAN").hexdigest()
 
 
@@ -67,6 +69,7 @@ class V40DurableGuardianStatus:
     trading_database_writes: int=0
     legacy_retirement_archive_verified: bool=False
     legacy_retirement_failure_predicate: str=""
+    operational_recovery_status: str="NOT_ASSESSED"
 
 
 class V40DurableGuardianHalted(RuntimeError):
@@ -231,10 +234,25 @@ _SAFE_STARTUP_REASONS=frozenset({
     "V40_RECOVERY_012_CURRENT_FLAT_LEDGER_NOT_VERIFIED",
     "V40_RECOVERY_012_NEW_SCOPE_NOT_CLEAN",
     "V40_RECOVERY_012_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
+    "V40_RECOVERY_013_EXPLICIT_OPERATOR_APPROVAL_MISSING",
+    "V40_RECOVERY_013_EXISTING_SCOPE_UNKNOWN",
+    "V40_RECOVERY_013_OLD_STATE_OR_STICKY_LATCH_CHANGED",
+    "V40_RECOVERY_013_CRITICAL_HISTORY_OR_DELIVERY_MISMATCH",
+    "V40_RECOVERY_013_DISCORD_PENDING_INCIDENT",
+    "V40_RECOVERY_013_REVIEWED_INCIDENT_ROWS_MISMATCH",
+    "V40_RECOVERY_013_SUBSEQUENT_CRITICAL_INCIDENT",
+    "V40_RECOVERY_013_SIGNED_GET_FAILED",
+    "V40_RECOVERY_013_CURRENT_FLAT_LEDGER_NOT_VERIFIED",
+    "V40_RECOVERY_013_ACCOUNT_IDENTITY_NOT_VERIFIED",
+    "V40_RECOVERY_013_UNEXPECTED_CURRENT_ACTIVITY",
+    "V40_RECOVERY_013_HISTORICAL_REVIEW_INCOMPLETE",
+    "V40_RECOVERY_013_NEW_SCOPE_NOT_CLEAN",
+    "V40_RECOVERY_013_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
 })
 
 
 _SAFE_OBSERVER_DETAILS=frozenset({
+    "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT",
     "V40_GUARDIAN_INDEPENDENT_CREDENTIAL_SCOPE_HALT",
     "V40_GUARDIAN_DISTINCT_LEDGER_READER_NOT_PROVISIONED_HALT",
     "V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT",
@@ -544,6 +562,10 @@ async def run(
         from app.t100_v40_guardian_recovery_012 import (
             select_twelfth_reviewed_scope,V40GuardianRecovery012Halted,
         )
+        from app.t100_v40_guardian_recovery_013 import (
+            select_thirteenth_reviewed_scope,V40GuardianRecovery013Halted,
+            RECOVERY_SCOPE_013,
+        )
     if shared:
         from app.t100_v40_guardian_shared_db import (
             V40SharedGuardianDatabaseHalted,
@@ -609,6 +631,12 @@ async def run(
             # No opt-in -> unchanged 004 behavior and no release.
             stage="AUDITED_ROLLOVER_REVIEW"
             if env.get(
+                "T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED"
+            )=="true":
+                reviewed_scope,reviewed_reason=await select_thirteenth_reviewed_scope(
+                    conn,env=env,observe=observer,pause=pause,
+                )
+            elif env.get(
                 "T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED"
             )=="true":
                 reviewed_scope,reviewed_reason=await select_twelfth_reviewed_scope(
@@ -712,6 +740,21 @@ async def run(
                 "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
                 "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
             )
+            # Scope 013 requires a fresh UID binding throughout monitoring,
+            # not only during initialization. Preserve existing unsafe
+            # classifications; never report a healthy observation for an
+            # unverified account.
+            if (
+                reviewed
+                and reviewed_scope == RECOVERY_SCOPE_013
+                and healthy
+                and heartbeat.account_uid_bound is not True
+            ):
+                heartbeat = V40CanaryGuardianHeartbeat(
+                    "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+                )
+                code = _status_for_outbox(heartbeat)
+                healthy = False
             # Commit incident state BEFORE Discord and before continuing.
             state=await outbox.observe(status=code,alert=not healthy)
             delivered=0
@@ -740,6 +783,11 @@ async def run(
             pending_count=await outbox.pending_count()
             report=V40DurableGuardianStatus(
                 status=code,
+                operational_recovery_status=operational_recovery_status(
+                    observer_detail=_safe_observer_detail(heartbeat),
+                    healthy=healthy, critical_latched=state.critical_latched,
+                    pending_count=pending_count,
+                ),
                 observer_detail=_safe_observer_detail(heartbeat),
                 legacy_retirement_archive_verified=(
                     type(heartbeat) is V40CanaryGuardianHeartbeat
@@ -803,7 +851,7 @@ async def run(
             V40GuardianRecovery007Halted,
             V40GuardianRecovery008Halted,V40GuardianRecovery009Halted,
             V40GuardianRecovery010Halted,V40GuardianRecovery011Halted,
-            V40GuardianRecovery012Halted,
+            V40GuardianRecovery012Halted,V40GuardianRecovery013Halted,
         )):
             reason=str(error)
             if reason in _SAFE_STARTUP_REASONS:

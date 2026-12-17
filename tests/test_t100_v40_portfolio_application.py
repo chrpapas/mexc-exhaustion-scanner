@@ -329,6 +329,36 @@ async def test_full_lifecycle_through_successive_cycles(world, monkeypatch):
     assert D(report.funding_by_logical["v40l43"]) == D("0.5")      # 50 x 100 x 1e-4
     assert set(p.symbol for p in venue.positions.values()) == {"CHARLIE_USDT", "DELTA_USDT"}
 
+    # Final accounting is exactly-once and transactionally rolls back an
+    # inconsistent funding snapshot, even when the position is already closed.
+    from app.t100_v40_logical_accounting import V40LogicalAccountingHalted
+
+    closed = await app.executor.load("v40l41")
+    assert closed["state"] == "CLOSED"
+    assert await app.accounting.finalize(closed) == "V40_ACCOUNTING_ALREADY_FINAL"
+    count_before = await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_funding_settlements WHERE position_id=$1",
+        closed["position_id"],
+    )
+    assert count_before == 0
+    async def conflicting_funding(*_args):
+        return [{"id": "990001", "positionId": closed["position_id"],
+                 "symbol": closed["symbol"], "settleTime": int(clock["now"] * 1000),
+                 "rate": "0.0001", "positionValue": "5000", "funding": "0.5"}]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.accounting, "collect_funding", conflicting_funding)
+        with pytest.raises(V40LogicalAccountingHalted, match="V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE"):
+            await app.accounting.finalize(closed)
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_funding_settlements WHERE position_id=$1",
+        closed["position_id"],
+    ) == count_before
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_logical_accounting WHERE logical_id=$1",
+        closed["logical_id"],
+    ) == 1
+
     # Restart: a new application instance recovers the occupied positions.
     posts = len(venue.posts)
     restarted = build(issue_test_permit)
@@ -381,10 +411,33 @@ async def test_foreign_account_and_review_state_fail_closed(world, monkeypatch):
     venue.stop_aggregation = "replace"                 # unverified hazard
     report = await build(issue_test_permit).run_cycle()
     assert report.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
-    again = await build(issue_test_permit).run_cycle()
+    posts = len(venue.posts)
+    review_app = build(issue_test_permit)
+    again = await review_app.run_cycle()
     assert again.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"   # latched
-    assert any(kind == "review" for kind, _ in notices)
+    assert again.review_monitor_only is True
+    assert not again.ordinary
+    assert again.entry_permit_result == "NOT_REQUESTED"
+    assert again.review_inventory["status"] == "OBSERVED_NONAUTHORIZING"
+    assert again.review_inventory["positions"] == 1
+    assert again.review_inventory["logicals"][0]["symbol"] == "ALPHA_USDT"
+    assert again.review_inventory["logicals"][0]["observed_positions"] == 1
+    assert len(venue.posts) == posts
+    assert any(kind == "review" and
+               payload.get("inventory_status") == "OBSERVED_NONAUTHORIZING"
+               for kind, payload in notices)
     assert json.dumps(again.events) is not None
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("simulated GET failure")
+
+    monkeypatch.setattr(review_app.probe, "raw_open_positions", unavailable)
+    failed_read = await review_app.run_cycle()
+    assert failed_read.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
+    assert failed_read.review_monitor_only is True
+    assert failed_read.review_inventory == {"status": "INVENTORY_UNVERIFIED"}
+    assert failed_read.entry_permit_result == "NOT_REQUESTED"
+    assert len(venue.posts) == posts
 
 
 @pytest.mark.asyncio

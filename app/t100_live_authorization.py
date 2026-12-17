@@ -622,6 +622,85 @@ def issue_v40_four_slot_management_permit(
     return require_certified_transport_permit(permit)
 
 
+@dataclass(frozen=True)
+class V40FourSlotEmergencyRecoveryEvidence:
+    """Evidence for a risk-reducing REVIEW close, not recovery certification.
+
+    Ordinary management intentionally excludes REVIEW rows and additionally
+    requires the completed-recovery attestation. That would make an actual
+    emergency close impossible before recovery has already completed. This
+    separate evidence type keeps every current runtime safeguard but does not
+    demand the outcome the bounded action is intended to establish.
+    """
+    full_account_signed_get_ownership_verified: bool
+    fresh_guardian_unlatched_and_outbox_clear: bool
+    recovered_four_slot_immutable_journal_and_fence_verified: bool
+    current_exchange_api_key_trade_scope_verified: bool
+    operator_authorized_exact_full_portfolio_trial: bool
+    emergency_recovery_target_and_approval_verified: bool
+    risk_reducing_management_only_verified: bool = True
+    supervised_first_full_portfolio_validation: bool = True
+
+    def failures(self) -> tuple[str, ...]:
+        return tuple(
+            name for name in (
+                "full_account_signed_get_ownership_verified",
+                "fresh_guardian_unlatched_and_outbox_clear",
+                "recovered_four_slot_immutable_journal_and_fence_verified",
+                "current_exchange_api_key_trade_scope_verified",
+                "operator_authorized_exact_full_portfolio_trial",
+                "emergency_recovery_target_and_approval_verified",
+                "risk_reducing_management_only_verified",
+                "supervised_first_full_portfolio_validation",
+            ) if getattr(self, name) is not True
+        )
+
+
+def issue_v40_four_slot_emergency_recovery_permit(
+    controls: T100ExecutionControls,
+    evidence: V40FourSlotEmergencyRecoveryEvidence,
+    *, signal_id: int, symbol: str,
+) -> LiveMutationPermit:
+    """Issue a management-only REVIEW recovery permit, never an entry permit."""
+    import re
+    if type(controls) is not T100ExecutionControls:
+        raise LiveAuthorizationHalted("V40_PORTFOLIO_CONTROLS_INVALID")
+    if type(evidence) is not V40FourSlotEmergencyRecoveryEvidence:
+        raise LiveAuthorizationHalted("V40_EMERGENCY_RECOVERY_EVIDENCE_INVALID")
+    problems = list(evidence.failures())
+    problems.extend(controls.readiness_failures())
+    if controls.mode != "live":
+        problems.append("live_execution_mode_required")
+    if (
+        type(signal_id) is not int or signal_id <= 0
+        or type(symbol) is not str
+        or re.fullmatch(r"[A-Z0-9]+_USDT", symbol) is None
+        or symbol in ("BTC_USDT", "ETH_USDT")
+    ):
+        problems.append("exact_emergency_recovery_target_invalid")
+    if problems:
+        raise LiveAuthorizationHalted(
+            "V40_EMERGENCY_RECOVERY_BLOCKED:" + ",".join(dict.fromkeys(problems))
+        )
+    # Supervised validation remains mandatory for this bounded path. This is
+    # not a normal release, an emergency-outcome certificate or an adapter
+    # certification; the final transport check is still applied.
+    permit = LiveMutationPermit(
+        max_position_notional_usdt=controls.max_position_notional_usdt,
+        max_total_notional_usdt=controls.max_total_notional_usdt,
+        max_daily_loss_usdt=controls.max_daily_loss_usdt,
+        leverage=controls.leverage,
+        scope=V40_PORTFOLIO_SCOPE,
+        signal_id=signal_id,
+        symbol=symbol,
+        production_trial_accepted=False,
+        management_only=True,
+        supervised_validation=True,
+        _sentinel=_PERMIT_SENTINEL,
+    )
+    return require_certified_transport_permit(permit)
+
+
 def issue_v40_four_slot_portfolio_permit(
     controls: T100ExecutionControls,
     evidence: V40FourSlotReleaseEvidence,

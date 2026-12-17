@@ -282,32 +282,43 @@ async def send_v40_notice(
             "event":safe_event,"success":False,"reason":"NOT_CONFIGURED",
         },sort_keys=True),flush=True)
         return False
-    sender = None
-    try:
-        sender = T100LiveOpsNotifier(webhook, cooldown_seconds=0)
-        sent = await asyncio.wait_for(sender.send(notice), timeout_seconds)
-        LOG.info(
-            "V40_DISCORD_DELIVERY event=%s success=%s",
-            safe_event, bool(sent),
-        )
+    # Retry only the terminal application halt notice; never delay a normal
+    # execution-cycle notice. Delivery is best effort; a lost acknowledgement
+    # may result in duplicate Discord messages, not duplicate exchange orders.
+    delays = (0.5, 1.0) if safe_event == "v40-app-halt" else ()
+    for attempt in range(len(delays) + 1):
+        sender = None
+        sent = False
+        reason = "SEND_OR_TIMEOUT_FAILED"
+        try:
+            sender = T100LiveOpsNotifier(webhook, cooldown_seconds=0)
+            sent = bool(await asyncio.wait_for(sender.send(notice), timeout_seconds))
+            reason = "DELIVERED" if sent else "NOT_ACKNOWLEDGED"
+        except asyncio.TimeoutError:
+            reason = "DELIVERY_TIMEOUT"
+        except (ImportError, ModuleNotFoundError):
+            reason = "NOTIFIER_DEPENDENCY_UNAVAILABLE"
+        except (TypeError, ValueError):
+            reason = "NOTIFIER_INPUT_OR_CONFIGURATION_ERROR"
+        except Exception:
+            reason = "NOTIFIER_UNEXPECTED_ERROR"
+        finally:
+            if sender is not None:
+                try:
+                    await asyncio.wait_for(sender.close(), timeout_seconds)
+                except Exception:
+                    LOG.warning("V40_DISCORD_CLOSE_FAILED event=%s", safe_event)
+        retrying = not sent and attempt < len(delays)
+        if sent:
+            LOG.info("V40_DISCORD_DELIVERY event=%s success=True", safe_event)
+        else:
+            LOG.warning("V40_DISCORD_DELIVERY_FAILED event=%s", safe_event)
         print(json.dumps({
-            "status":"V40_DISCORD_DELIVERY",
-            "event":safe_event,"success":bool(sent),
-            "reason":"DELIVERED" if sent else "NOT_ACKNOWLEDGED",
-        },sort_keys=True),flush=True)
-        return bool(sent)
-    except Exception:
-        LOG.warning("V40_DISCORD_DELIVERY_FAILED event=%s",safe_event)
-        print(json.dumps({
-            "status":"V40_DISCORD_DELIVERY",
-            "event":safe_event,"success":False,
-            "reason":"SEND_OR_TIMEOUT_FAILED",
-        },sort_keys=True),flush=True)
-        return False
-    finally:
-        if sender is not None:
-            try:
-                await sender.close()
-            except Exception:
-                # Notification teardown is never allowed to halt execution.
-                LOG.warning("V40_DISCORD_CLOSE_FAILED event=%s",safe_event)
+            "status": "V40_DISCORD_DELIVERY", "event": safe_event,
+            "success": sent, "reason": reason,
+            "attempt": attempt + 1, "retrying": retrying,
+        }, sort_keys=True), flush=True)
+        if not retrying:
+            return sent
+        await asyncio.sleep(delays[attempt])
+    return False
