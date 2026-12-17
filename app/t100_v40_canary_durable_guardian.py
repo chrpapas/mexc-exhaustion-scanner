@@ -252,6 +252,7 @@ _SAFE_STARTUP_REASONS=frozenset({
 
 
 _SAFE_OBSERVER_DETAILS=frozenset({
+    "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT",
     "V40_GUARDIAN_INDEPENDENT_CREDENTIAL_SCOPE_HALT",
     "V40_GUARDIAN_DISTINCT_LEDGER_READER_NOT_PROVISIONED_HALT",
     "V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT",
@@ -563,6 +564,7 @@ async def run(
         )
         from app.t100_v40_guardian_recovery_013 import (
             select_thirteenth_reviewed_scope,V40GuardianRecovery013Halted,
+            RECOVERY_SCOPE_013,
         )
     if shared:
         from app.t100_v40_guardian_shared_db import (
@@ -738,6 +740,21 @@ async def run(
                 "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
                 "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
             )
+            # Scope 013 requires a fresh UID binding throughout monitoring,
+            # not only during initialization. Preserve existing unsafe
+            # classifications; never report a healthy observation for an
+            # unverified account.
+            if (
+                reviewed
+                and reviewed_scope == RECOVERY_SCOPE_013
+                and healthy
+                and heartbeat.account_uid_bound is not True
+            ):
+                heartbeat = V40CanaryGuardianHeartbeat(
+                    "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+                )
+                code = _status_for_outbox(heartbeat)
+                healthy = False
             # Commit incident state BEFORE Discord and before continuing.
             state=await outbox.observe(status=code,alert=not healthy)
             delivered=0
