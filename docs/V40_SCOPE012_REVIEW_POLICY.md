@@ -19,15 +19,30 @@ unexpected activity, and incomplete history for both windows.
 Scope 012 critical events 46 and 48 were delivered. The latest
 database review showed no pending incidents or logical/child orders.
 
-The new pure policy function accepts reviewed facts only for these
-exact incidents, and requires fresh healthy current account/ledger
-observations, no new critical incidents and explicit owner review.
-It does NOT certify historical absence, assert an exchange outcome,
-modify a latch, change active scope, update the POST gate or authorize
-trading. It is deliberately not wired into the production authorization
-path. Its inputs must not be used as substitutes for independent
-observations.
+The pure policy function accepts reviewed facts only for these exact
+incidents, and requires fresh healthy current account/ledger observations,
+no new critical incidents and explicit owner review. It does NOT certify
+historical absence, assert an exchange outcome, modify a latch, change active
+scope, update the POST gate or authorize trading. It is deliberately not wired
+into the production authorization path. Its inputs must not be used as
+substitutes for independent observations.
 
-This PR separates historical administrative disposition from technical
-trading clearance. The existing technical latch and permit requirements
-remain unchanged. The policy is proposed for review, not deployed.
+The policy separates historical administrative disposition from technical
+trading clearance. The existing technical latch and permit requirements remain
+unchanged.
+
+## Scope-013 operational integration
+
+`app/t100_v40_guardian_recovery_013.py` uses this same review and its explicit
+`api_history_complete=False` limitation when initializing a separate guardian
+generation. The integration independently validates the exact delivered
+scope-012 outbox rows (46 and 48), preserves every older state/outbox row, and
+requires two fresh observations proving pinned UID identity, flat inventory,
+immutable-ledger consistency and retirement proof. Any later critical,
+unexpected activity, failed observation or inconsistent disposition fails
+closed before the new scope insert.
+
+This is an operational monitoring recovery only. It neither clears scope 012
+nor authorizes entry/live trading, and the existing production POST gate still
+applies independently. See `docs/V40_SCOPE013_OPERATIONAL_RECOVERY.md` for the
+exact predicate, failure behavior and operator verification boundary.

@@ -90,6 +90,7 @@ Services:
 | `T100_V40_CANARY_GUARDIAN_INTERVAL_SECONDS` | `5` | `3`, `4` or `5`; PostgreSQL singleton prevents duplicate observers. |
 | `T100_V40_GUARDIAN_READONLY_API_KEY` | `sync:false / confirm` | Separate futures-read key; minimum length and dedicated scope checked. Never use an order key. |
 | `T100_V40_GUARDIAN_READONLY_API_SECRET` | `sync:false / confirm` | Secret for that GET-only key; never logged. |
+| `T100_V40_ACCOUNT_UID_SHA256` | `sync:false / confirm` | 64 lowercase hex characters; each scope-013 observation independently requires signed `/api/v3/uid` to match this dedicated-account pin. |
 | `T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB` | `false` | `false` requires the dedicated reader. `true` is legacy shared-runtime mode and is not approved for this recovery. |
 | `T100_V40_GUARDIAN_SHARED_DB_DSN` | unset in dedicated mode | Used only by the unapproved shared-runtime mode; leave unset to prevent accidental credential substitution. |
 | `T100_V40_GUARDIAN_LEDGER_READONLY_DSN` | `sync:false / confirm` | TLS PostgreSQL DSN whose actual login is exactly `t100_v40_guardian_reader`; read-only REPEATABLE READ and SELECT-only effective grants checked. |
@@ -106,6 +107,7 @@ Services:
 | `T100_V40_GUARDIAN_RECOVERY_010_OPERATOR_APPROVED` | `true` | Existing reviewed predecessor approval; required for 011. |
 | `T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED` | `true` | Historical retirement recovery scope; retained for the predecessor chain. |
 | `T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED` | `true` | Creates 012 only after delivered history and two retired-flat observations with isolated database roles. Existing 012 remains sticky even if later set `false`. |
+| `T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED` | `true` | Reuses the owner-reviewed, history-limited 012 disposition. Requires exact delivered 012 events 46/48 plus two fresh UID-bound retired-flat observations; never certifies historical absence or clears a latch. |
 | `T100_V40_GUARDIAN_DB_TRANSIENT_RETRIES` | `2` | Integer `0`–`3`; fresh bounded reconnects only for connection-limit/transport failures, never auth/permission/config failures. |
 | `T100_V40_GUARDIAN_TRANSIENT_INVENTORY_GET_RETRIES` | `0` (default) | Bounded integer retries for transient inventory GETs; zero disables extra retries. |
 | `T100_V40_GUARDIAN_TRANSIENT_POSITIONS_RETRY_ENABLED` | `false` (default) | `true` enables only documented transient position GET retry, never auth/drift recovery. |
@@ -256,6 +258,10 @@ Any other predicate is a genuine blocker. Do not rewrite evidence, insert
 accounting, rerun retirement apply or bypass the predicate.
 
 ### 4. Recover the guardian without clearing incident history
+
+For the current owner-reviewed, history-limited scope-013 transition, follow
+`docs/V40_SCOPE013_OPERATIONAL_RECOVERY.md`; the scope-012 steps below remain
+the predecessor history and do not certify historical exchange absence.
 
 Review that all historical critical Discord alerts are delivered and that the
 current account is flat with no unowned stops. On the existing durable guardian
