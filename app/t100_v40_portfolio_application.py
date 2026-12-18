@@ -1354,7 +1354,10 @@ def main() -> int:
             }, sort_keys=True), flush=True)
             return 2
         print(json.dumps(asdict(report), sort_keys=True), flush=True)
-        return 0 if report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW") else 2
+        return 0 if (
+            report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW")
+            or report.status.endswith("READY_OWNER_AUTHORIZED_LIVE")
+        ) else 2
     return asyncio.run(run_application_monitor(
         dict(os.environ), max_cycles=1 if args.once else None,
     ))

@@ -189,3 +189,26 @@ def test_owner_authorized_readiness_still_fails_closed_on_runtime_failures():
     assert fields["emergency_recovery_attestation_status"] == (
         "OWNER_AUTHORIZED_FULL_LIVE_RUNTIME_CHECKS_ONLY"
     )
+
+
+@pytest.mark.parametrize("status,expected", [
+    ("V40_PRODUCTION_PREFLIGHT_READY_FOR_INDEPENDENT_RELEASE_REVIEW", 0),
+    ("V40_PRODUCTION_PREFLIGHT_READY_OWNER_AUTHORIZED_LIVE", 0),
+    ("V40_PRODUCTION_PREFLIGHT_BLOCKED", 2),
+])
+def test_application_preflight_cli_exit_code_accepts_owner_ready(monkeypatch, status, expected):
+    import sys
+    from app import t100_v40_portfolio_application as app_module
+    from app.t100_v40_production_runtime_preflight import V40ProductionPreflightReport
+
+    async def fake_preflight(env, check_websocket=False):
+        return V40ProductionPreflightReport(status=status)
+
+    monkeypatch.setattr(
+        "app.t100_v40_production_runtime_preflight.run_production_preflight",
+        fake_preflight,
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["t100_v40_portfolio_application", "--preflight", "--once"],
+    )
+    assert app_module.main() == expected
