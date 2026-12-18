@@ -167,6 +167,194 @@ def test_owner_risk_acceptance_rejected_on_unsupervised_portfolio_permit():
         policy.require_live_mutation_permit(permit)
 
 
+def owner_entry_evidence(**overrides):
+    facts = dict(
+        full_account_signed_get_ownership_verified=True,
+        fresh_guardian_unlatched_and_outbox_clear=True,
+        current_exchange_api_key_trade_scope_verified=True,
+        recovered_four_slot_immutable_journal_and_fence_verified=True,
+        current_contract_lots_ticks_and_liquidity_verified=True,
+        owner_authorized_full_live=True,
+        projected_open_position_count_after_entry=3,
+        exchange_leverage_plan=evidence().exchange_leverage_plan,
+    )
+    facts.update(overrides)
+    return policy.V40OwnerAuthorizedEntryEvidence(**facts)
+
+
+def owner_management_evidence(**overrides):
+    facts = dict(
+        full_account_signed_get_ownership_verified=True,
+        fresh_guardian_unlatched_and_outbox_clear=True,
+        current_exchange_api_key_trade_scope_verified=True,
+        recovered_four_slot_immutable_journal_and_fence_verified=True,
+        logical_position_and_signal_verified=True,
+        risk_reducing_management_only_verified=True,
+        observed_open_position_count=2,
+        owner_authorized_full_live=True,
+    )
+    facts.update(overrides)
+    return policy.V40OwnerAuthorizedManagementEvidence(**facts)
+
+
+def test_owner_authorized_entry_permit_issues_without_release_constants():
+    permit = policy.issue_v40_owner_authorized_portfolio_permit(
+        controls(), owner_entry_evidence(),
+        signal_id=497, symbol="SIREN_USDT",
+    )
+    assert permit.scope == policy.V40_PORTFOLIO_SCOPE
+    assert permit.supervised_validation is True
+    assert permit.owner_authorized_full_live is True
+    assert permit.owner_risk_accepted_unverified_fields == frozenset()
+    assert permit.management_only is False
+    assert policy.require_certified_transport_permit(permit) is permit
+    assert policy.V40_PORTFOLIO_RELEASE_STATUS == "NOT_CERTIFIED"
+
+
+def test_owner_authorized_management_permit_issues_without_release_constants():
+    permit = policy.issue_v40_owner_authorized_management_permit(
+        controls(), owner_management_evidence(),
+        signal_id=497, symbol="SIREN_USDT",
+    )
+    assert permit.management_only is True
+    assert permit.supervised_validation is True
+    assert permit.owner_authorized_full_live is True
+    assert policy.require_certified_transport_permit(permit) is permit
+
+
+@pytest.mark.parametrize("field", [
+    "full_account_signed_get_ownership_verified",
+    "fresh_guardian_unlatched_and_outbox_clear",
+    "current_exchange_api_key_trade_scope_verified",
+    "recovered_four_slot_immutable_journal_and_fence_verified",
+    "current_contract_lots_ticks_and_liquidity_verified",
+    "owner_authorized_full_live",
+])
+def test_owner_authorized_entry_still_requires_runtime_evidence(field):
+    with pytest.raises(policy.LiveAuthorizationHalted, match=field):
+        policy.issue_v40_owner_authorized_portfolio_permit(
+            controls(), owner_entry_evidence(**{field: False}),
+            signal_id=497, symbol="SIREN_USDT",
+        )
+
+
+@pytest.mark.parametrize("failure,change", [
+    ("operator_confirmation_missing", {"operator_confirmed": False}),
+    ("kill_switch_engaged", {"kill_switch_engaged": True}),
+    ("order_api_switch_off", {"live_orders_enabled": False}),
+])
+def test_owner_authorized_entry_keeps_live_operator_controls(failure, change):
+    with pytest.raises(policy.LiveAuthorizationHalted, match=failure):
+        policy.issue_v40_owner_authorized_portfolio_permit(
+            replace(controls(), **change), owner_entry_evidence(),
+            signal_id=497, symbol="SIREN_USDT",
+        )
+
+
+def test_owner_authorized_entry_keeps_plan_occupancy_and_cap_checks():
+    with pytest.raises(
+        policy.LiveAuthorizationHalted,
+        match="exact_frozen_notional_exchange_leverage_unverified",
+    ):
+        policy.issue_v40_owner_authorized_portfolio_permit(
+            controls(), owner_entry_evidence(exchange_leverage_plan=None),
+            signal_id=497, symbol="SIREN_USDT",
+        )
+    with pytest.raises(
+        policy.LiveAuthorizationHalted, match="four_slot_occupancy_invalid",
+    ):
+        policy.issue_v40_owner_authorized_portfolio_permit(
+            controls(),
+            owner_entry_evidence(projected_open_position_count_after_entry=5),
+            signal_id=497, symbol="SIREN_USDT",
+        )
+    with pytest.raises(
+        policy.LiveAuthorizationHalted,
+        match="portfolio_cap_below_exact_strategy_gross",
+    ):
+        policy.issue_v40_owner_authorized_portfolio_permit(
+            controls(max_total="100"), owner_entry_evidence(),
+            signal_id=497, symbol="SIREN_USDT",
+        )
+    with pytest.raises(
+        policy.LiveAuthorizationHalted,
+        match="daily_loss_cap_exceeds_collateral",
+    ):
+        policy.issue_v40_owner_authorized_portfolio_permit(
+            controls(max_loss="20000"), owner_entry_evidence(),
+            signal_id=497, symbol="SIREN_USDT",
+        )
+
+
+@pytest.mark.parametrize("field", [
+    "full_account_signed_get_ownership_verified",
+    "fresh_guardian_unlatched_and_outbox_clear",
+    "current_exchange_api_key_trade_scope_verified",
+    "recovered_four_slot_immutable_journal_and_fence_verified",
+    "logical_position_and_signal_verified",
+    "risk_reducing_management_only_verified",
+    "owner_authorized_full_live",
+])
+def test_owner_authorized_management_still_requires_runtime_evidence(field):
+    with pytest.raises(policy.LiveAuthorizationHalted, match=field):
+        policy.issue_v40_owner_authorized_management_permit(
+            controls(), owner_management_evidence(**{field: False}),
+            signal_id=497, symbol="SIREN_USDT",
+        )
+
+
+def test_owner_authorized_flag_cannot_leak_to_canary_legacy_or_unsupervised():
+    for scope in (policy.V40_CANARY_SCOPE, "T100_TINY_PILOT"):
+        permit = policy.LiveMutationPermit(
+            max_position_notional_usdt=D("10"),
+            max_total_notional_usdt=D("10"),
+            max_daily_loss_usdt=D("10"),
+            leverage=1,
+            scope=scope,
+            signal_id=497 if scope == policy.V40_CANARY_SCOPE else None,
+            symbol="SIREN_USDT" if scope == policy.V40_CANARY_SCOPE else None,
+            production_trial_accepted=(scope == policy.V40_CANARY_SCOPE),
+            management_only=False,
+            supervised_validation=True,
+            owner_authorized_full_live=True,
+            _sentinel=policy._PERMIT_SENTINEL,
+        )
+        with pytest.raises(policy.LiveAuthorizationHalted):
+            policy.require_live_mutation_permit(permit)
+    unsupervised = policy.LiveMutationPermit(
+        max_position_notional_usdt=D("10"),
+        max_total_notional_usdt=D("10"),
+        max_daily_loss_usdt=D("10"),
+        leverage=3,
+        scope=policy.V40_PORTFOLIO_SCOPE,
+        signal_id=497,
+        symbol="SIREN_USDT",
+        production_trial_accepted=False,
+        management_only=False,
+        supervised_validation=False,
+        owner_authorized_full_live=True,
+        _sentinel=policy._PERMIT_SENTINEL,
+    )
+    with pytest.raises(
+        policy.LiveAuthorizationHalted,
+        match="V40_PORTFOLIO_SIGNAL_BOUND_PERMIT_INVALID",
+    ):
+        policy.require_live_mutation_permit(unsupervised)
+
+
+def test_owner_authorized_emergency_permit_marks_owner_flag():
+    facts = {f.name: True for f in fields(policy.V40FourSlotEmergencyRecoveryEvidence)}
+    permit = policy.issue_v40_four_slot_emergency_recovery_permit(
+        controls(),
+        policy.V40FourSlotEmergencyRecoveryEvidence(**facts),
+        signal_id=497, symbol="SIREN_USDT",
+        owner_authorized_full_live=True,
+    )
+    assert permit.owner_authorized_full_live is True
+    assert permit.management_only is True
+    assert policy.require_certified_transport_permit(permit) is permit
+
+
 def test_normal_production_release_stays_closed_even_with_all_fake_positive_proofs():
     assert policy.V40_PORTFOLIO_RELEASE_STATUS=="NOT_CERTIFIED"
     with pytest.raises(policy.LiveAuthorizationHalted,match="SEPARATE_PRODUCTION_RELEASE_REQUIRED"):

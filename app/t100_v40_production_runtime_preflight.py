@@ -19,6 +19,7 @@ import os
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping
 
+from app.t100_live_authorization import owner_authorized_full_live
 from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_role_preflight import TARGET_ROLE
 from app.t100_live_v40_stage2_source import RESTRICTED_V40_SIGNAL_READER_ROLE
@@ -63,6 +64,7 @@ class V40ProductionPreflightReport:
     runtime_readiness_failures: tuple[str, ...] = ()
     entry_artifact_review_status: str = "NOT_REVIEWED"
     emergency_recovery_attestation_status: str = "NOT_ASSESSED"
+    owner_authorized_full_live: bool = False
     full_production_certified_by_this_tool: bool = False
     live_authorization: bool = False
     mexc_posts: int = 0
@@ -184,7 +186,7 @@ async def _retirement_diagnostic(pool: Any) -> tuple[bool, str]:
 
 def _readiness_fields(
     *, runtime_failures: tuple[str, ...], artifact: Any,
-    websocket_checked: bool,
+    websocket_checked: bool, owner_authorized: bool = False,
 ) -> dict[str, Any]:
     """Separate observed prerequisites from release evidence without issuing permits."""
     failures = tuple(dict.fromkeys(runtime_failures + (
@@ -196,8 +198,13 @@ def _readiness_fields(
             else "RUNTIME_CHECKS_INCOMPLETE"
         ),
         "runtime_readiness_failures": failures,
-        "entry_artifact_review_status": artifact.status,
+        "entry_artifact_review_status": (
+            "OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED"
+            if owner_authorized else artifact.status
+        ),
         "emergency_recovery_attestation_status": (
+            "OWNER_AUTHORIZED_FULL_LIVE_RUNTIME_CHECKS_ONLY"
+            if owner_authorized else
             "NOT_ASSESSED" if artifact.status == "V40_RELEASE_ARTIFACT_INVALID"
             else "REQUIRED_MISSING"
             if "emergency_exit_and_orphan_position_recovery_verified" in artifact.failures
@@ -209,10 +216,22 @@ def _readiness_fields(
 async def run_production_preflight(
     env: Mapping[str, str], *, check_websocket: bool = False,
 ) -> V40ProductionPreflightReport:
+    owner_mode = owner_authorized_full_live(env)
     configured = validate_portfolio_config(env)
-    artifact = review_release_artifact(env)
-    recovery_artifact = review_release_artifact(env, allow_expired_for_management=True)
-    blockers = list(artifact.failures)
+    if owner_mode:
+        from app.t100_v40_production_permit_provider import V40ReleaseArtifactReview
+        artifact = V40ReleaseArtifactReview(
+            "V40_OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED",
+            verified=False, failures=(),
+        )
+        recovery_artifact = artifact
+        blockers = []
+    else:
+        artifact = review_release_artifact(env)
+        recovery_artifact = review_release_artifact(
+            env, allow_expired_for_management=True,
+        )
+        blockers = list(artifact.failures)
     if not configured.release_config_verified:
         blockers.append(configured.status)
         return V40ProductionPreflightReport(
@@ -220,9 +239,10 @@ async def run_production_preflight(
             artifact_failures=artifact.failures,
             management_recovery_evidence_verified=recovery_artifact.verified,
             recovery_artifact_failures=recovery_artifact.failures,
+            owner_authorized_full_live=owner_mode,
             **_readiness_fields(
                 runtime_failures=(configured.status,), artifact=artifact,
-                websocket_checked=False,
+                websocket_checked=False, owner_authorized=owner_mode,
             ),
         )
     import asyncpg
@@ -351,8 +371,12 @@ async def run_production_preflight(
     blockers.extend(runtime_failures)
     ready = not blockers
     return V40ProductionPreflightReport(
-        status=("V40_PRODUCTION_PREFLIGHT_READY_FOR_INDEPENDENT_RELEASE_REVIEW"
-                if ready else "V40_PRODUCTION_PREFLIGHT_BLOCKED"),
+        status=(
+            "V40_PRODUCTION_PREFLIGHT_READY_OWNER_AUTHORIZED_LIVE"
+            if ready and owner_mode else
+            "V40_PRODUCTION_PREFLIGHT_READY_FOR_INDEPENDENT_RELEASE_REVIEW"
+            if ready else "V40_PRODUCTION_PREFLIGHT_BLOCKED"
+        ),
         configuration_validated=True,
         source_role_verified=source_ok, ledger_role_verified=ledger_ok,
         writer_role_verified=writer_ok, writer_privileges_verified=writer_privileges,
@@ -369,9 +393,10 @@ async def run_production_preflight(
         legacy_diagnostics=legacy_diagnostics,
         artifact_failures=artifact.failures,
         recovery_artifact_failures=recovery_artifact.failures,
+        owner_authorized_full_live=owner_mode,
         **_readiness_fields(
             runtime_failures=runtime_failures, artifact=artifact,
-            websocket_checked=check_websocket,
+            websocket_checked=check_websocket, owner_authorized=owner_mode,
         ),
     )
 
@@ -390,7 +415,10 @@ def main() -> int:
             blockers=("unexpected_preflight_failure",),
         )
     print(json.dumps(asdict(report), sort_keys=True), flush=True)
-    return 0 if report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW") else 2
+    return 0 if (
+        report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW")
+        or report.status.endswith("READY_OWNER_AUTHORIZED_LIVE")
+    ) else 2
 
 
 if __name__ == "__main__":

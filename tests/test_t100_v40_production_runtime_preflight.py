@@ -146,3 +146,46 @@ def test_artifact_review_cannot_mask_failed_or_unobserved_runtime_checks(
     )
     assert result["runtime_readiness_status"] == "RUNTIME_CHECKS_INCOMPLETE"
     assert result["runtime_readiness_failures"] == expected
+
+
+@pytest.mark.asyncio
+async def test_owner_authorized_full_live_preflight_skips_artifact_requirement():
+    report = await run_production_preflight({
+        "T100_V40_OWNER_AUTHORIZED_FULL_LIVE": "true",
+    })
+    assert report.owner_authorized_full_live is True
+    assert report.configuration_validated is False
+    assert report.artifact_failures == ()
+    assert report.recovery_artifact_failures == ()
+    assert "artifact_path_or_digest_missing" not in report.blockers
+    assert report.entry_artifact_review_status == (
+        "OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED"
+    )
+    assert report.emergency_recovery_attestation_status == (
+        "OWNER_AUTHORIZED_FULL_LIVE_RUNTIME_CHECKS_ONLY"
+    )
+    assert report.runtime_readiness_status == "RUNTIME_CHECKS_INCOMPLETE"
+    assert report.full_production_certified_by_this_tool is False
+    assert report.live_authorization is False
+
+
+def test_owner_authorized_readiness_still_fails_closed_on_runtime_failures():
+    from app.t100_v40_production_permit_provider import V40ReleaseArtifactReview
+    from app.t100_v40_production_runtime_preflight import _readiness_fields
+
+    artifact = V40ReleaseArtifactReview(
+        "V40_OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED",
+        verified=False, failures=(),
+    )
+    fields = _readiness_fields(
+        runtime_failures=("fresh_guardian_or_outbox",), artifact=artifact,
+        websocket_checked=True, owner_authorized=True,
+    )
+    assert fields["runtime_readiness_status"] == "RUNTIME_CHECKS_INCOMPLETE"
+    assert fields["runtime_readiness_failures"] == ("fresh_guardian_or_outbox",)
+    assert fields["entry_artifact_review_status"] == (
+        "OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED"
+    )
+    assert fields["emergency_recovery_attestation_status"] == (
+        "OWNER_AUTHORIZED_FULL_LIVE_RUNTIME_CHECKS_ONLY"
+    )

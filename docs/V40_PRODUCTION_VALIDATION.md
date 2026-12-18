@@ -181,6 +181,45 @@ The validation permit is marked `supervised_validation=true` and checked again
 at transport. It cannot promote a normal release, authorize another signal,
 exceed its position/gross cap, or certify any deferred outcome.
 
+### Explicit owner-authorized full real-money mode
+
+The account owner may authorize full real-money V40 operation without any
+pre-release artifact or certification:
+
+```sh
+T100_V40_OWNER_AUTHORIZED_FULL_LIVE=true
+```
+
+Combined with the existing live operator controls, caps, three separated DSNs,
+dedicated key/account pins and
+`T100_LIVE_OPERATOR_CONFIRM=I_UNDERSTAND_MEXC_REAL_FUNDS_AT_RISK`, this mode
+issues permits for the frozen full four-slot strategy without requiring
+`T100_V40_PORTFOLIO_RELEASE_EVIDENCE_PATH`/`SHA256`, an approved signal list,
+an artifact position/gross cap, a modeled SL75 surplus or any pre-release
+attestation.
+
+In owner-authorized mode:
+
+- the validation/release artifact is not consulted;
+- entry and management permits are issued for any genuine Stage2 signal
+  accepted by the frozen strategy, up to four slots, within the existing
+  operator order, portfolio and daily-loss caps and configured leverage;
+- the permit is marked `owner_authorized_full_live=true` and
+  `supervised_validation=true`; logs report
+  `V40_OWNER_AUTHORIZED_FULL_LIVE_ENTRY_PERMIT_ISSUED` /
+  `V40_OWNER_AUTHORIZED_FULL_LIVE_MANAGEMENT_PERMIT_ISSUED`; preflight reports
+  `V40_PRODUCTION_PREFLIGHT_READY_OWNER_AUTHORIZED_LIVE` when runtime checks
+  pass;
+- the three repository release constants remain unchanged and the normal,
+  canary and legacy permit paths remain unchanged.
+
+The runtime safety measures remain mandatory: leader fencing, signed UID
+binding/bookends, hedge mode, dedicated key permissions, separated SQL roles,
+fresh unlatched guardian/outbox, legacy recovery, exact-lot CROSS margin plan,
+account equity/caps, displayed depth/slippage, position/stop conservation,
+native attached stops, trailing/delayed exits, funding/accounting and the kill
+switch. Owner mode never unlocks canary or legacy paths.
+
 ## Phase 0 — read-only production gate (zero POST)
 
 Run from the portfolio worker's trusted Render Shell with paper, kill switch,

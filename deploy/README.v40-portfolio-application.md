@@ -290,6 +290,19 @@ the disabled idle state.
    The three code release constants stay uncertified and the five exchange
    outcome fields stay `false`. See `docs/V40_PRODUCTION_VALIDATION.md`.
 
+   **Explicit owner-authorized full real-money mode.** The account owner may
+   instead set `T100_V40_OWNER_AUTHORIZED_FULL_LIVE=true` together with the
+   existing live controls, caps, DSNs, key/account pins and
+   `T100_LIVE_OPERATOR_CONFIRM`. In that mode no release/validation artifact is
+   consulted and no pre-release attestation, approved signal list, artifact
+   position/gross cap or modeled SL75 surplus is required. The frozen
+   four-slot strategy issues permits for genuine Stage2 signals within the
+   existing operator caps and exact-lot margin plan. All runtime safeguards
+   (guardian, UID, key permissions, separated roles, legacy recovery, fencing,
+   native stops, conservation, funding/accounting, kill switch) remain
+   mandatory; the three release constants and canary/legacy paths are
+   unchanged. The flag defaults to `false` in the Blueprint.
+
    **Renewal and open-position recovery.** Renew the independently reviewed
    artifact before its entry expiry, retaining overlap for validation and
    restart. Keep the last valid artifact until every logical position is closed.

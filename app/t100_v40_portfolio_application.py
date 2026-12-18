@@ -1102,8 +1102,22 @@ def release_evidence_startup_diagnostic(
     env: dict[str, str], *, clock_s: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
     """Read local evidence only; never issue permits or touch SQL/exchange."""
+    from app.t100_live_authorization import owner_authorized_full_live
     from app.t100_v40_production_permit_provider import review_release_artifact
 
+    if owner_authorized_full_live(env):
+        return {
+            "status": "V40_APP_STARTUP_OWNER_AUTHORIZED_FULL_LIVE_READONLY",
+            "release_evidence_status": (
+                "V40_OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED"
+            ),
+            "release_evidence_verified": False,
+            "owner_authorized_full_live": True,
+            "blockers": [],
+            "owner_risk_accepted_unverified_fields": [],
+            "live_authorization": False,
+            "entry_permit_result": "NOT_REQUESTED",
+        }
     try:
         review = review_release_artifact(env, clock_s=clock_s)
         evidence_status = review.status
@@ -1119,6 +1133,7 @@ def release_evidence_startup_diagnostic(
         "status": "V40_APP_STARTUP_RELEASE_EVIDENCE_READONLY",
         "release_evidence_status": evidence_status,
         "release_evidence_verified": verified,
+        "owner_authorized_full_live": False,
         "blockers": failures,
         "owner_risk_accepted_unverified_fields": accepted,
         "live_authorization": False,

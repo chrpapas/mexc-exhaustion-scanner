@@ -31,9 +31,14 @@ from app.t100_live_authorization import (
     V40FourSlotEmergencyRecoveryEvidence,
     V40FourSlotManagementEvidence,
     V40FourSlotReleaseEvidence,
+    V40OwnerAuthorizedEntryEvidence,
+    V40OwnerAuthorizedManagementEvidence,
     issue_v40_four_slot_emergency_recovery_permit,
     issue_v40_four_slot_management_permit,
     issue_v40_four_slot_portfolio_permit,
+    issue_v40_owner_authorized_management_permit,
+    issue_v40_owner_authorized_portfolio_permit,
+    owner_authorized_full_live,
 )
 from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_role_preflight import TARGET_ROLE
@@ -357,6 +362,7 @@ class V40ProductionPermitProvider:
         self.last_status = "V40_PRODUCTION_PERMIT_NOT_REQUESTED"
         self.last_failures: tuple[str, ...] = ()
         self.last_owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
+        self.last_owner_authorized_full_live = False
 
     def _fail(self, status: str, *failures: str) -> None:
         self.last_status = status
@@ -403,6 +409,97 @@ class V40ProductionPermitProvider:
         count = row["open_count"]
         return count if type(count) is int and 1 <= count <= 4 else 0
 
+    async def _owner_authorized_call(
+        self, signal_id: int, symbol: str, *, management: bool,
+        exchange_leverage_plan: Any,
+        projected_open_position_count_after_entry: int | None,
+        account_ownership_verified: bool,
+        legacy_recovery_verified: bool,
+        current_contract_lots_ticks_and_liquidity_verified: bool,
+    ) -> Any:
+        """Issue a full-live permit from current runtime evidence only.
+
+        No pre-release artifact or independent attestation is consulted. All
+        runtime checks, live operator controls, caps, occupancy bounds and the
+        exact frozen CROSS leverage plan remain mandatory.
+        """
+        self.last_owner_authorized_full_live = True
+        self.last_owner_risk_accepted_unverified_fields = frozenset()
+        try:
+            controls = portfolio_execution_controls(self.env)
+        except (TypeError, ValueError):
+            self._fail("V40_OWNER_AUTHORIZED_CONTROLS_INVALID")
+            return None
+        try:
+            guardian_ok, key_ok = await self._current_evidence()
+        except Exception:
+            self._fail("V40_PRODUCTION_PERMIT_CURRENT_EVIDENCE_UNAVAILABLE")
+            return None
+        try:
+            if management:
+                open_count = await self._open_logical(signal_id, symbol)
+                evidence = V40OwnerAuthorizedManagementEvidence(
+                    full_account_signed_get_ownership_verified=(
+                        account_ownership_verified is True
+                    ),
+                    fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
+                    current_exchange_api_key_trade_scope_verified=key_ok,
+                    recovered_four_slot_immutable_journal_and_fence_verified=(
+                        legacy_recovery_verified is True
+                    ),
+                    logical_position_and_signal_verified=open_count > 0,
+                    risk_reducing_management_only_verified=True,
+                    observed_open_position_count=open_count,
+                    owner_authorized_full_live=True,
+                )
+                self.last_failures = evidence.failures()
+                permit = issue_v40_owner_authorized_management_permit(
+                    controls, evidence, signal_id=signal_id, symbol=symbol,
+                )
+            else:
+                evidence = V40OwnerAuthorizedEntryEvidence(
+                    full_account_signed_get_ownership_verified=(
+                        account_ownership_verified is True
+                    ),
+                    fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
+                    current_exchange_api_key_trade_scope_verified=key_ok,
+                    recovered_four_slot_immutable_journal_and_fence_verified=(
+                        legacy_recovery_verified is True
+                    ),
+                    current_contract_lots_ticks_and_liquidity_verified=(
+                        current_contract_lots_ticks_and_liquidity_verified is True
+                    ),
+                    owner_authorized_full_live=True,
+                    projected_open_position_count_after_entry=(
+                        projected_open_position_count_after_entry
+                    ),
+                    exchange_leverage_plan=exchange_leverage_plan,
+                )
+                self.last_failures = evidence.failures()
+                permit = issue_v40_owner_authorized_portfolio_permit(
+                    controls, evidence, signal_id=signal_id, symbol=symbol,
+                )
+        except LiveAuthorizationHalted as error:
+            self.last_status = "V40_OWNER_AUTHORIZED_FULL_LIVE_NOT_AUTHORIZED"
+            self.last_owner_authorized_full_live = False
+            code = str(error)
+            if re.fullmatch(r"[A-Za-z0-9_:,\-]{1,900}", code):
+                self.last_failures = tuple(
+                    dict.fromkeys((*self.last_failures, code))
+                )
+            return None
+        except (AttributeError, TypeError, ValueError):
+            self.last_owner_authorized_full_live = False
+            self._fail("V40_OWNER_AUTHORIZED_CONTEXT_OR_SQL_INVALID")
+            return None
+        self.last_status = (
+            "V40_OWNER_AUTHORIZED_FULL_LIVE_MANAGEMENT_PERMIT_ISSUED"
+            if management else
+            "V40_OWNER_AUTHORIZED_FULL_LIVE_ENTRY_PERMIT_ISSUED"
+        )
+        self.last_failures = ()
+        return permit
+
     async def __call__(
         self, signal_id: int, symbol: str, *, management: bool = False,
         exchange_leverage_plan: Any = None,
@@ -414,9 +511,23 @@ class V40ProductionPermitProvider:
         self.last_status = "V40_PRODUCTION_PERMIT_NOT_AUTHORIZED"
         self.last_failures = ()
         self.last_owner_risk_accepted_unverified_fields = frozenset()
+        self.last_owner_authorized_full_live = False
         if type(management) is not bool:
             self._fail("V40_PRODUCTION_PERMIT_CONTEXT_OR_SQL_INVALID")
             return None
+        if owner_authorized_full_live(self.env):
+            return await self._owner_authorized_call(
+                signal_id, symbol, management=management,
+                exchange_leverage_plan=exchange_leverage_plan,
+                projected_open_position_count_after_entry=(
+                    projected_open_position_count_after_entry
+                ),
+                account_ownership_verified=account_ownership_verified,
+                legacy_recovery_verified=legacy_recovery_verified,
+                current_contract_lots_ticks_and_liquidity_verified=(
+                    current_contract_lots_ticks_and_liquidity_verified
+                ),
+            )
         try:
             controls = portfolio_execution_controls(self.env)
             artifact = load_release_artifact(
@@ -591,6 +702,63 @@ class V40ProductionPermitProvider:
         self.last_failures = ()
         return permit
 
+    async def _owner_authorized_emergency_recovery_permit(
+        self, signal_id: int, symbol: str, *,
+        account_ownership_verified: bool,
+        legacy_recovery_verified: bool,
+        emergency_recovery_target_and_approval_verified: bool,
+    ) -> Any:
+        self.last_owner_authorized_full_live = True
+        try:
+            controls = portfolio_execution_controls(self.env)
+        except (TypeError, ValueError):
+            self._fail("V40_OWNER_AUTHORIZED_CONTROLS_INVALID")
+            return None
+        try:
+            guardian_ok, key_ok = await self._current_evidence()
+        except Exception:
+            self._fail("V40_EMERGENCY_RECOVERY_CURRENT_EVIDENCE_UNAVAILABLE")
+            return None
+        evidence = V40FourSlotEmergencyRecoveryEvidence(
+            full_account_signed_get_ownership_verified=(
+                account_ownership_verified is True
+            ),
+            fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
+            recovered_four_slot_immutable_journal_and_fence_verified=(
+                legacy_recovery_verified is True
+            ),
+            current_exchange_api_key_trade_scope_verified=key_ok,
+            operator_authorized_exact_full_portfolio_trial=True,
+            emergency_recovery_target_and_approval_verified=(
+                emergency_recovery_target_and_approval_verified is True
+            ),
+            risk_reducing_management_only_verified=True,
+            supervised_first_full_portfolio_validation=True,
+        )
+        try:
+            permit = issue_v40_four_slot_emergency_recovery_permit(
+                controls, evidence, signal_id=signal_id, symbol=symbol,
+                owner_authorized_full_live=True,
+            )
+        except LiveAuthorizationHalted as error:
+            self.last_status = (
+                "V40_OWNER_AUTHORIZED_FULL_LIVE_EMERGENCY_RECOVERY_NOT_AUTHORIZED"
+            )
+            self.last_owner_authorized_full_live = False
+            code = str(error)
+            if re.fullmatch(r"[A-Za-z0-9_:,\-]{1,900}", code):
+                self.last_failures = tuple(dict.fromkeys((*self.last_failures, code)))
+            return None
+        except (AttributeError, TypeError, ValueError):
+            self.last_owner_authorized_full_live = False
+            self._fail("V40_EMERGENCY_RECOVERY_CONTEXT_OR_SQL_INVALID")
+            return None
+        self.last_status = (
+            "V40_OWNER_AUTHORIZED_FULL_LIVE_EMERGENCY_RECOVERY_PERMIT_ISSUED"
+        )
+        self.last_failures = ()
+        return permit
+
     async def emergency_recovery_permit(
         self, signal_id: int, symbol: str, *,
         account_ownership_verified: bool,
@@ -608,6 +776,16 @@ class V40ProductionPermitProvider:
         self.last_status = "V40_EMERGENCY_RECOVERY_PERMIT_NOT_AUTHORIZED"
         self.last_failures = ()
         self.last_owner_risk_accepted_unverified_fields = frozenset()
+        self.last_owner_authorized_full_live = False
+        if owner_authorized_full_live(self.env):
+            return await self._owner_authorized_emergency_recovery_permit(
+                signal_id, symbol,
+                account_ownership_verified=account_ownership_verified,
+                legacy_recovery_verified=legacy_recovery_verified,
+                emergency_recovery_target_and_approval_verified=(
+                    emergency_recovery_target_and_approval_verified
+                ),
+            )
         try:
             controls = portfolio_execution_controls(self.env)
             artifact = load_release_artifact(
