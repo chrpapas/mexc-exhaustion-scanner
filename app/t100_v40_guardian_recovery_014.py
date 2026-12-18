@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 from app.t100_live_guardian_incident_outbox import GuardianIncidentOutbox
 from app.t100_v40_canary_account_guardian import V40CanaryGuardianHeartbeat
+from app.t100_v40_guardian_recovery_010 import RECOVERY_SCOPE_010
 from app.t100_v40_guardian_recovery_011 import (
     RECOVERY_SCOPE_011, _healthy_retired_flat,
 )
@@ -194,7 +195,9 @@ async def select_fourteenth_reviewed_scope(
                 or state["revision"] < minimum_revision
             ):
                 fail("V40_RECOVERY_014_OLD_STATE_OR_STICKY_LATCH_CHANGED")
-            if scope in (RECOVERY_SCOPE_011, RECOVERY_SCOPE_012):
+            if scope in (
+                RECOVERY_SCOPE_010, RECOVERY_SCOPE_011, RECOVERY_SCOPE_012,
+            ):
                 if (
                     state["last_status"] not in (GOOD_STATUS, HISTORIC_CRITICAL)
                     or state["last_alert"] is not (

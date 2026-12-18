@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from app import t100_v40_guardian_recovery_014 as m
+from app.t100_v40_guardian_recovery_010 import RECOVERY_SCOPE_010
 from app.t100_v40_guardian_recovery_011 import RECOVERY_SCOPE_011
 from app.t100_v40_guardian_recovery_012 import RECOVERY_SCOPE_012
 from app.t100_v40_guardian_recovery_013 import RECOVERY_SCOPE_013
@@ -52,6 +53,10 @@ class DB:
             )
             for scope, _ in m._OLD_SCOPES
         }
+        self.states[RECOVERY_SCOPE_010] = dict(
+            last_status=m.HISTORIC_CRITICAL, last_alert=True,
+            critical_latched=True, revision=132154,
+        )
         self.states[RECOVERY_SCOPE_011] = dict(
             last_status=m.HISTORIC_CRITICAL, last_alert=True,
             critical_latched=True, revision=5,
@@ -266,6 +271,18 @@ async def test_later_critical_in_any_scope_blocks_replay():
     with pytest.raises(
         m.V40GuardianRecovery014Halted,
         match="SUBSEQUENT_CRITICAL_INCIDENT",
+    ):
+        await recover(connection)
+    assert connection.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_scope010_historic_critical_state_is_accepted_but_mutations_block():
+    connection = DB()
+    connection.states[RECOVERY_SCOPE_010]["last_alert"] = False
+    with pytest.raises(
+        m.V40GuardianRecovery014Halted,
+        match="OLD_STATE_OR_STICKY_LATCH_CHANGED",
     ):
         await recover(connection)
     assert connection.inserted == []
