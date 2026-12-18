@@ -79,6 +79,8 @@ services:
         value: "true"
       - key: T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED
         value: "true"
+      - key: T100_V40_GUARDIAN_RECOVERY_014_OPERATOR_APPROVED
+        value: "true"
       # Durable, redacted alert delivery. Never shares the trading key.
       - key: T100_V40_GUARDIAN_DISCORD_WEBHOOK_URL
         sync: false
