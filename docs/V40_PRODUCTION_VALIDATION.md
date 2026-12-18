@@ -166,6 +166,11 @@ and include:
 `accepted_at` in that example is a timestamp placeholder; use the actual
 current Unix time inside the artifact window.
 
+The account owner is the authorizing authority for this bounded trial. No
+separate independent-reviewer signature is required for any field listed in
+`owner_risk_acceptance`; the remaining non-waived fields are the owner's
+explicit authorization limits and current account/market facts.
+
 The acceptance is a risk acceptance, not a certification. It does not change
 the three release constants, does not waive the guardian latch, UID/key
 permission, ledger, kill-switch, operator-confirmation, or runtime evidence
