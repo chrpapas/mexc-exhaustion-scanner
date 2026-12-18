@@ -10,9 +10,27 @@ _TRANSIENT_DB = frozenset({
     "V40_GUARDIAN_DB_TRANSIENT_CONNECTION_HALT",
 })
 _TRANSIENT_SUFFIXES = frozenset({
-    "HTTP_429", "HTTP_5XX", "TIMEOUT", "NETWORK", "HTTP_REQUEST_TIMEOUT",
-    "API_RATE_LIMIT", "API_SERVER",
+    "HTTP_408", "HTTP_429", "HTTP_5XX", "TIMEOUT", "NETWORK",
+    "HTTP_REQUEST_TIMEOUT", "API_RATE_LIMIT", "API_SERVER",
 })
+
+
+def is_transient_exchange_connectivity(observer_detail: str) -> bool:
+    """True only for approved exchange transport/rate-limit halt classes."""
+    if type(observer_detail) is not str:
+        return False
+    from app.t100_v40_guardian_get_failure_codes import (
+        SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS,
+        SAFE_GUARDIAN_MODE_HALTS,
+    )
+    if observer_detail not in (
+        SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS | SAFE_GUARDIAN_MODE_HALTS
+    ):
+        return False
+    return any(
+        observer_detail.endswith("_" + suffix + "_HALT")
+        for suffix in _TRANSIENT_SUFFIXES
+    )
 
 
 def operational_recovery_status(
@@ -37,15 +55,6 @@ def operational_recovery_status(
         )
     if observer_detail in _TRANSIENT_DB:
         return "DEGRADED_DATABASE_CONNECTIVITY"
-    from app.t100_v40_guardian_get_failure_codes import (
-        SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS,
-        SAFE_GUARDIAN_MODE_HALTS,
-    )
-    if observer_detail in (
-        SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS | SAFE_GUARDIAN_MODE_HALTS
-    ) and any(
-        observer_detail.endswith("_" + suffix + "_HALT")
-        for suffix in _TRANSIENT_SUFFIXES
-    ):
+    if is_transient_exchange_connectivity(observer_detail):
         return "DEGRADED_EXCHANGE_CONNECTIVITY"
     return "INCIDENT_REVIEW_REQUIRED"

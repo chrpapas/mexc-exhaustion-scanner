@@ -73,3 +73,27 @@ before considering entries. Any new critical, identity mismatch, unexpected
 exchange activity, inconsistent ledger, failed retirement proof, pending alert
 or failed observation remains a genuine unresolved safety condition; stop and
 review rather than replaying recovery.
+
+## Scope-014 resilience policy
+
+The guardian and application now treat pure exchange transport/rate-limit
+failures as degraded freshness rather than permanent safety incidents:
+
+- Signed GETs retry only clearly transient classes with fresh signatures and
+  bounded backoff: timeout/network, HTTP 408/429/5xx, and MEXC API codes
+  500/501/510/604/801. Auth/permission, unknown API codes, HTTP 400/404/409/422
+  contract responses without a recognized transient code, schema faults and
+  inventory/identity/ledger inconsistencies are never retried.
+- Non-2xx response bodies are parsed only for fixed status/API classification;
+  raw response text is never logged or stored, and exact fixed HTTP status
+  classes (e.g. `HTTP_400`, `HTTP_404`, `HTTP_429`, `API_RATE_LIMIT`) appear
+  in the safe observer detail.
+- A transient exchange failure in the guardian marks the observation degraded
+  (entries remain blocked by the post gate) but does not set the sticky
+  `critical_latched`; two fresh healthy observations restore `HEALTHY_NO_LATCH`.
+- Identity, inventory/ownership, protection, ledger/retirement, schema and
+  unclassified failures remain sticky critical incidents requiring an explicit
+  reviewed recovery scope.
+- The integrated application client uses the same bounded transient GET retry
+  policy, and both guardian and application add small loop jitter to reduce
+  synchronized request bursts.

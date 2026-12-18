@@ -43,6 +43,43 @@ class ContractSpec:
         return min(vol, self.max_vol)
 
 
+_TRANSIENT_GET_HTTP = frozenset((408, 429, 500, 501, 502, 503, 504))
+_TRANSIENT_GET_API_CODES = frozenset((500, 501, 510, 604, 801))
+_AUTH_PERMISSION_GET_API_CODES = frozenset((
+    401, 402, 406, 511, 602, 701, 703,
+))
+
+
+def _response_json(response: Any) -> Any:
+    try:
+        return response.json()
+    except Exception:
+        return None
+
+
+def _nonzero_mexc_error_code(payload: Any) -> int | None:
+    if type(payload) is not dict or payload.get("success") is not False:
+        return None
+    code = payload.get("code")
+    return code if type(code) is int and code != 0 else None
+
+
+def _transient_private_get_failure(
+    status: int, payload: Any,
+) -> tuple[bool, bool]:
+    """Return (retryable, rate_limited) from fixed status/API classes only."""
+    api_code = _nonzero_mexc_error_code(payload)
+    if api_code in _AUTH_PERMISSION_GET_API_CODES:
+        return False, False
+    if status == 429 or api_code == 510:
+        return True, True
+    if status in _TRANSIENT_GET_HTTP:
+        return True, False
+    if api_code in _TRANSIENT_GET_API_CODES:
+        return True, False
+    return False, False
+
+
 class MexcTradeClient:
     def __init__(
         self,
@@ -51,7 +88,11 @@ class MexcTradeClient:
         api_secret: str | None = None,
         *,
         ws_url: str = "wss://contract.mexc.com/edge",
+        get_retries: int = 0,
     ) -> None:
+        if type(get_retries) is not int or not 0 <= get_retries <= 3:
+            raise ValueError("MEXC_PRIVATE_GET_RETRIES_INVALID")
+        self.get_retries = get_retries
         self.api_key = api_key
         self.api_secret = api_secret
         self.ticker_stream = MexcTickerStream(ws_url)
@@ -92,18 +133,45 @@ class MexcTradeClient:
     async def _private_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         params = {k: v for k, v in (params or {}).items() if v is not None}
         parameter_string = urlencode(sorted(params.items()))
-        timestamp = str(int(time.time() * 1000))
-        response = await self.client.get(
-            path, params=params, headers=self._auth_headers(timestamp, parameter_string)
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict) or payload.get("success") is not True:
-            raise MexcTradeError(
-                f"MEXC private GET failed: {payload.get('code') if isinstance(payload, dict) else ''} "
-                f"{payload.get('message') if isinstance(payload, dict) else payload}"
-            )
-        return payload.get("data")
+        for attempt in range(self.get_retries + 1):
+            timestamp = str(int(time.time() * 1000))
+            try:
+                response = await self.client.get(
+                    path, params=params,
+                    headers=self._auth_headers(timestamp, parameter_string),
+                )
+            except (httpx.TimeoutException, httpx.TransportError):
+                if attempt < self.get_retries:
+                    await asyncio.sleep(1.0 * (attempt + 1))
+                    continue
+                raise
+            if response.status_code >= 400:
+                error_payload = _response_json(response)
+                retryable, rate_limited = _transient_private_get_failure(
+                    response.status_code, error_payload,
+                )
+                if retryable and attempt < self.get_retries:
+                    await asyncio.sleep(
+                        (3.0 if rate_limited else 1.0) * (attempt + 1)
+                    )
+                    continue
+                response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or payload.get("success") is not True:
+                retryable, rate_limited = _transient_private_get_failure(
+                    response.status_code, payload,
+                )
+                if retryable and attempt < self.get_retries:
+                    await asyncio.sleep(
+                        (3.0 if rate_limited else 1.0) * (attempt + 1)
+                    )
+                    continue
+                raise MexcTradeError(
+                    f"MEXC private GET failed: {payload.get('code') if isinstance(payload, dict) else ''} "
+                    f"{payload.get('message') if isinstance(payload, dict) else payload}"
+                )
+            return payload.get("data")
+        raise MexcTradeError("MEXC private GET retries exhausted")
 
     async def _private_post(self, path: str, body: dict[str, Any], *, throttle: bool = True) -> Any:
         body = {k: v for k, v in body.items() if v is not None}

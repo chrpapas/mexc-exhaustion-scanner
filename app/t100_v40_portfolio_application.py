@@ -37,6 +37,7 @@ mutation is authorized.
 from __future__ import annotations
 
 import inspect
+import random
 import time
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -1206,6 +1207,7 @@ async def run_application_monitor(
     raw_client = MexcTradeClient(
         "https://api.mexc.com",api_key=env["MEXC_API_KEY"],
         api_secret=env["MEXC_API_SECRET"],
+        get_retries=2,
     )
     client = (
         V40ReadOnlyMexcClient(raw_client)
@@ -1258,7 +1260,10 @@ async def run_application_monitor(
             # A verified private WebSocket event wakes the next REST cycle
             # early; otherwise the fixed cadence applies.
             try:
-                await asyncio.wait_for(events.wake.wait(), timeout=float(INTERVAL_SECONDS))
+                await asyncio.wait_for(
+                    events.wake.wait(),
+                    timeout=float(INTERVAL_SECONDS) + random.uniform(0.0, 2.0),
+                )
             except asyncio.TimeoutError:
                 pass
     finally:

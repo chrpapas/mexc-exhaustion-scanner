@@ -126,6 +126,48 @@ def test_preexisting_latch_stays_blocked_on_healthy_restoration():
     assert result.entry_allowed is False
 
 
+@pytest.mark.parametrize("detail",[
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_429_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_5XX_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_TIMEOUT_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_NETWORK_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_API_RATE_LIMIT_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_API_SERVER_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_HTTP_429_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_API_RATE_LIMIT_HALT",
+])
+def test_transient_exchange_failure_blocks_without_latch_and_recovers(detail):
+    transient=V40CanaryGuardianHeartbeat(detail)
+    result,db,notifier,logs=asyncio.run(run_one([transient],max_cycles=1))
+    assert result.status=="OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert result.observer_detail==detail
+    assert result.operational_recovery_status=="DEGRADED_EXCHANGE_CONNECTIVITY"
+    assert result.critical_latched is False
+    assert result.entry_allowed is False
+    assert db.events==[]
+
+    db2=FakeConnection()
+    recovered,db2,_,_=asyncio.run(run_one([transient,flat()],db=db2))
+    assert recovered.status=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+    assert recovered.operational_recovery_status=="HEALTHY_NO_LATCH"
+    assert recovered.critical_latched is False
+    assert all(event["severity"]=="warning" for event in db2.events)
+
+
+@pytest.mark.parametrize("detail",[
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_400_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_SCHEMA_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_HTTP_403_HALT",
+    "V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT",
+])
+def test_non_transient_observer_class_still_latches_critical(detail):
+    result,db,notifier,logs=asyncio.run(run_one([
+        V40CanaryGuardianHeartbeat(detail),
+    ]))
+    assert result.critical_latched is True
+    assert db.events and db.events[0]["severity"]=="critical"
+
+
 @pytest.mark.parametrize("changes",[
     {"T100_EXECUTION_MODE":"live"},
     {"T100_V40_GUARDIAN_DURABLE_ALERTS_ENABLED":"false"},

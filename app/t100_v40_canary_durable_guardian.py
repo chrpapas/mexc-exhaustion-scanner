@@ -22,6 +22,7 @@ from dataclasses import asdict,dataclass
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 from typing import Any,Awaitable,Callable,Mapping
@@ -42,7 +43,9 @@ from app.t100_v40_guardian_get_failure_codes import (
     SAFE_GUARDIAN_MODE_HALTS, SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS,
 )
 
-from app.t100_v40_guardian_operational_recovery import operational_recovery_status
+from app.t100_v40_guardian_operational_recovery import (
+    is_transient_exchange_connectivity, operational_recovery_status,
+)
 
 SCOPE=hashlib.sha256(b"T100_V40_DEDICATED_FIRST_CANARY_GUARDIAN").hexdigest()
 
@@ -763,7 +766,7 @@ async def run(
                 "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
                 "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
             )
-            # Scope 013 requires a fresh UID binding throughout monitoring,
+            # Scope 013/014 require a fresh UID binding throughout monitoring,
             # not only during initialization. Preserve existing unsafe
             # classifications; never report a healthy observation for an
             # unverified account.
@@ -778,8 +781,18 @@ async def run(
                 )
                 code = _status_for_outbox(heartbeat)
                 healthy = False
+            observer_detail = _safe_observer_detail(heartbeat)
+            transient_exchange = (
+                not healthy
+                and is_transient_exchange_connectivity(observer_detail)
+            )
+            # Pure exchange transport/rate-limit failures degrade freshness
+            # and block entries, but do not permanently latch the guardian.
+            # Every deliberate safety/identity/inventory/ledger failure and
+            # every unclassified failure remains a sticky critical incident.
+            critical_failure = (not healthy) and not transient_exchange
             # Commit incident state BEFORE Discord and before continuing.
-            state=await outbox.observe(status=code,alert=not healthy)
+            state=await outbox.observe(status=code,alert=critical_failure)
             delivered=0
             for pending in await outbox.pending(limit=10):
                 await outbox.mark_attempt(pending.seq)
@@ -790,8 +803,11 @@ async def run(
                             title="V40 DEDICATED ACCOUNT GUARDIAN",
                             description=(
                                 pending.code+
-                                " — durable critical account incident. "
-                                "Block entries and inspect MEXC manually."
+                                (" — durable critical account incident. "
+                                 "Block entries and inspect MEXC manually."
+                                 if pending.severity=="critical" else
+                                 " — durable account guard warning. "
+                                 "Entries remain blocked until fresh healthy observations.")
                             ),
                             severity=pending.severity,
                         ),force=True),
@@ -807,11 +823,11 @@ async def run(
             report=V40DurableGuardianStatus(
                 status=code,
                 operational_recovery_status=operational_recovery_status(
-                    observer_detail=_safe_observer_detail(heartbeat),
+                    observer_detail=observer_detail,
                     healthy=healthy, critical_latched=state.critical_latched,
                     pending_count=pending_count,
                 ),
-                observer_detail=_safe_observer_detail(heartbeat),
+                observer_detail=observer_detail,
                 legacy_retirement_archive_verified=(
                     type(heartbeat) is V40CanaryGuardianHeartbeat
                     and heartbeat.legacy_retirement_archive_verified is True
@@ -861,7 +877,7 @@ async def run(
             # --once returns the current critical report (CLI exit 2).
             if max_cycles is not None and cycle>=max_cycles:
                 return report
-            await pause(float(interval))
+            await pause(float(interval) + random.uniform(0.0, 1.0))
         raise V40DurableGuardianHalted("V40_DURABLE_GUARDIAN_UNEXPECTED_EXIT")
     except V40DurableGuardianHalted:
         raise
