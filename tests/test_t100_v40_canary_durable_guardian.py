@@ -811,6 +811,63 @@ def test_scope014_selection_precedes_013_and_preserves_uid_gate(monkeypatch, uid
     assert first["old_latch_untouched"] is True
 
 
+@pytest.mark.parametrize("uid_bound", [True, False])
+def test_scope015_selection_precedes_014_and_preserves_uid_gate(monkeypatch, uid_bound):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_014 as r14
+    from app import t100_v40_guardian_recovery_015 as r15
+
+    calls = []
+    db = FakeConnection()
+    logs = []
+
+    async def select15(_connection, *, env, observe, pause):
+        calls.append("015")
+        return (
+            r15.RECOVERY_SCOPE_015,
+            "EXISTING_RECOVERY_015_SCOPE_STICKY",
+        )
+
+    async def select14(_connection, *, env, observe, pause):
+        calls.append("014")
+        raise AssertionError("015 approval must select the newest scope first")
+
+    async def connect(_dsn, _ca):
+        return db
+
+    async def observe(_env):
+        return replace(flat(), account_uid_bound=uid_bound)
+
+    monkeypatch.setattr(r15, "select_fifteenth_reviewed_scope", select15)
+    monkeypatch.setattr(r14, "select_fourteenth_reviewed_scope", select14)
+    result = asyncio.run(m.run(
+        env(
+            T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_014_OPERATOR_APPROVED="true",
+            T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED="true",
+        ),
+        connect=connect, observe=observe, max_cycles=1, emit=logs.append,
+        notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
+    ))
+    assert calls == ["015"]
+    assert result.status == (
+        "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET" if uid_bound else
+        "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    )
+    assert result.critical_latched is (not uid_bound)
+    if not uid_bound:
+        assert result.observer_detail == (
+            "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+        )
+        assert db.events[0]["severity"] == "critical"
+    assert result.entry_allowed is result.live_authorization is False
+    assert result.mexc_posts == result.trading_database_writes == 0
+    first = json.loads(logs[0])
+    assert first["status"] == "V40_AUDITED_GUARDIAN_REVIEWED_SCOPE_ACTIVE"
+    assert first["reviewed_reason"] == "EXISTING_RECOVERY_015_SCOPE_STICKY"
+    assert first["old_latch_untouched"] is True
+
+
 def test_scope013_safe_halt_code_is_preserved_without_secrets(monkeypatch):
     from app import t100_v40_guardian_recovery_013 as r13
 
