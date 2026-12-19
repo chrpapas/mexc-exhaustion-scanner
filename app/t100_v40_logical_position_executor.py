@@ -36,6 +36,7 @@ from decimal import Decimal as D
 from typing import Any, Awaitable, Callable
 
 from app import t100_live_authorization as authorization
+from app.mexc_trade import MexcTradeRejected
 from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_readonly_probe import ReadOnlyMexcProbe
 from app.t100_live_role_preflight import TARGET_ROLE
@@ -53,10 +54,54 @@ from app.t100_v40_unreleased_exit_policy import (
 
 ORDER_PATH = "/api/v1/private/order/create"
 AMEND_PATH = "/api/v1/private/stoporder/change_plan_price"
+OPEN_LONG_SIDE = 1
+OPEN_SHORT_SIDE = 3
+MARKET_ORDER_TYPE = 5
+CROSS_OPEN_TYPE = 2
+HEDGE_POSITION_MODE = 1
 
 
 class V40LogicalPositionExecutorHalted(RuntimeError):
     """Fixed nonsecret status codes only."""
+
+
+def build_v40_entry_order_payload(
+    *, symbol: str, reference_price: D, contracts: D, leverage: int,
+    side: int, external_oid: str, stop_price: D,
+) -> dict[str, Any]:
+    """Build one explicit MEXC open-position order.
+
+    MEXC requires ``leverage`` when opening a position, takes ``openType=2``
+    for CROSS and ``positionMode=1`` for Hedge Mode, and uses side 1/3 for
+    open long/short.  The opening request always states these values
+    explicitly; no account-wide leverage mutation is performed.
+    """
+    if side not in (OPEN_LONG_SIDE, OPEN_SHORT_SIDE):
+        raise V40LogicalPositionExecutorHalted("V40_LOGICAL_ENTRY_SIDE_INVALID")
+    if type(leverage) is not int or not 1 <= leverage <= 125:
+        raise V40LogicalPositionExecutorHalted("V40_LOGICAL_ENTRY_LEVERAGE_INVALID")
+    if (
+        type(symbol) is not str
+        or type(external_oid) is not str
+        or any(
+            type(v) is not D or not v.is_finite() or v <= 0
+            for v in (reference_price, contracts, stop_price)
+        )
+    ):
+        raise V40LogicalPositionExecutorHalted("V40_LOGICAL_ENTRY_ORDER_INVALID")
+    return {
+        "symbol": symbol,
+        "price": format(reference_price, "f"),
+        "vol": format(contracts, "f"),
+        "leverage": leverage,
+        "side": side,
+        "type": MARKET_ORDER_TYPE,
+        "openType": CROSS_OPEN_TYPE,
+        "positionMode": HEDGE_POSITION_MODE,
+        "externalOid": external_oid,
+        "stopLossPrice": format(stop_price, "f"),
+        "lossTrend": 1,
+    }
 
 
 @dataclass(frozen=True)
@@ -276,7 +321,11 @@ class V40LogicalPositionExecutor:
                 "V40_LOGICAL_MANAGEMENT_PERMIT_CANNOT_OPEN_NO_POST",
             )
         await self._require_fence()             # before anything durable
-        if checked.leverage != leverage:
+        if (
+            type(leverage) is not int
+            or not 1 <= leverage <= 125
+            or checked.leverage != leverage
+        ):
             raise V40LogicalPositionExecutorHalted("V40_LOGICAL_LEVERAGE_NOT_PERMITTED")
         children = plan_child_volumes(
             total_contracts, min_vol=min_vol, max_vol=max_vol, vol_unit=vol_unit,
@@ -306,22 +355,31 @@ class V40LogicalPositionExecutor:
                 oid, logical_id, index, volume, self.bar_open_ts(),
             )
             posted += 1
+            explicitly_rejected = False
             try:
-                await self._post(ORDER_PATH, {
-                    "symbol": symbol, "price": format(D(reference_price), "f"),
-                    "vol": format(volume, "f"), "leverage": leverage,
-                    "side": 3, "type": 5, "openType": 2, "positionMode": 1,
-                    "externalOid": oid, "stopLossPrice": format(D(stop_price), "f"),
-                    "lossTrend": 1,
-                })
+                await self._post(ORDER_PATH, build_v40_entry_order_payload(
+                    symbol=symbol, reference_price=D(reference_price),
+                    contracts=volume, leverage=leverage, side=OPEN_SHORT_SIDE,
+                    external_oid=oid, stop_price=D(stop_price),
+                ))
             except V40LogicalPositionExecutorHalted:
                 raise
+            except MexcTradeRejected:
+                # Explicit success=false is not an ambiguous transport fault,
+                # but the outcome is still reconciled by exact externalOid and
+                # never re-sent.
+                explicitly_rejected = True
             except Exception:
                 pass                    # outcome unknown: resolved only by GET
             filled = await self._reconcile_child(symbol, oid, side=3, planned=volume)
             if filled is None:
                 return await self._review(
-                    logical_id, "V40_LOGICAL_CHILD_OUTCOME_UNKNOWN_NO_RETRY",
+                    logical_id,
+                    (
+                        "V40_LOGICAL_CHILD_POST_REJECTED_NO_RETRY"
+                        if explicitly_rejected
+                        else "V40_LOGICAL_CHILD_OUTCOME_UNKNOWN_NO_RETRY"
+                    ),
                     children_posted=posted, order_post_may_have_occurred=True,
                 )
             cumulative += filled

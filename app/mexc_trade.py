@@ -22,6 +22,18 @@ class MexcTradeError(RuntimeError):
     pass
 
 
+class MexcTradeRejected(MexcTradeError):
+    """Explicit MEXC success=false rejection (never an ambiguous timeout).
+
+    ``api_code`` is the bounded numeric exchange code when present; callers
+    must still reconcile by externalOid before treating an outcome as final.
+    """
+
+    def __init__(self, message: str, *, api_code: int | None = None) -> None:
+        super().__init__(message)
+        self.api_code = api_code
+
+
 @dataclass(frozen=True, slots=True)
 class ContractSpec:
     symbol: str
@@ -188,12 +200,29 @@ class MexcTradeClient:
         response = await self.client.post(
             path, content=raw, headers=self._auth_headers(timestamp, raw)
         )
-        response.raise_for_status()
+        if response.status_code >= 400:
+            error_payload = _response_json(response)
+            if isinstance(error_payload, dict) and error_payload.get("success") is False:
+                raw_code = error_payload.get("code")
+                api_code = raw_code if type(raw_code) is int else None
+                raise MexcTradeRejected(
+                    f"MEXC private POST rejected: {api_code if api_code is not None else ''} "
+                    f"{error_payload.get('message') if isinstance(error_payload.get('message'), str) else ''}",
+                    api_code=api_code,
+                )
+            response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, dict) or payload.get("success") is not True:
+            if isinstance(payload, dict) and payload.get("success") is False:
+                raw_code = payload.get("code")
+                api_code = raw_code if type(raw_code) is int else None
+                raise MexcTradeRejected(
+                    f"MEXC private POST rejected: {api_code if api_code is not None else ''} "
+                    f"{payload.get('message') if isinstance(payload.get('message'), str) else ''}",
+                    api_code=api_code,
+                )
             raise MexcTradeError(
-                f"MEXC private POST failed: {payload.get('code') if isinstance(payload, dict) else ''} "
-                f"{payload.get('message') if isinstance(payload, dict) else payload}"
+                f"MEXC private POST failed: {payload.get('code') if isinstance(payload, dict) else ''}"
             )
         return payload.get("data")
 
