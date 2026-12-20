@@ -58,17 +58,21 @@ class Contract:
     max_vol: D = D(1000000)
     price_unit: D = D("0.0001")
     max_leverage: int = 20
+    min_leverage: int = 1
+    position_open_type: int = 3
     api_allowed: bool = True
     state: int = 0
 
     def row(self) -> dict[str, Any]:
         return {
             "symbol": self.symbol, "displayName": self.symbol,
-            "positionOpenType": 3, "baseCoin": self.symbol.split("_")[0],
+            "positionOpenType": self.position_open_type,
+            "baseCoin": self.symbol.split("_")[0],
             "quoteCoin": "USDT", "settleCoin": "USDT", "futureType": 1,
             "contractSize": _num(self.contract_size),
             "volUnit": _num(self.vol_unit), "minVol": _num(self.min_vol),
             "maxVol": _num(self.max_vol), "priceUnit": _num(self.price_unit),
+            "minLeverage": self.min_leverage,
             "maxLeverage": self.max_leverage,
             "countryConfigContractMaxLeverage": self.max_leverage,
             "apiAllowed": self.api_allowed, "state": self.state,
@@ -370,7 +374,14 @@ class IsolatedMexcVenue:
         symbol = body["symbol"]
         contract = self.contracts[symbol]
         vol, price = D(str(body["vol"])), D(str(body["price"]))
-        leverage = int(body.get("leverage") or self.leverage)
+        # Current MEXC order/create requires leverage when opening a position.
+        # The order-level leverage selects the new position's leverage even
+        # when the contract's current/default preference (GET position/leverage)
+        # is still 1x.  This models that documented per-order behavior, within
+        # the contract and current account risk-tier ceiling.
+        if type(body.get("leverage")) is not int:
+            raise VenueFault("2018:leverage must be provided when opening")
+        leverage = body["leverage"]
         stop_loss = (
             D(str(body["stopLossPrice"])) if body.get("stopLossPrice") is not None
             else None
@@ -380,7 +391,12 @@ class IsolatedMexcVenue:
             or vol > contract.max_vol
         ):
             raise VenueFault("2015:order quantity is invalid")
-        if leverage != self.leverage:
+        account_ceiling = min(
+            contract.max_leverage,
+            self.risk_max_leverage
+            if self.risk_max_leverage is not None else contract.max_leverage,
+        )
+        if not contract.min_leverage <= leverage <= account_ceiling:
             raise VenueFault("2018:leverage does not match position setting")
         if stop_loss is not None and stop_loss <= self.last[symbol]:
             raise VenueFault("2021:stop-loss price invalid for short")
@@ -597,6 +613,8 @@ class IsolatedMexcVenue:
             return httpx.Response(500, text="isolated venue error")
         if fault == "success_false":
             return self._err(9999, "isolated venue rejection")
+        if fault == "reject_leverage" and method == "POST":
+            return self._err(2018, "leverage does not match position setting")
         try:
             if path.startswith("/api/v3/"):
                 response = self._spot(request, path)

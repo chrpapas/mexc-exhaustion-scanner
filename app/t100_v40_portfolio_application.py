@@ -37,6 +37,7 @@ mutation is authorized.
 from __future__ import annotations
 
 import inspect
+import random
 import time
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -57,6 +58,10 @@ from app.t100_live_v40_entry_coordinator import (
 from app.t100_live_v40_stage2_source import PostgresV40Stage2Source
 from app.t100_v40_account_uid_binding import read_v40_account_uid_binding
 from app.t100_v40_admission import MAX_POSITIONS, VOL_SKIP_THRESHOLD, admission
+from app.t100_v40_entry_leverage_policy import (
+    STATUS_EVIDENCE_INCOMPLETE,
+    assess_v40_entry_leverage,
+)
 from app.t100_v40_exchange_leverage_plan import (
     STATUS_FEASIBLE,
     V40CrossLeverageInputs,
@@ -928,29 +933,28 @@ class V40PortfolioApplication:
         if limit is not None:
             report.status = "V40_APP_" + limit
             return
-        # Observed leverage evidence (never asserted): account short-CROSS
-        # setting, the account's current risk tier, the contract limits.
+        # Per-order leverage policy: MEXC's order/create accepts and requires
+        # the explicit leverage when opening a position.  The current
+        # position/leverage preference may still be an unopened contract's
+        # default 1x; only contract/risk support for the configured 3x CROSS
+        # order is authoritative here.  No account setting is mutated.
         settings = await self.probe.raw_position_leverage(signal.symbol)
         short = [r for r in settings if r["positionType"] == 2]
         tiers = (await self.probe.raw_account_risk_limits(signal.symbol))[signal.symbol]
         tier = [t for t in tiers if t["positionType"] == 2]
         if len(short) != 1 or len(tier) != 1:
-            report.status = "V40_APP_ACCOUNT_LEVERAGE_EVIDENCE_INCOMPLETE"
+            report.status = STATUS_EVIDENCE_INCOMPLETE
             return
-        short, tier = short[0], tier[0]
-        cross_mode = short["openType"] == 2 and tier.get("openType", 2) == 2
-        if not cross_mode or short["leverage"] != self.caps.leverage:
-            report.status = "V40_APP_ACCOUNT_LEVERAGE_NOT_CONFIGURED_LEVERAGE"
+        leverage_assessment = assess_v40_entry_leverage(
+            configured_leverage=self.caps.leverage,
+            contract_row=row,
+            leverage_short_row=short[0],
+            risk_short_row=tier[0],
+        )
+        if not leverage_assessment.feasible:
+            report.status = leverage_assessment.status
             return
-        tier_max = tier.get("maxLeverage")
-        view_max = short.get("maxLeverageView")
-        country = row.get("countryConfigContractMaxLeverage") or 0
-        tiers_verified = all(type(v) is int and v >= 1 for v in (
-            tier_max, view_max, row.get("maxLeverage"),
-        )) and type(tier.get("level")) is int and tier["level"] >= 1
-        if not tiers_verified:
-            report.status = "V40_APP_ACCOUNT_LEVERAGE_EVIDENCE_INCOMPLETE"
-            return
+        cross_mode = leverage_assessment.contract_cross_verified
         # Bookend: the pinned account again, immediately before planning/POST.
         identity_bookended = await self._bound()
         if not identity_bookended:
@@ -969,17 +973,20 @@ class V40PortfolioApplication:
             signed_available_initial_margin_usdt=D(str(second_assets["availableBalance"])),
             independent_fee_reserve_usdt=intent.notional_usdt * D("0.02"),
             required_remaining_margin_headroom_usdt=equity * D("0.05"),
-            observed_contract_max_cross_leverage=min(
-                int(row["maxLeverage"]), int(country) if int(country) > 0
-                else int(row["maxLeverage"]),
+            observed_contract_max_cross_leverage=(
+                leverage_assessment.contract_max_cross_leverage
             ),
-            observed_account_max_cross_leverage=min(int(tier_max), int(view_max)),
+            observed_account_max_cross_leverage=(
+                leverage_assessment.account_max_cross_leverage
+            ),
             operator_max_cross_leverage=self.caps.leverage,
             required_exchange_cross_leverage=self.caps.leverage,
             account_cross_mode_verified=cross_mode,
             account_identity_bookended_verified=identity_bookended,
             available_margin_private_signed_get_verified=margin_bookended,
-            per_contract_and_private_leverage_tiers_verified=tiers_verified,
+            per_contract_and_private_leverage_tiers_verified=(
+                leverage_assessment.leverage_tiers_verified
+            ),
             frozen_strategy_lot_and_signal_verified=(
                 intent.signal_id == signal.signal_id and intent.symbol == signal.symbol
                 and sum(children) == intent.volume_contracts
@@ -1030,6 +1037,17 @@ class V40PortfolioApplication:
             if failures:
                 report.events.append("permit_failures:" + ",".join(failures)[:900])
             return
+        diagnostic = getattr(self.permit_provider, "last_status", None)
+        if type(diagnostic) is str:
+            report.events.append(f"permit:{diagnostic}")
+        accepted = getattr(
+            permit, "owner_risk_accepted_unverified_fields", frozenset(),
+        )
+        if accepted:
+            report.events.append(
+                "permit_risk_accepted_unverified:"
+                + ",".join(sorted(accepted))[:900]
+            )
         try:
             out = await self.executor.open_logical_position(
                 permit, signal_id=signal.signal_id, symbol=signal.symbol,
@@ -1091,22 +1109,40 @@ def release_evidence_startup_diagnostic(
     env: dict[str, str], *, clock_s: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
     """Read local evidence only; never issue permits or touch SQL/exchange."""
+    from app.t100_live_authorization import owner_authorized_full_live
     from app.t100_v40_production_permit_provider import review_release_artifact
 
+    if owner_authorized_full_live(env):
+        return {
+            "status": "V40_APP_STARTUP_OWNER_AUTHORIZED_FULL_LIVE_READONLY",
+            "release_evidence_status": (
+                "V40_OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED"
+            ),
+            "release_evidence_verified": False,
+            "owner_authorized_full_live": True,
+            "blockers": [],
+            "owner_risk_accepted_unverified_fields": [],
+            "live_authorization": False,
+            "entry_permit_result": "NOT_REQUESTED",
+        }
     try:
         review = review_release_artifact(env, clock_s=clock_s)
         evidence_status = review.status
         verified = review.verified is True
         failures = list(review.failures)
+        accepted = sorted(review.owner_risk_accepted_unverified_fields)
     except Exception:  # noqa: BLE001 - diagnostic must not disrupt management
         evidence_status = "V40_RELEASE_ARTIFACT_REVIEW_UNAVAILABLE"
         verified = False
         failures = ["unexpected_artifact_review_failure"]
+        accepted = []
     return {
         "status": "V40_APP_STARTUP_RELEASE_EVIDENCE_READONLY",
         "release_evidence_status": evidence_status,
         "release_evidence_verified": verified,
+        "owner_authorized_full_live": False,
         "blockers": failures,
+        "owner_risk_accepted_unverified_fields": accepted,
         "live_authorization": False,
         "entry_permit_result": "NOT_REQUESTED",
     }
@@ -1177,6 +1213,7 @@ async def run_application_monitor(
     raw_client = MexcTradeClient(
         "https://api.mexc.com",api_key=env["MEXC_API_KEY"],
         api_secret=env["MEXC_API_SECRET"],
+        get_retries=2,
     )
     client = (
         V40ReadOnlyMexcClient(raw_client)
@@ -1229,7 +1266,10 @@ async def run_application_monitor(
             # A verified private WebSocket event wakes the next REST cycle
             # early; otherwise the fixed cadence applies.
             try:
-                await asyncio.wait_for(events.wake.wait(), timeout=float(INTERVAL_SECONDS))
+                await asyncio.wait_for(
+                    events.wake.wait(),
+                    timeout=float(INTERVAL_SECONDS) + random.uniform(0.0, 2.0),
+                )
             except asyncio.TimeoutError:
                 pass
     finally:
@@ -1325,7 +1365,10 @@ def main() -> int:
             }, sort_keys=True), flush=True)
             return 2
         print(json.dumps(asdict(report), sort_keys=True), flush=True)
-        return 0 if report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW") else 2
+        return 0 if (
+            report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW")
+            or report.status.endswith("READY_OWNER_AUTHORIZED_LIVE")
+        ) else 2
     return asyncio.run(run_application_monitor(
         dict(os.environ), max_cycles=1 if args.once else None,
     ))

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 if TYPE_CHECKING:
     from app.t100_v40_exchange_leverage_plan import V40CrossLeveragePlan
@@ -94,6 +94,33 @@ V40_PORTFOLIO_SCOPE = "T100_V40_FOUR_SLOT_PRODUCTION_TRIAL"
 # Independent from single-canary and legacy transport release switches.
 # Do NOT promote this gate on the strength of offline backtest parity.
 V40_PORTFOLIO_RELEASE_STATUS = "NOT_CERTIFIED"
+
+# Substantive pre-trade attestations that the account owner may explicitly
+# accept as unverified for the bounded supervised trial. The signed artifact
+# must list each accepted field; nothing is waived by an environment flag and
+# the five exchange-outcome fields remain separately deferred. These fields
+# are never silently removed from the review.
+OWNER_RISK_ACCEPTANCE_FIELDS = frozenset({
+    "full_strategy_108_trade_parity_verified",
+    "genuine_stage2_ordering_and_candidate_selection_verified",
+    "independent_current_cross_margin_tiers_verified",
+    "emergency_exit_and_orphan_position_recovery_verified",
+    "independent_live_release_review_verified",
+    "native_attached_market_stop_request_contract_reviewed",
+})
+OWNER_RISK_ACCEPTANCE_STATEMENT = (
+    "ACCOUNT_OWNER_ACCEPTS_UNVERIFIED_SUPERVISED_TRIAL_RISK"
+)
+
+# Explicit account-owner authorization for full real-money V40 portfolio
+# operation without any pre-release artifact. This does not change the three
+# repository release constants and does not unlock canary or legacy paths.
+OWNER_AUTHORIZED_FULL_LIVE_KEY = "T100_V40_OWNER_AUTHORIZED_FULL_LIVE"
+
+
+def owner_authorized_full_live(env: Mapping[str, str]) -> bool:
+    """True only for the exact explicit owner-authorized full-live switch."""
+    return env.get(OWNER_AUTHORIZED_FULL_LIVE_KEY) == "true"
 
 
 
@@ -185,6 +212,12 @@ class LiveMutationPermit:
     # Separately approved first production validation. This is NOT a normal
     # release marker and is issued only with independently bound evidence.
     supervised_validation: bool = False
+    # Explicit account-owner risk acceptance carried on the supervised permit.
+    # Empty for every normal/canary/legacy permit.
+    owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
+    # Explicit account-owner authorization for full real-money V40 operation
+    # without a pre-release artifact. Portfolio-scope, supervised permits only.
+    owner_authorized_full_live: bool = False
 
     def __init__(
         self,
@@ -200,6 +233,8 @@ class LiveMutationPermit:
         production_trial_accepted: bool = False,
         management_only: bool = False,
         supervised_validation: bool = False,
+        owner_risk_accepted_unverified_fields: frozenset[str] = frozenset(),
+        owner_authorized_full_live: bool = False,
     ) -> None:
         if _sentinel is not _PERMIT_SENTINEL:
             raise LiveAuthorizationHalted(
@@ -229,6 +264,14 @@ class LiveMutationPermit:
         )
         object.__setattr__(self, "management_only", management_only)
         object.__setattr__(self, "supervised_validation", supervised_validation)
+        object.__setattr__(
+            self,
+            "owner_risk_accepted_unverified_fields",
+            owner_risk_accepted_unverified_fields,
+        )
+        object.__setattr__(
+            self, "owner_authorized_full_live", owner_authorized_full_live,
+        )
 
 
 def issue_v40_supervised_canary_permit(
@@ -349,6 +392,12 @@ def require_live_mutation_permit(
         )
         or type(permit.production_trial_accepted) is not bool
         or type(permit.management_only) is not bool
+        or type(permit.owner_authorized_full_live) is not bool
+        or type(permit.owner_risk_accepted_unverified_fields) is not frozenset
+        or not (
+            permit.owner_risk_accepted_unverified_fields
+            <= OWNER_RISK_ACCEPTANCE_FIELDS
+        )
         or any(
             type(value) is not Decimal
             or not value.is_finite()
@@ -375,6 +424,8 @@ def require_live_mutation_permit(
             or re.fullmatch(r"[A-Z0-9]+_USDT",permit.symbol) is None
             or permit.symbol in ("BTC_USDT","ETH_USDT")
             or permit.management_only is not False
+            or permit.owner_risk_accepted_unverified_fields
+            or permit.owner_authorized_full_live is not False
         ):
             raise LiveAuthorizationHalted("V40_CANARY_SIGNAL_BOUND_PERMIT_INVALID")
     elif permit.scope==V40_PORTFOLIO_SCOPE:
@@ -386,12 +437,25 @@ def require_live_mutation_permit(
             or permit.symbol in ("BTC_USDT","ETH_USDT")
             or permit.production_trial_accepted is not False
             or type(permit.supervised_validation) is not bool
+            or (
+                permit.owner_risk_accepted_unverified_fields
+                and permit.supervised_validation is not True
+            )
+            or (
+                permit.owner_authorized_full_live
+                and (
+                    permit.supervised_validation is not True
+                    or permit.owner_risk_accepted_unverified_fields
+                )
+            )
         ):
             raise LiveAuthorizationHalted("V40_PORTFOLIO_SIGNAL_BOUND_PERMIT_INVALID")
     elif (
         permit.signal_id is not None or permit.symbol is not None
         or permit.production_trial_accepted is not False
         or permit.management_only is not False
+        or permit.owner_risk_accepted_unverified_fields
+        or permit.owner_authorized_full_live is not False
     ):
         raise LiveAuthorizationHalted("LIVE_LEGACY_PERMIT_CANNOT_PIN_CANARY")
     return permit
@@ -406,7 +470,10 @@ def require_certified_transport_permit(
     constant, but normal production remains blocked while the repository's
     status is NOT_IMPLEMENTED. A separately issued supervised-validation permit
     is the sole exception and is checked again here; it never certifies the
-    adapter, normal release, leader fencing or current account readiness.
+    adapter, normal release, leader fencing or current account readiness. The
+    supervised permit may carry an explicit owner risk acceptance for listed
+    unverified pre-trade attestations; that acceptance is validated by the
+    permit policy and is not a certification.
     """
     checked = require_live_mutation_permit(permit)
     if checked.scope==V40_CANARY_SCOPE:
@@ -469,6 +536,10 @@ class V40FourSlotReleaseEvidence:
     # parity, not a hidden reduction to tiny pilot notional caps.
     supervised_first_full_portfolio_validation: bool = False
     native_attached_market_stop_request_contract_reviewed: bool = False
+    # Explicit owner acceptance of the listed unverified attestations. Only
+    # honored together with the supervised-trial and operator-authorization
+    # booleans above; never a blanket waiver.
+    owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
 
     def failures(self) -> tuple[str, ...]:
         names=(
@@ -490,18 +561,23 @@ class V40FourSlotReleaseEvidence:
             "operator_authorized_exact_full_portfolio_trial",
             "native_attached_market_stop_request_contract_reviewed",
         )
-        deferred_outcomes=(
-            frozenset({
+        deferred_outcomes=frozenset()
+        if (
+            self.supervised_first_full_portfolio_validation is True
+            and self.operator_authorized_exact_full_portfolio_trial is True
+        ):
+            accepted = (
+                self.owner_risk_accepted_unverified_fields
+                if type(self.owner_risk_accepted_unverified_fields) is frozenset
+                else frozenset()
+            )
+            deferred_outcomes=frozenset({
                 "exact_native_market_stop_lifecycle_verified",
                 "live_liquidation_survival_through_sl75_verified",
                 "per_position_trailing_and_delayed_exit_verified",
                 "stop_amendment_terminal_reconciliation_verified",
                 "four_slot_positive_close_and_funding_reconciliation_verified",
-            })
-            if self.supervised_first_full_portfolio_validation is True
-            and self.operator_authorized_exact_full_portfolio_trial is True
-            else frozenset()
-        )
+            }) | (accepted & OWNER_RISK_ACCEPTANCE_FIELDS)
         return tuple(
             name for name in names
             if name not in deferred_outcomes and getattr(self,name) is not True
@@ -535,6 +611,10 @@ class V40FourSlotManagementEvidence:
     observed_open_position_count: int
     supervised_first_full_portfolio_validation: bool = False
     native_attached_market_stop_request_contract_reviewed: bool = False
+    # Explicit owner acceptance of the listed unverified attestations. Only
+    # honored together with the supervised-trial and operator-authorization
+    # booleans above; never a blanket waiver.
+    owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
 
     def failures(self) -> tuple[str, ...]:
         names = (
@@ -553,17 +633,22 @@ class V40FourSlotManagementEvidence:
             "risk_reducing_management_only_verified",
             "native_attached_market_stop_request_contract_reviewed",
         )
-        deferred_outcomes=(
-            frozenset({
+        deferred_outcomes=frozenset()
+        if (
+            self.supervised_first_full_portfolio_validation is True
+            and self.operator_authorized_exact_full_portfolio_trial is True
+        ):
+            accepted = (
+                self.owner_risk_accepted_unverified_fields
+                if type(self.owner_risk_accepted_unverified_fields) is frozenset
+                else frozenset()
+            )
+            deferred_outcomes=frozenset({
                 "exact_native_market_stop_lifecycle_verified",
                 "per_position_trailing_and_delayed_exit_verified",
                 "stop_amendment_terminal_reconciliation_verified",
                 "four_slot_positive_close_and_funding_reconciliation_verified",
-            })
-            if self.supervised_first_full_portfolio_validation is True
-            and self.operator_authorized_exact_full_portfolio_trial is True
-            else frozenset()
-        )
+            }) | (accepted & OWNER_RISK_ACCEPTANCE_FIELDS)
         return tuple(
             name for name in names
             if name not in deferred_outcomes and getattr(self, name) is not True
@@ -617,6 +702,9 @@ def issue_v40_four_slot_management_permit(
         production_trial_accepted=False,
         management_only=True,
         supervised_validation=evidence.supervised_first_full_portfolio_validation,
+        owner_risk_accepted_unverified_fields=(
+            evidence.owner_risk_accepted_unverified_fields
+        ),
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)
@@ -660,6 +748,7 @@ def issue_v40_four_slot_emergency_recovery_permit(
     controls: T100ExecutionControls,
     evidence: V40FourSlotEmergencyRecoveryEvidence,
     *, signal_id: int, symbol: str,
+    owner_authorized_full_live: bool = False,
 ) -> LiveMutationPermit:
     """Issue a management-only REVIEW recovery permit, never an entry permit."""
     import re
@@ -696,6 +785,7 @@ def issue_v40_four_slot_emergency_recovery_permit(
         production_trial_accepted=False,
         management_only=True,
         supervised_validation=True,
+        owner_authorized_full_live=owner_authorized_full_live,
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)
@@ -806,6 +896,221 @@ def issue_v40_four_slot_portfolio_permit(
         symbol=symbol,
         production_trial_accepted=False,
         supervised_validation=evidence.supervised_first_full_portfolio_validation,
+        owner_risk_accepted_unverified_fields=(
+            evidence.owner_risk_accepted_unverified_fields
+        ),
+        _sentinel=_PERMIT_SENTINEL,
+    )
+    return require_certified_transport_permit(permit)
+
+
+@dataclass(frozen=True)
+class V40OwnerAuthorizedEntryEvidence:
+    """Runtime evidence for explicit owner-authorized full live entry.
+
+    This path intentionally does not require a pre-release artifact, an
+    independent-reviewer attestation, approved signal IDs, a model surplus or a
+    release certification. It still requires the current runtime account,
+    guardian, key, journal/fence, contract/liquidity and exact-lot leverage-plan
+    evidence plus the operator's live controls and caps.
+    """
+    full_account_signed_get_ownership_verified: bool
+    fresh_guardian_unlatched_and_outbox_clear: bool
+    current_exchange_api_key_trade_scope_verified: bool
+    recovered_four_slot_immutable_journal_and_fence_verified: bool
+    current_contract_lots_ticks_and_liquidity_verified: bool
+    owner_authorized_full_live: bool
+    projected_open_position_count_after_entry: int
+    exchange_leverage_plan: "V40CrossLeveragePlan | None" = None
+
+    def failures(self) -> tuple[str, ...]:
+        names = (
+            "full_account_signed_get_ownership_verified",
+            "fresh_guardian_unlatched_and_outbox_clear",
+            "current_exchange_api_key_trade_scope_verified",
+            "recovered_four_slot_immutable_journal_and_fence_verified",
+            "current_contract_lots_ticks_and_liquidity_verified",
+            "owner_authorized_full_live",
+        )
+        return tuple(
+            name for name in names if getattr(self, name) is not True
+        )
+
+
+@dataclass(frozen=True)
+class V40OwnerAuthorizedManagementEvidence:
+    """Runtime evidence for explicit owner-authorized full live management."""
+    full_account_signed_get_ownership_verified: bool
+    fresh_guardian_unlatched_and_outbox_clear: bool
+    current_exchange_api_key_trade_scope_verified: bool
+    recovered_four_slot_immutable_journal_and_fence_verified: bool
+    logical_position_and_signal_verified: bool
+    risk_reducing_management_only_verified: bool
+    observed_open_position_count: int
+    owner_authorized_full_live: bool
+
+    def failures(self) -> tuple[str, ...]:
+        names = (
+            "full_account_signed_get_ownership_verified",
+            "fresh_guardian_unlatched_and_outbox_clear",
+            "current_exchange_api_key_trade_scope_verified",
+            "recovered_four_slot_immutable_journal_and_fence_verified",
+            "logical_position_and_signal_verified",
+            "risk_reducing_management_only_verified",
+            "owner_authorized_full_live",
+        )
+        return tuple(
+            name for name in names if getattr(self, name) is not True
+        )
+
+
+def issue_v40_owner_authorized_portfolio_permit(
+    controls: T100ExecutionControls,
+    evidence: V40OwnerAuthorizedEntryEvidence,
+    *, signal_id: int, symbol: str,
+) -> LiveMutationPermit:
+    """Issue an owner-authorized full-strategy entry permit without an artifact.
+
+    Keeps the live operator controls, four-slot occupancy bound, exact frozen
+    CROSS leverage plan, account equity/caps and gross capacity checks. The
+    three repository release constants remain untouched; this permit uses the
+    existing supervised transport exception and is explicitly marked
+    ``owner_authorized_full_live``.
+    """
+    import re
+    if type(controls) is not T100ExecutionControls:
+        raise LiveAuthorizationHalted("V40_PORTFOLIO_CONTROLS_INVALID")
+    if type(evidence) is not V40OwnerAuthorizedEntryEvidence:
+        raise LiveAuthorizationHalted("V40_OWNER_AUTHORIZED_EVIDENCE_INVALID")
+    problems = list(evidence.failures())
+    problems.extend(controls.readiness_failures())
+    if controls.mode != "live":
+        problems.append("live_execution_mode_required")
+    if (
+        type(signal_id) is not int or signal_id <= 0
+        or type(symbol) is not str
+        or re.fullmatch(r"[A-Z0-9]+_USDT", symbol) is None
+        or symbol in ("BTC_USDT", "ETH_USDT")
+    ):
+        problems.append("exact_live_candidate_invalid")
+    if (
+        type(evidence.projected_open_position_count_after_entry) is not int
+        or not 1 <= evidence.projected_open_position_count_after_entry <= 4
+    ):
+        problems.append("four_slot_occupancy_invalid")
+    if (
+        type(controls.max_position_notional_usdt) is not Decimal
+        or type(controls.max_total_notional_usdt) is not Decimal
+        or type(controls.max_daily_loss_usdt) is not Decimal
+    ):
+        problems.append("exact_live_limits_required")
+    from app.t100_v40_exchange_leverage_plan import (
+        STATUS_FEASIBLE, V40CrossLeveragePlan,
+    )
+    leverage_plan = evidence.exchange_leverage_plan
+    if (
+        type(leverage_plan) is not V40CrossLeveragePlan
+        or leverage_plan.status != STATUS_FEASIBLE
+        or leverage_plan.signal_id != signal_id
+        or leverage_plan.symbol != symbol
+        or leverage_plan.selected_exchange_cross_leverage != controls.leverage
+        or leverage_plan.nominal_initial_margin_fits is not True
+        or leverage_plan.frozen_strategy_notional_unchanged is not True
+        or leverage_plan.account_observations_verified is not True
+        or leverage_plan.liquidation_or_stop_survival_certified is not False
+        or leverage_plan.live_change_allowed is not False
+        or leverage_plan.live_authorization is not False
+        or leverage_plan.mexc_posts != 0
+        or leverage_plan.database_writes != 0
+    ):
+        problems.append("exact_frozen_notional_exchange_leverage_unverified")
+    else:
+        equity = leverage_plan.observed_equity_usdt
+        gross = leverage_plan.portfolio_gross_after_entry_usdt
+        if any(
+            type(value) is not Decimal or not value.is_finite()
+            for value in (equity, gross)
+        ):
+            problems.append("cross_margin_numbers_invalid")
+        elif equity <= 0 or gross <= 0:
+            problems.append("cross_margin_equity_or_gross_invalid")
+        else:
+            if gross > equity * controls.leverage:
+                problems.append("cross_margin_gross_exceeds_leverage_capacity")
+            if (
+                type(controls.max_total_notional_usdt) is Decimal
+                and gross > controls.max_total_notional_usdt
+            ):
+                problems.append("portfolio_cap_below_exact_strategy_gross")
+            if (
+                type(controls.max_daily_loss_usdt) is Decimal
+                and controls.max_daily_loss_usdt > equity
+            ):
+                problems.append("daily_loss_cap_exceeds_collateral")
+    if problems:
+        raise LiveAuthorizationHalted(
+            "V40_OWNER_AUTHORIZED_LIVE_BLOCKED:"
+            + ",".join(dict.fromkeys(problems))
+        )
+    permit = LiveMutationPermit(
+        max_position_notional_usdt=controls.max_position_notional_usdt,
+        max_total_notional_usdt=controls.max_total_notional_usdt,
+        max_daily_loss_usdt=controls.max_daily_loss_usdt,
+        leverage=controls.leverage,
+        scope=V40_PORTFOLIO_SCOPE,
+        signal_id=signal_id,
+        symbol=symbol,
+        production_trial_accepted=False,
+        supervised_validation=True,
+        owner_authorized_full_live=True,
+        _sentinel=_PERMIT_SENTINEL,
+    )
+    return require_certified_transport_permit(permit)
+
+
+def issue_v40_owner_authorized_management_permit(
+    controls: T100ExecutionControls,
+    evidence: V40OwnerAuthorizedManagementEvidence,
+    *, signal_id: int, symbol: str,
+) -> LiveMutationPermit:
+    """Issue an owner-authorized full-live management-only permit."""
+    import re
+    if type(controls) is not T100ExecutionControls:
+        raise LiveAuthorizationHalted("V40_PORTFOLIO_CONTROLS_INVALID")
+    if type(evidence) is not V40OwnerAuthorizedManagementEvidence:
+        raise LiveAuthorizationHalted(
+            "V40_OWNER_AUTHORIZED_MANAGEMENT_EVIDENCE_INVALID"
+        )
+    problems = list(evidence.failures())
+    problems.extend(controls.readiness_failures())
+    if controls.mode != "live":
+        problems.append("live_execution_mode_required")
+    if (
+        type(signal_id) is not int or signal_id <= 0
+        or type(symbol) is not str
+        or re.fullmatch(r"[A-Z0-9]+_USDT", symbol) is None
+        or symbol in ("BTC_USDT", "ETH_USDT")
+        or type(evidence.observed_open_position_count) is not int
+        or not 1 <= evidence.observed_open_position_count <= 4
+    ):
+        problems.append("exact_open_logical_position_invalid")
+    if problems:
+        raise LiveAuthorizationHalted(
+            "V40_OWNER_AUTHORIZED_MANAGEMENT_BLOCKED:"
+            + ",".join(dict.fromkeys(problems))
+        )
+    permit = LiveMutationPermit(
+        max_position_notional_usdt=controls.max_position_notional_usdt,
+        max_total_notional_usdt=controls.max_total_notional_usdt,
+        max_daily_loss_usdt=controls.max_daily_loss_usdt,
+        leverage=controls.leverage,
+        scope=V40_PORTFOLIO_SCOPE,
+        signal_id=signal_id,
+        symbol=symbol,
+        production_trial_accepted=False,
+        management_only=True,
+        supervised_validation=True,
+        owner_authorized_full_live=True,
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)

@@ -107,7 +107,7 @@ async def ensure_research_execution_epoch(conn):
 
 
 async def add_stage2(conn, signal_id, symbol, *, closes=None, amount=100000.0,
-                     offset_s=0):
+                     offset_s=0, stage1_atr7_pct=5.8, t100_tier="HIGH_225"):
     """One genuine Stage2 row plus its 49 prior completed Min30 candles."""
     await ensure_research_execution_epoch(conn)
     closes = closes or [100.0] * 49
@@ -125,10 +125,10 @@ async def add_stage2(conn, signal_id, symbol, *, closes=None, amount=100000.0,
           entry_price, scanner_risk_tier, physical_episode_seq, stage_no,
           stage1_return_24h, stage1_atr7_pct, stage1_strict365, stage1_eligible,
           t100_tier, eligible_stage2, trade_decision, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,'standard',2,2,0.20,5.8,true,true,'HIGH_225',
-                true,'accepted',$7)""",
+        VALUES ($1,$2,$3,$4,$5,$6,'standard',2,2,0.20,$7,true,true,$8,
+                true,'accepted',$9)""",
         signal_id, STRATEGY_ID, symbol, at, at - timedelta(minutes=30), closes[0],
-        at + timedelta(seconds=8))
+        stage1_atr7_pct, t100_tier, at + timedelta(seconds=8))
 
 
 async def add_bar(conn, symbol, index, *, open_, high, low, close):
@@ -615,3 +615,192 @@ async def test_fresh_start_new_guardian_and_default_application_no_orders(world)
             assert venue.posts == []
     finally:
         await guardian_pool.close()
+
+
+async def _register_symbol(conn, venue, symbol, *, contract_size, price,
+                           price_unit, max_vol, max_leverage):
+    await conn.execute("""
+        INSERT INTO public.contracts (symbol, base_coin, quote_coin, settle_coin,
+          state, is_hidden, api_allowed, metadata, first_seen_at, last_seen_at)
+        VALUES ($1, $2, 'USDT', 'USDT', 0, false, true, '{}', now(), now())
+        ON CONFLICT DO NOTHING""", symbol, symbol.split("_")[0])
+    venue.list_contract(
+        Contract(symbol, contract_size=D(contract_size), max_vol=D(max_vol),
+                 price_unit=D(price_unit), max_leverage=max_leverage),
+        price=price, depth_vol="100000",
+    )
+
+
+async def _assert_protected_per_order_leverage(
+    venue, symbol, *, contracts, stop_price, leverage=3,
+):
+    [position] = [p for p in venue.positions.values() if p.symbol == symbol]
+    assert position.hold_vol == D(contracts)
+    assert position.leverage == leverage
+    stops = [s for s in venue.stops.values()
+             if s["symbol"] == symbol and s["state"] == 1]
+    assert len(stops) == 1
+    assert D(str(stops[0]["vol"])) == D(contracts)
+    assert D(str(stops[0]["stopLossPrice"])) == D(stop_price)
+
+
+@pytest.mark.asyncio
+async def test_take_signal_1045_unopened_default_1x_opens_at_explicit_3x(
+    world, monkeypatch,
+):
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    venue.cash = D("58.09566261")
+    venue.leverage = 1                         # unopened contract default GET
+    await _register_symbol(
+        conn, venue, "TAKE_USDT", contract_size="10", price="0.05",
+        price_unit="0.00001", max_vol="10900", max_leverage=50,
+    )
+    await add_stage2(
+        conn, 1045, "TAKE_USDT", closes=[0.05] * 49,
+        stage1_atr7_pct=4.060584671393546, t100_tier="LOW_100",
+    )
+    report = await build(issue_test_permit).run_cycle()
+    assert report.status == "V40_APP_ENTRY_OPENED", report.events
+    assert report.signal_id == 1045 and report.symbol == "TAKE_USDT"
+    assert D(str(report.modeled_notional_usdt)) == D("14.5239156525")
+    assert report.order_contracts == "29" and report.child_count == 1
+    assert report.entry_permit_result == "RETURNED"
+    assert venue.leverage == 1                 # never mutates account setting
+    assert len(venue.posts) == 1
+    path, payload = venue.posts[0]
+    assert path == "/api/v1/private/order/create"
+    assert payload["leverage"] == 3
+    assert payload["side"] == 3 and payload["type"] == 5
+    assert payload["openType"] == 2 and payload["positionMode"] == 1
+    assert payload["vol"] == "29"
+    assert D(payload["price"]) == D("0.05")
+    assert D(payload["stopLossPrice"]) == D("0.0875")
+    assert payload["lossTrend"] == 1
+    await _assert_protected_per_order_leverage(
+        venue, "TAKE_USDT", contracts="29", stop_price="0.0875",
+    )
+
+
+@pytest.mark.asyncio
+async def test_not_signal_1059_unopened_default_1x_opens_at_explicit_3x(
+    world, monkeypatch,
+):
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    venue.cash = D("58.09566261")
+    venue.leverage = 1                         # unopened contract default GET
+    await _register_symbol(
+        conn, venue, "NOT_USDT", contract_size="1000", price="0.0002861",
+        price_unit="0.0000001", max_vol="7000", max_leverage=20,
+    )
+    await add_stage2(
+        conn, 1059, "NOT_USDT", closes=[0.0002861] * 49,
+        stage1_atr7_pct=9.356212062510407, t100_tier="HIGH_225",
+    )
+    report = await build(issue_test_permit).run_cycle()
+    assert report.status == "V40_APP_ENTRY_OPENED", report.events
+    assert report.signal_id == 1059 and report.symbol == "NOT_USDT"
+    assert D(str(report.modeled_notional_usdt)) == D("36.30978913125")
+    assert report.order_contracts == "126" and report.child_count == 1
+    assert report.entry_permit_result == "RETURNED"
+    assert venue.leverage == 1                 # never mutates account setting
+    assert len(venue.posts) == 1
+    path, payload = venue.posts[0]
+    assert path == "/api/v1/private/order/create"
+    assert payload["leverage"] == 3
+    assert payload["side"] == 3 and payload["type"] == 5
+    assert payload["openType"] == 2 and payload["positionMode"] == 1
+    assert payload["vol"] == "126"
+    assert D(payload["price"]) == D("0.0002861")
+    assert D(payload["stopLossPrice"]) == D("0.0005007")
+    assert payload["lossTrend"] == 1
+    await _assert_protected_per_order_leverage(
+        venue, "NOT_USDT", contracts="126", stop_price="0.0005007",
+    )
+
+
+@pytest.mark.asyncio
+async def test_contract_without_3x_fails_before_permit_or_post(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    venue.contracts["ALPHA_USDT"].max_leverage = 2
+    await add_stage2(conn, 41, "ALPHA_USDT")
+    report = await build(issue_test_permit).run_cycle()
+    assert report.status == "V40_APP_CONTRACT_LEVERAGE_UNSUPPORTED"
+    assert report.entry_permit_result == "NOT_REQUESTED"
+    assert report.order_post_may_have_occurred is False
+    assert venue.posts == []
+
+
+@pytest.mark.asyncio
+async def test_contract_without_cross_margin_fails_before_permit_or_post(
+    world, monkeypatch,
+):
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    venue.contracts["ALPHA_USDT"].position_open_type = 1
+    await add_stage2(conn, 41, "ALPHA_USDT")
+    report = await build(issue_test_permit).run_cycle()
+    assert report.status == "V40_APP_CONTRACT_CROSS_MARGIN_UNSUPPORTED"
+    assert report.entry_permit_result == "NOT_REQUESTED"
+    assert report.order_post_may_have_occurred is False
+    assert venue.posts == []
+
+
+@pytest.mark.asyncio
+async def test_invalid_position_mode_fails_before_permit_or_post(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    venue.position_mode = 2                   # one-way, not Hedge Mode
+    await add_stage2(conn, 41, "ALPHA_USDT")
+    report = await build(issue_test_permit).run_cycle()
+    assert report.status == "V40_APP_HEDGE_MODE_REQUIRED"
+    assert report.entry_permit_result == "NOT_REQUESTED"
+    assert report.order_post_may_have_occurred is False
+    assert venue.posts == []
+
+
+@pytest.mark.asyncio
+async def test_mexc_leverage_rejection_is_reconciled_once_and_fails_closed(
+    world, monkeypatch,
+):
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    await add_stage2(conn, 41, "ALPHA_USDT")
+    venue.inject("/order/create", "reject_leverage")
+    report = await build(issue_test_permit).run_cycle()
+    assert report.status == "V40_APP_OPERATOR_REVIEW_REQUIRED"
+    assert any(
+        "V40_LOGICAL_CHILD_POST_REJECTED_NO_RETRY" in event
+        for event in report.events
+    )
+    assert venue.requests.count(
+        ("POST", "/api/v1/private/order/create")
+    ) == 1                                    # never re-sent
+    assert venue.positions == {}
+    assert await conn.fetchval(
+        "SELECT count(*) FROM public.t100_v40_logical_positions WHERE state='REVIEW'"
+    ) == 1
+
+
+@pytest.mark.asyncio
+async def test_unopened_default_1x_ambiguous_post_reconciles_without_resend(
+    world, monkeypatch,
+):
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    venue.leverage = 1
+    await add_stage2(conn, 41, "ALPHA_USDT")
+    venue.inject("/order/create", "timeout_after")     # executed, ACK lost
+    report = await build(issue_test_permit).run_cycle()
+    assert report.status == "V40_APP_ENTRY_OPENED", report.events
+    assert report.order_post_may_have_occurred is True
+    assert len(venue.posts) == 3                       # 3 children, no retry
+    [position] = venue.positions.values()
+    assert position.symbol == "ALPHA_USDT"
+    assert position.leverage == 3
+    assert position.hold_vol == D("50")
+    stops = [s for s in venue.stops.values() if s["state"] == 1]
+    assert len(stops) == 3 and sum(D(str(s["vol"])) for s in stops) == D("50")
+    assert {D(str(s["stopLossPrice"])) for s in stops} == {D("175")}

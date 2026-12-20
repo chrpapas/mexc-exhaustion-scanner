@@ -162,6 +162,14 @@ class GetOnlyMexcTransport:
             max_retries=max(max_retries,int(self._retry_transient_positions_get))
         if path == "/api/v1/private/stoporder/open_orders":
             max_retries=max(max_retries,int(self._retry_transient_stops_get))
+        retryable_codes=frozenset({
+            "GUARDIAN_GET_TIMEOUT","GUARDIAN_GET_NETWORK",
+            "GUARDIAN_GET_HTTP_429","GUARDIAN_GET_HTTP_5XX",
+            "GUARDIAN_GET_HTTP_REQUEST_TIMEOUT","GUARDIAN_GET_HTTP_408",
+            "GUARDIAN_GET_API_RATE_LIMIT","GUARDIAN_GET_API_SERVER",
+        })
+        def retry_delay(code:str)->float:
+            return 3.0 if ("RATE_LIMIT" in code or "429" in code) else 1.0
         for attempt in range(max_retries+1):
             stamp = str(int(time.time() * 1000))
             signature = hmac.new(
@@ -180,9 +188,81 @@ class GetOnlyMexcTransport:
                         "Language": "en-US",
                     },
                 )
+                status_code = getattr(response, "status_code", 200)
+                if type(status_code) is int and status_code >= 400:
+                    try:
+                        error_payload = response.json()
+                    except Exception:
+                        error_payload = None
+                    if path == "/api/v1/private/position/position_mode":
+                        from app.t100_v40_guardian_get_failure_codes import (
+                            classify_mode_http_error,
+                        )
+                        raise GuardianOnceHalted(
+                            classify_mode_http_error(
+                                status_code, error_payload,
+                            )
+                        ) from None
+                    if not self._diagnostic_get_errors:
+                        raise GuardianOnceHalted(
+                            "MEXC_SIGNED_GET_TRANSPORT_FAILED"
+                        ) from None
+                    from app.t100_v40_guardian_get_failure_codes import (
+                        classify_inventory_http_error,
+                    )
+                    code = classify_inventory_http_error(
+                        status_code, error_payload,
+                    )
+                    if attempt < max_retries and code in retryable_codes:
+                        # No alert, error log or state mutation while retrying.
+                        # Freshly sign each attempt and fail closed on the
+                        # final attempt if the exchange still rejects.
+                        await asyncio.sleep(
+                            retry_delay(code) * (attempt + 1)
+                        )
+                        continue
+                    raise GuardianOnceHalted(code) from None
                 response.raise_for_status()
                 payload = response.json()
+                if (
+                    type(payload) is not dict
+                    or payload.get("success") is not True
+                    or type(payload.get("code")) is not int
+                    or payload["code"] != 0
+                ):
+                    if (
+                        type(payload) is dict
+                        and payload.get("success") is False
+                        and type(payload.get("code")) is int
+                        and payload["code"] in allow_missing_codes
+                    ):
+                        # Documented exact-origin absence only. It is a
+                        # positive venue observation, never a POST/permit.
+                        return None
+                    if path == "/api/v1/private/position/position_mode":
+                        from app.t100_v40_guardian_get_failure_codes import (
+                            classify_mode_api_rejection,
+                        )
+                        raise GuardianOnceHalted(
+                            classify_mode_api_rejection(payload)
+                        ) from None
+                    if self._diagnostic_get_errors:
+                        from app.t100_v40_guardian_get_failure_codes import (
+                            classify_inventory_get_api_rejection,
+                        )
+                        code = classify_inventory_get_api_rejection(payload)
+                        if attempt < max_retries and code in retryable_codes:
+                            await asyncio.sleep(
+                                retry_delay(code) * (attempt + 1)
+                            )
+                            continue
+                        raise GuardianOnceHalted(code) from None
+                    raise GuardianOnceHalted(
+                        "MEXC_SIGNED_GET_EXPLICITLY_REJECTED"
+                    ) from None
                 break
+            except GuardianOnceHalted:
+                raise
             except Exception as error:
                 if path == "/api/v1/private/position/position_mode":
                     from app.t100_v40_guardian_get_failure_codes import (
@@ -196,53 +276,16 @@ class GetOnlyMexcTransport:
                         classify_inventory_get_transport_failure,
                     )
                     code = classify_inventory_get_transport_failure(error)
-                    if (
-                        attempt<max_retries
-                        and code in (
-                            "GUARDIAN_GET_TIMEOUT",
-                            "GUARDIAN_GET_NETWORK",
-                            "GUARDIAN_GET_HTTP_429",
-                            "GUARDIAN_GET_HTTP_5XX",
-                        )
-                    ):
+                    if attempt < max_retries and code in retryable_codes:
                         # No alert, error log or state mutation while retrying.
-                        # Freshly sign each attempt and fail closed on
-                        # attempt max_retries+1 if the transport still fails.
+                        # Freshly sign each attempt and fail closed on the
+                        # final attempt if the transport still fails.
                         await asyncio.sleep(
-                            (3.0 if code=="GUARDIAN_GET_HTTP_429" else 1.0)
-                            * (attempt+1)
+                            retry_delay(code) * (attempt + 1)
                         )
                         continue
                     raise GuardianOnceHalted(code) from None
                 raise GuardianOnceHalted("MEXC_SIGNED_GET_TRANSPORT_FAILED") from None
-        if (type(payload) is not dict or
-                payload.get("success") is not True or
-                type(payload.get("code")) is not int or
-                payload["code"] != 0):
-            if (
-                type(payload) is dict
-                and payload.get("success") is False
-                and type(payload.get("code")) is int
-                and payload["code"] in allow_missing_codes
-            ):
-                # Documented exact-origin absence only. It is a positive
-                # venue observation, never a POST/retry/release permit.
-                return None
-            if path == "/api/v1/private/position/position_mode":
-                from app.t100_v40_guardian_get_failure_codes import (
-                    classify_mode_api_rejection,
-                )
-                raise GuardianOnceHalted(
-                    classify_mode_api_rejection(payload)
-                ) from None
-            if self._diagnostic_get_errors:
-                from app.t100_v40_guardian_get_failure_codes import (
-                    classify_inventory_get_api_rejection,
-                )
-                raise GuardianOnceHalted(
-                    classify_inventory_get_api_rejection(payload)
-                ) from None
-            raise GuardianOnceHalted("MEXC_SIGNED_GET_EXPLICITLY_REJECTED")
         return payload
 
 

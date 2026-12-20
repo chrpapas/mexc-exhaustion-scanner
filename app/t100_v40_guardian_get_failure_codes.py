@@ -17,6 +17,10 @@ _CODES = frozenset({
     "POSITION_MODE_HTTP_5XX",
     "POSITION_MODE_HTTP_OTHER",
     "POSITION_MODE_HTTP_CLIENT",
+    "POSITION_MODE_HTTP_400",
+    "POSITION_MODE_HTTP_404",
+    "POSITION_MODE_HTTP_409",
+    "POSITION_MODE_HTTP_422",
     "POSITION_MODE_HTTP_REQUEST_TIMEOUT",
     "POSITION_MODE_TIMEOUT",
     "POSITION_MODE_NETWORK",
@@ -29,6 +33,22 @@ _CODES = frozenset({
 })
 
 
+def _http_status_reason(status: int) -> str:
+    if status == 401:
+        return "HTTP_401"
+    if status == 403:
+        return "HTTP_403"
+    if status == 408:
+        return "HTTP_REQUEST_TIMEOUT"
+    if status == 429:
+        return "HTTP_429"
+    if status in (400, 404, 409, 422):
+        return "HTTP_" + str(status)
+    if 500 <= status <= 599:
+        return "HTTP_5XX"
+    return "HTTP_OTHER"
+
+
 def classify_mode_transport_failure(error: Exception) -> str:
     """Status/exception *type* only; never print or preserve exception text.
 
@@ -39,20 +59,9 @@ def classify_mode_transport_failure(error: Exception) -> str:
     if isinstance(error, httpx.TimeoutException):
         return "POSITION_MODE_TIMEOUT"
     if isinstance(error, httpx.HTTPStatusError):
-        status = error.response.status_code
-        if status == 401:
-            return "POSITION_MODE_HTTP_401"
-        if status == 403:
-            return "POSITION_MODE_HTTP_403"
-        if status == 408:
-            return "POSITION_MODE_HTTP_REQUEST_TIMEOUT"
-        if status in (400, 404, 409, 422):
-            return "POSITION_MODE_HTTP_CLIENT"
-        if status == 429:
-            return "POSITION_MODE_HTTP_429"
-        if 500 <= status <= 599:
-            return "POSITION_MODE_HTTP_5XX"
-        return "POSITION_MODE_HTTP_OTHER"
+        return "POSITION_MODE_" + _http_status_reason(
+            error.response.status_code
+        )
     if isinstance(error, httpx.TransportError):
         return "POSITION_MODE_NETWORK"
     return "POSITION_MODE_TRANSPORT_OTHER"
@@ -71,6 +80,20 @@ def classify_mode_api_rejection(payload: object) -> str:
         if code in (500, 501, 604, 801):
             return "POSITION_MODE_API_SERVER"
     return "POSITION_MODE_API_REJECTION"
+
+
+def _nonzero_api_code(payload: object) -> int | None:
+    if type(payload) is not dict or payload.get("success") is not False:
+        return None
+    code = payload.get("code")
+    return code if type(code) is int and code != 0 else None
+
+
+def classify_mode_http_error(status: int, payload: object) -> str:
+    """Classify a non-2xx signed GET using only fixed status/API classes."""
+    if _nonzero_api_code(payload) is not None:
+        return classify_mode_api_rejection(payload)
+    return "POSITION_MODE_" + _http_status_reason(status)
 
 
 def safe_wrapped_mode_reason(error: Exception) -> str | None:
@@ -99,7 +122,8 @@ SAFE_GUARDIAN_MODE_HALTS = frozenset(
 # headers, free-form exception strings, SQL values or MEXC account identifiers.
 _GENERIC_GET_SUFFIXES=frozenset({
     "HTTP_401","HTTP_403","HTTP_408","HTTP_429","HTTP_5XX","HTTP_OTHER",
-    "HTTP_CLIENT","HTTP_REQUEST_TIMEOUT",
+    "HTTP_CLIENT","HTTP_400","HTTP_404","HTTP_409","HTTP_422",
+    "HTTP_REQUEST_TIMEOUT",
     "TIMEOUT","NETWORK","TRANSPORT_OTHER",
     "API_RATE_LIMIT","API_AUTH","API_PERMISSION","API_SERVER","API_REJECTION",
 })
@@ -120,6 +144,13 @@ def classify_inventory_get_api_rejection(payload: object) -> str:
     return "GUARDIAN_GET_"+reason if reason in _GENERIC_GET_SUFFIXES else (
         "GUARDIAN_GET_API_REJECTION"
     )
+
+
+def classify_inventory_http_error(status: int, payload: object) -> str:
+    """Classify a non-2xx inventory signed GET using fixed classes only."""
+    if _nonzero_api_code(payload) is not None:
+        return classify_inventory_get_api_rejection(payload)
+    return "GUARDIAN_GET_" + _http_status_reason(status)
 
 
 def safe_inventory_exception_category(error: BaseException) -> str:

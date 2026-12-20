@@ -1,6 +1,8 @@
 import pytest
 
-from app.t100_v40_guardian_operational_recovery import operational_recovery_status
+from app.t100_v40_guardian_operational_recovery import (
+    is_transient_exchange_connectivity, operational_recovery_status,
+)
 
 
 @pytest.mark.parametrize("detail,expected", [
@@ -35,6 +37,36 @@ def test_healthy_is_not_latch_clearance(latched, pending, expected):
         observer_detail="V40_GUARDIAN_FLAT_ACCOUNT_DOUBLE_GET_STANDBY_NONAUTHORIZING",
         healthy=True, critical_latched=latched, pending_count=pending,
     ) == expected
+
+
+@pytest.mark.parametrize("detail", [
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_429_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_5XX_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_REQUEST_TIMEOUT_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_TIMEOUT_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_NETWORK_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_API_RATE_LIMIT_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_API_SERVER_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_HTTP_429_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_API_RATE_LIMIT_HALT",
+])
+def test_transient_exchange_classes_are_recognized(detail):
+    assert is_transient_exchange_connectivity(detail) is True
+
+
+@pytest.mark.parametrize("detail", [
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_400_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_404_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_OTHER_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_API_AUTH_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_API_PERMISSION_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_SCHEMA_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_HTTP_403_HALT",
+    "V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT",
+    "unknown",
+])
+def test_safety_and_unclassified_classes_are_not_transient(detail):
+    assert is_transient_exchange_connectivity(detail) is False
 
 
 def test_invalid_evidence_fails_closed():

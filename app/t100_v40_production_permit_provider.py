@@ -26,12 +26,19 @@ from typing import Any, Callable, Mapping
 
 from app.t100_live_authorization import (
     LiveAuthorizationHalted,
+    OWNER_RISK_ACCEPTANCE_FIELDS,
+    OWNER_RISK_ACCEPTANCE_STATEMENT,
     V40FourSlotEmergencyRecoveryEvidence,
     V40FourSlotManagementEvidence,
     V40FourSlotReleaseEvidence,
+    V40OwnerAuthorizedEntryEvidence,
+    V40OwnerAuthorizedManagementEvidence,
     issue_v40_four_slot_emergency_recovery_permit,
     issue_v40_four_slot_management_permit,
     issue_v40_four_slot_portfolio_permit,
+    issue_v40_owner_authorized_management_permit,
+    issue_v40_owner_authorized_portfolio_permit,
+    owner_authorized_full_live,
 )
 from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_role_preflight import TARGET_ROLE
@@ -78,6 +85,7 @@ class V40ReleaseArtifactReview:
     verified: bool = False
     failures: tuple[str, ...] = ()
     live_authorization: bool = False
+    owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -85,6 +93,57 @@ def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(result) != len(pairs):
         raise V40ReleaseArtifactHalted("duplicate_json_keys")
     return result
+
+
+def _owner_risk_accepted_fields(
+    acceptance: Any, evidence: Mapping[str, Any], *,
+    issued: int, expires: int, now: float,
+) -> frozenset[str]:
+    """Validate the explicit account-owner risk acceptance.
+
+    The object is deliberately strict: an exact owner, a timestamp inside the
+    artifact window, a fixed statement, and a unique list drawn only from the
+    six waivable pre-trade attestations. Every listed field must actually be
+    false in the artifact, so the acceptance cannot be used as a blanket
+    override or to relabel a true attestation.
+    """
+    if type(acceptance) is not dict or set(acceptance) != {
+        "accepted_by", "accepted_at", "accepted_unverified_fields", "statement",
+    }:
+        raise V40ReleaseArtifactHalted("artifact_owner_risk_acceptance_invalid")
+    if acceptance["accepted_by"] != "ACCOUNT_OWNER":
+        raise V40ReleaseArtifactHalted("artifact_owner_risk_acceptance_invalid")
+    accepted_at = acceptance["accepted_at"]
+    if (
+        type(accepted_at) is not int
+        or not issued <= accepted_at <= expires
+        or accepted_at > now
+    ):
+        raise V40ReleaseArtifactHalted(
+            "artifact_owner_risk_acceptance_window_invalid"
+        )
+    fields = acceptance["accepted_unverified_fields"]
+    if (
+        type(fields) is not list
+        or any(
+            type(field) is not str
+            or field not in OWNER_RISK_ACCEPTANCE_FIELDS
+            for field in fields
+        )
+        or len(set(fields)) != len(fields)
+    ):
+        raise V40ReleaseArtifactHalted(
+            "artifact_owner_risk_acceptance_fields_invalid"
+        )
+    if acceptance["statement"] != OWNER_RISK_ACCEPTANCE_STATEMENT:
+        raise V40ReleaseArtifactHalted(
+            "artifact_owner_risk_acceptance_statement_invalid"
+        )
+    if any(evidence.get(field) is not False for field in fields):
+        raise V40ReleaseArtifactHalted(
+            "artifact_owner_risk_acceptance_field_not_unverified"
+        )
+    return frozenset(fields)
 
 
 def load_release_artifact(
@@ -127,14 +186,19 @@ def load_release_artifact(
         document = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
     except Exception:
         raise V40ReleaseArtifactHalted("artifact_json_invalid") from None
+    if type(document) is not dict or "schema" not in document:
+        raise V40ReleaseArtifactHalted("artifact_schema_invalid")
+    schema = document["schema"]
+    if schema not in (EVIDENCE_SCHEMA,VALIDATION_SCHEMA):
+        raise V40ReleaseArtifactHalted("artifact_schema_version_invalid")
     required = {
         "schema", "code_revision", "account_scope_sha256", "account_uid_sha256",
         "issued_at", "expires_at", "evidence",
     }
-    if type(document) is not dict or set(document) != required:
+    if schema == VALIDATION_SCHEMA:
+        required.add("owner_risk_acceptance")
+    if set(document) != required:
         raise V40ReleaseArtifactHalted("artifact_schema_invalid")
-    if document["schema"] not in (EVIDENCE_SCHEMA,VALIDATION_SCHEMA):
-        raise V40ReleaseArtifactHalted("artifact_schema_version_invalid")
     runtime_commit = env.get("RENDER_GIT_COMMIT") or env.get("T100_V40_CODE_REVISION")
     if (
         type(runtime_commit) is not str
@@ -183,7 +247,8 @@ def load_release_artifact(
     converted={**evidence,
         "modeled_sl75_stress_collateral_surplus_usdt": surplus,
     }
-    if document["schema"]==VALIDATION_SCHEMA:
+    accepted = frozenset()
+    if schema==VALIDATION_SCHEMA:
         try:
             gross_limit=D(str(evidence["max_portfolio_gross_after_entry_usdt"]))
         except (InvalidOperation,ValueError,KeyError):
@@ -193,7 +258,14 @@ def load_release_artifact(
         if not gross_limit.is_finite() or gross_limit<=0:
             raise V40ReleaseArtifactHalted("artifact_validation_scope_invalid")
         converted["max_portfolio_gross_after_entry_usdt"]=gross_limit
-    return {**document, "evidence": converted}
+        accepted = _owner_risk_accepted_fields(
+            document["owner_risk_acceptance"], evidence,
+            issued=issued, expires=expires, now=now,
+        )
+    return {
+        **document, "evidence": converted,
+        "owner_risk_accepted_unverified_fields": accepted,
+    }
 
 
 def review_release_artifact(
@@ -213,19 +285,23 @@ def review_release_artifact(
         )
     validation=artifact["schema"]==VALIDATION_SCHEMA
     evidence=artifact["evidence"]
-    deferred=(
-        frozenset({
+    accepted=(
+        artifact.get("owner_risk_accepted_unverified_fields", frozenset())
+        if validation else frozenset()
+    )
+    deferred=frozenset()
+    if (
+        validation
+        and evidence["supervised_first_full_portfolio_validation"] is True
+        and evidence["operator_authorized_exact_full_portfolio_trial"] is True
+    ):
+        deferred=frozenset({
             "exact_native_market_stop_lifecycle_verified",
             "live_liquidation_survival_through_sl75_verified",
             "per_position_trailing_and_delayed_exit_verified",
             "stop_amendment_terminal_reconciliation_verified",
             "four_slot_positive_close_and_funding_reconciliation_verified",
-        })
-        if validation
-        and evidence["supervised_first_full_portfolio_validation"] is True
-        and evidence["operator_authorized_exact_full_portfolio_trial"] is True
-        else frozenset()
-    )
+        }) | accepted
     if for_emergency_recovery and validation and deferred:
         # A REVIEW close is the action that may establish recovery. Requiring
         # the completed-recovery attestation here would be circular; every
@@ -239,7 +315,8 @@ def review_release_artifact(
     )
     if validation:
         failures += tuple(
-            name for name in _VALIDATION_FIELDS if evidence[name] is not True
+            name for name in _VALIDATION_FIELDS
+            if name not in deferred and evidence[name] is not True
         )
         approved=evidence.get("approved_signal_ids")
         max_slots=evidence.get("max_open_positions")
@@ -252,6 +329,8 @@ def review_release_artifact(
             failures += ("approved_signal_ids","max_open_positions")
     return V40ReleaseArtifactReview(
         (
+            "V40_SUPERVISED_VALIDATION_ARTIFACT_VALID_OWNER_RISK_ACCEPTED_NONAUTHORIZING"
+            if validation and not failures and accepted else
             "V40_SUPERVISED_VALIDATION_ARTIFACT_VALID_NONAUTHORIZING"
             if validation and not failures else
             "V40_SUPERVISED_VALIDATION_ARTIFACT_INCOMPLETE"
@@ -260,6 +339,7 @@ def review_release_artifact(
             else "V40_RELEASE_ARTIFACT_EVIDENCE_INCOMPLETE"
         ),
         verified=not failures, failures=failures,
+        owner_risk_accepted_unverified_fields=accepted,
     )
 
 
@@ -281,6 +361,8 @@ class V40ProductionPermitProvider:
         self.key_permission_reader = key_permission_reader or read_v40_key_permissions_signed_get
         self.last_status = "V40_PRODUCTION_PERMIT_NOT_REQUESTED"
         self.last_failures: tuple[str, ...] = ()
+        self.last_owner_risk_accepted_unverified_fields: frozenset[str] = frozenset()
+        self.last_owner_authorized_full_live = False
 
     def _fail(self, status: str, *failures: str) -> None:
         self.last_status = status
@@ -327,6 +409,97 @@ class V40ProductionPermitProvider:
         count = row["open_count"]
         return count if type(count) is int and 1 <= count <= 4 else 0
 
+    async def _owner_authorized_call(
+        self, signal_id: int, symbol: str, *, management: bool,
+        exchange_leverage_plan: Any,
+        projected_open_position_count_after_entry: int | None,
+        account_ownership_verified: bool,
+        legacy_recovery_verified: bool,
+        current_contract_lots_ticks_and_liquidity_verified: bool,
+    ) -> Any:
+        """Issue a full-live permit from current runtime evidence only.
+
+        No pre-release artifact or independent attestation is consulted. All
+        runtime checks, live operator controls, caps, occupancy bounds and the
+        exact frozen CROSS leverage plan remain mandatory.
+        """
+        self.last_owner_authorized_full_live = True
+        self.last_owner_risk_accepted_unverified_fields = frozenset()
+        try:
+            controls = portfolio_execution_controls(self.env)
+        except (TypeError, ValueError):
+            self._fail("V40_OWNER_AUTHORIZED_CONTROLS_INVALID")
+            return None
+        try:
+            guardian_ok, key_ok = await self._current_evidence()
+        except Exception:
+            self._fail("V40_PRODUCTION_PERMIT_CURRENT_EVIDENCE_UNAVAILABLE")
+            return None
+        try:
+            if management:
+                open_count = await self._open_logical(signal_id, symbol)
+                evidence = V40OwnerAuthorizedManagementEvidence(
+                    full_account_signed_get_ownership_verified=(
+                        account_ownership_verified is True
+                    ),
+                    fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
+                    current_exchange_api_key_trade_scope_verified=key_ok,
+                    recovered_four_slot_immutable_journal_and_fence_verified=(
+                        legacy_recovery_verified is True
+                    ),
+                    logical_position_and_signal_verified=open_count > 0,
+                    risk_reducing_management_only_verified=True,
+                    observed_open_position_count=open_count,
+                    owner_authorized_full_live=True,
+                )
+                self.last_failures = evidence.failures()
+                permit = issue_v40_owner_authorized_management_permit(
+                    controls, evidence, signal_id=signal_id, symbol=symbol,
+                )
+            else:
+                evidence = V40OwnerAuthorizedEntryEvidence(
+                    full_account_signed_get_ownership_verified=(
+                        account_ownership_verified is True
+                    ),
+                    fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
+                    current_exchange_api_key_trade_scope_verified=key_ok,
+                    recovered_four_slot_immutable_journal_and_fence_verified=(
+                        legacy_recovery_verified is True
+                    ),
+                    current_contract_lots_ticks_and_liquidity_verified=(
+                        current_contract_lots_ticks_and_liquidity_verified is True
+                    ),
+                    owner_authorized_full_live=True,
+                    projected_open_position_count_after_entry=(
+                        projected_open_position_count_after_entry
+                    ),
+                    exchange_leverage_plan=exchange_leverage_plan,
+                )
+                self.last_failures = evidence.failures()
+                permit = issue_v40_owner_authorized_portfolio_permit(
+                    controls, evidence, signal_id=signal_id, symbol=symbol,
+                )
+        except LiveAuthorizationHalted as error:
+            self.last_status = "V40_OWNER_AUTHORIZED_FULL_LIVE_NOT_AUTHORIZED"
+            self.last_owner_authorized_full_live = False
+            code = str(error)
+            if re.fullmatch(r"[A-Za-z0-9_:,\-]{1,900}", code):
+                self.last_failures = tuple(
+                    dict.fromkeys((*self.last_failures, code))
+                )
+            return None
+        except (AttributeError, TypeError, ValueError):
+            self.last_owner_authorized_full_live = False
+            self._fail("V40_OWNER_AUTHORIZED_CONTEXT_OR_SQL_INVALID")
+            return None
+        self.last_status = (
+            "V40_OWNER_AUTHORIZED_FULL_LIVE_MANAGEMENT_PERMIT_ISSUED"
+            if management else
+            "V40_OWNER_AUTHORIZED_FULL_LIVE_ENTRY_PERMIT_ISSUED"
+        )
+        self.last_failures = ()
+        return permit
+
     async def __call__(
         self, signal_id: int, symbol: str, *, management: bool = False,
         exchange_leverage_plan: Any = None,
@@ -337,9 +510,24 @@ class V40ProductionPermitProvider:
     ) -> Any:
         self.last_status = "V40_PRODUCTION_PERMIT_NOT_AUTHORIZED"
         self.last_failures = ()
+        self.last_owner_risk_accepted_unverified_fields = frozenset()
+        self.last_owner_authorized_full_live = False
         if type(management) is not bool:
             self._fail("V40_PRODUCTION_PERMIT_CONTEXT_OR_SQL_INVALID")
             return None
+        if owner_authorized_full_live(self.env):
+            return await self._owner_authorized_call(
+                signal_id, symbol, management=management,
+                exchange_leverage_plan=exchange_leverage_plan,
+                projected_open_position_count_after_entry=(
+                    projected_open_position_count_after_entry
+                ),
+                account_ownership_verified=account_ownership_verified,
+                legacy_recovery_verified=legacy_recovery_verified,
+                current_contract_lots_ticks_and_liquidity_verified=(
+                    current_contract_lots_ticks_and_liquidity_verified
+                ),
+            )
         try:
             controls = portfolio_execution_controls(self.env)
             artifact = load_release_artifact(
@@ -359,6 +547,7 @@ class V40ProductionPermitProvider:
             return None
         static = artifact["evidence"]
         validation=artifact["schema"]==VALIDATION_SCHEMA
+        accepted = frozenset()
         if validation:
             review=review_release_artifact(
                 self.env,clock_s=self.clock_s,
@@ -370,6 +559,8 @@ class V40ProductionPermitProvider:
                     *review.failures,
                 )
                 return None
+            accepted = review.owner_risk_accepted_unverified_fields
+            self.last_owner_risk_accepted_unverified_fields = accepted
             if signal_id not in static["approved_signal_ids"]:
                 self._fail(
                     "V40_SUPERVISED_VALIDATION_SIGNAL_NOT_APPROVED",
@@ -414,6 +605,7 @@ class V40ProductionPermitProvider:
             operator_authorized_exact_full_portfolio_trial=(
                 static["operator_authorized_exact_full_portfolio_trial"]
             ),
+            owner_risk_accepted_unverified_fields=accepted,
         )
         try:
             if management:
@@ -490,13 +682,79 @@ class V40ProductionPermitProvider:
         except (AttributeError, TypeError, ValueError):
             self._fail("V40_PRODUCTION_PERMIT_CONTEXT_OR_SQL_INVALID")
             return None
+        if validation and management:
+            self.last_status = (
+                "V40_SUPERVISED_VALIDATION_MANAGEMENT_PERMIT_ISSUED_OWNER_RISK_ACCEPTED"
+                if accepted else
+                "V40_SUPERVISED_VALIDATION_MANAGEMENT_PERMIT_ISSUED"
+            )
+        elif validation:
+            self.last_status = (
+                "V40_SUPERVISED_VALIDATION_ENTRY_PERMIT_ISSUED_OWNER_RISK_ACCEPTED"
+                if accepted else
+                "V40_SUPERVISED_VALIDATION_ENTRY_PERMIT_ISSUED"
+            )
+        else:
+            self.last_status = (
+                "V40_PRODUCTION_MANAGEMENT_PERMIT_ISSUED" if management
+                else "V40_PRODUCTION_ENTRY_PERMIT_ISSUED"
+            )
+        self.last_failures = ()
+        return permit
+
+    async def _owner_authorized_emergency_recovery_permit(
+        self, signal_id: int, symbol: str, *,
+        account_ownership_verified: bool,
+        legacy_recovery_verified: bool,
+        emergency_recovery_target_and_approval_verified: bool,
+    ) -> Any:
+        self.last_owner_authorized_full_live = True
+        try:
+            controls = portfolio_execution_controls(self.env)
+        except (TypeError, ValueError):
+            self._fail("V40_OWNER_AUTHORIZED_CONTROLS_INVALID")
+            return None
+        try:
+            guardian_ok, key_ok = await self._current_evidence()
+        except Exception:
+            self._fail("V40_EMERGENCY_RECOVERY_CURRENT_EVIDENCE_UNAVAILABLE")
+            return None
+        evidence = V40FourSlotEmergencyRecoveryEvidence(
+            full_account_signed_get_ownership_verified=(
+                account_ownership_verified is True
+            ),
+            fresh_guardian_unlatched_and_outbox_clear=guardian_ok,
+            recovered_four_slot_immutable_journal_and_fence_verified=(
+                legacy_recovery_verified is True
+            ),
+            current_exchange_api_key_trade_scope_verified=key_ok,
+            operator_authorized_exact_full_portfolio_trial=True,
+            emergency_recovery_target_and_approval_verified=(
+                emergency_recovery_target_and_approval_verified is True
+            ),
+            risk_reducing_management_only_verified=True,
+            supervised_first_full_portfolio_validation=True,
+        )
+        try:
+            permit = issue_v40_four_slot_emergency_recovery_permit(
+                controls, evidence, signal_id=signal_id, symbol=symbol,
+                owner_authorized_full_live=True,
+            )
+        except LiveAuthorizationHalted as error:
+            self.last_status = (
+                "V40_OWNER_AUTHORIZED_FULL_LIVE_EMERGENCY_RECOVERY_NOT_AUTHORIZED"
+            )
+            self.last_owner_authorized_full_live = False
+            code = str(error)
+            if re.fullmatch(r"[A-Za-z0-9_:,\-]{1,900}", code):
+                self.last_failures = tuple(dict.fromkeys((*self.last_failures, code)))
+            return None
+        except (AttributeError, TypeError, ValueError):
+            self.last_owner_authorized_full_live = False
+            self._fail("V40_EMERGENCY_RECOVERY_CONTEXT_OR_SQL_INVALID")
+            return None
         self.last_status = (
-            "V40_SUPERVISED_VALIDATION_MANAGEMENT_PERMIT_ISSUED"
-            if validation and management else
-            "V40_SUPERVISED_VALIDATION_ENTRY_PERMIT_ISSUED"
-            if validation else
-            "V40_PRODUCTION_MANAGEMENT_PERMIT_ISSUED" if management
-            else "V40_PRODUCTION_ENTRY_PERMIT_ISSUED"
+            "V40_OWNER_AUTHORIZED_FULL_LIVE_EMERGENCY_RECOVERY_PERMIT_ISSUED"
         )
         self.last_failures = ()
         return permit
@@ -517,6 +775,17 @@ class V40ProductionPermitProvider:
         """
         self.last_status = "V40_EMERGENCY_RECOVERY_PERMIT_NOT_AUTHORIZED"
         self.last_failures = ()
+        self.last_owner_risk_accepted_unverified_fields = frozenset()
+        self.last_owner_authorized_full_live = False
+        if owner_authorized_full_live(self.env):
+            return await self._owner_authorized_emergency_recovery_permit(
+                signal_id, symbol,
+                account_ownership_verified=account_ownership_verified,
+                legacy_recovery_verified=legacy_recovery_verified,
+                emergency_recovery_target_and_approval_verified=(
+                    emergency_recovery_target_and_approval_verified
+                ),
+            )
         try:
             controls = portfolio_execution_controls(self.env)
             artifact = load_release_artifact(
@@ -545,6 +814,9 @@ class V40ProductionPermitProvider:
                 "V40_SUPERVISED_VALIDATION_REVIEW_INCOMPLETE", *review.failures,
             )
             return None
+        self.last_owner_risk_accepted_unverified_fields = (
+            review.owner_risk_accepted_unverified_fields
+        )
         static = artifact["evidence"]
         evidence = V40FourSlotEmergencyRecoveryEvidence(
             full_account_signed_get_ownership_verified=account_ownership_verified is True,
