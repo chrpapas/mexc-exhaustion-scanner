@@ -30,6 +30,43 @@ UID_PIN_KEY = "T100_V40_ACCOUNT_UID_SHA256"
 STATUS_BOUND = "V40_ACCOUNT_UID_MATCHES_PIN_NONAUTHORIZING"
 _UID_RETRY_DELAYS = (0.5, 1.0)
 _UID_RETRY_HTTP = frozenset((408, 429, 500, 502, 503, 504))
+_TIMESTAMP_ERROR = 700003
+_MAX_CLOCK_OFFSET_MS = 60_000
+_MAX_TIME_RTT_MS = 2_000
+
+
+def _error_code(response: httpx.Response) -> int | None:
+    """Extract only a bounded numeric code; never log the remote body."""
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    code = body.get("code") if type(body) is dict else None
+    if type(code) is int and -9999999 <= code <= 9999999:
+        return code
+    if type(code) is str and re.fullmatch(r"-?[0-9]{1,7}", code):
+        return int(code)
+    return None
+
+
+async def _server_clock_offset(client: httpx.AsyncClient) -> int | None:
+    """One unsigned, same-host time GET; bounded offset and round-trip."""
+    start = int(time.time() * 1000)
+    started = time.monotonic()
+    try:
+        response = await client.get("/api/v3/time", timeout=2.0)
+        response.raise_for_status()
+        body = response.json()
+    except Exception:
+        return None
+    elapsed = (time.monotonic() - started) * 1000
+    end = int(time.time() * 1000)
+    server = body.get("serverTime") if type(body) is dict else None
+    if (type(server) is not int or server <= 0 or elapsed < 0
+            or elapsed > _MAX_TIME_RTT_MS or abs((end - start) - elapsed) > 250):
+        return None
+    offset = server - ((start + end) // 2)
+    return offset if abs(offset) <= _MAX_CLOCK_OFFSET_MS else None
 
 
 @dataclass(frozen=True)
@@ -58,7 +95,8 @@ async def read_v40_account_uid_binding(
     """Signed GET; optional bounded transport retries before a cycle starts.
 
     A matching fresh response is required. Never retry a UID mismatch, invalid
-    response, credential/configuration error, or non-transient HTTP status.
+    response, credential/configuration error, or unclassified HTTP rejection.
+    Only documented HTTP 400 timestamp rejection can trigger a time sync.
     Existing callers retain one attempt unless explicitly opting in.
     """
     def fail(status: str) -> V40AccountUidBinding:
@@ -83,11 +121,12 @@ async def read_v40_account_uid_binding(
             follow_redirects=False, timeout=httpx.Timeout(6.0),
         )
     delays = _UID_RETRY_DELAYS if retry_transient is True else ()
+    clock_offset_ms = 0
     try:
         if str(client.base_url).rstrip("/") != "https://api.mexc.com":
             return fail("V40_ACCOUNT_UID_HOST_UNPINNED")
         for attempt in range(len(delays) + 1):
-            timestamp = int(time.time() * 1000) if now_ms is None else now_ms
+            timestamp = int(time.time() * 1000) + clock_offset_ms if now_ms is None else now_ms
             if type(timestamp) is not int or timestamp <= 0:
                 return fail("V40_ACCOUNT_UID_CLOCK_INVALID")
             # Re-sign each attempt; never reuse a stale real timestamp.
@@ -97,6 +136,8 @@ async def read_v40_account_uid_binding(
             ).hexdigest()
             retryable = False
             http_status: int | None = None
+            mexc_error_code: int | None = None
+            clock_sync = False
             try:
                 response = await client.get(
                     PATH + "?" + unsigned + "&signature=" + signature,
@@ -106,8 +147,13 @@ async def read_v40_account_uid_binding(
                 payload = response.json()
             except httpx.HTTPStatusError as exc:
                 http_status = exc.response.status_code
+                mexc_error_code = _error_code(exc.response)
                 retryable = http_status in _UID_RETRY_HTTP
                 detail = "TRANSIENT_HTTP" if retryable else "HTTP_REJECTED"
+                if http_status == 400 and mexc_error_code == _TIMESTAMP_ERROR:
+                    detail = "TIMESTAMP_REJECTED"
+                    retryable = now_ms is None
+                    clock_sync = retryable
             except (httpx.TimeoutException, httpx.NetworkError,
                     httpx.RemoteProtocolError):
                 retryable = True
@@ -118,11 +164,19 @@ async def read_v40_account_uid_binding(
                 break
             # Fixed codes and numeric HTTP status only; no URLs, headers, bodies or UID.
             will_retry = retryable and attempt < len(delays)
+            if will_retry and clock_sync:
+                offset = await _server_clock_offset(client)
+                if offset is None:
+                    will_retry = False
+                    detail = "TIMESTAMP_SYNC_UNAVAILABLE"
+                else:
+                    clock_offset_ms = offset
             print(json.dumps({
                 "status": "V40_ACCOUNT_UID_READ_FAILURE",
                 "attempt": attempt + 1, "reason": detail,
                 "retrying": will_retry,
                 "http_status": http_status,
+                "mexc_error_code": mexc_error_code,
             }, sort_keys=True), flush=True)
             if not will_retry:
                 return fail("V40_ACCOUNT_UID_GET_UNAVAILABLE")
