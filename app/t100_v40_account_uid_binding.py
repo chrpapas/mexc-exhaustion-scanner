@@ -29,7 +29,7 @@ PATH = "/api/v3/uid"
 UID_PIN_KEY = "T100_V40_ACCOUNT_UID_SHA256"
 STATUS_BOUND = "V40_ACCOUNT_UID_MATCHES_PIN_NONAUTHORIZING"
 _UID_RETRY_DELAYS = (0.5, 1.0)
-_UID_RETRY_HTTP = frozenset((429, 500, 502, 503, 504))
+_UID_RETRY_HTTP = frozenset((408, 429, 500, 502, 503, 504))
 
 
 @dataclass(frozen=True)
@@ -96,6 +96,7 @@ async def read_v40_account_uid_binding(
                 secret.encode("utf-8"), unsigned.encode("utf-8"), hashlib.sha256,
             ).hexdigest()
             retryable = False
+            http_status: int | None = None
             try:
                 response = await client.get(
                     PATH + "?" + unsigned + "&signature=" + signature,
@@ -104,7 +105,8 @@ async def read_v40_account_uid_binding(
                 response.raise_for_status()
                 payload = response.json()
             except httpx.HTTPStatusError as exc:
-                retryable = exc.response.status_code in _UID_RETRY_HTTP
+                http_status = exc.response.status_code
+                retryable = http_status in _UID_RETRY_HTTP
                 detail = "TRANSIENT_HTTP" if retryable else "HTTP_REJECTED"
             except (httpx.TimeoutException, httpx.NetworkError,
                     httpx.RemoteProtocolError):
@@ -114,12 +116,13 @@ async def read_v40_account_uid_binding(
                 detail = "RESPONSE_OR_REQUEST_INVALID"
             else:
                 break
-            # Fixed codes only; no request URLs, headers, bodies or UID.
+            # Fixed codes and numeric HTTP status only; no URLs, headers, bodies or UID.
             will_retry = retryable and attempt < len(delays)
             print(json.dumps({
                 "status": "V40_ACCOUNT_UID_READ_FAILURE",
                 "attempt": attempt + 1, "reason": detail,
                 "retrying": will_retry,
+                "http_status": http_status,
             }, sort_keys=True), flush=True)
             if not will_retry:
                 return fail("V40_ACCOUNT_UID_GET_UNAVAILABLE")

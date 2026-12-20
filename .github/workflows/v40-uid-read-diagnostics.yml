@@ -1,0 +1,23 @@
+name: V40 UID read diagnostics (offline)
+on:
+  pull_request:
+    paths:
+      - "app/t100_v40_account_uid_binding.py"
+      - "tests/test_t100_v40_account_uid_binding.py"
+      - ".github/workflows/v40-uid-read-diagnostics.yml"
+  push:
+    branches:
+      - "fix/v40-uid-read-diagnostics-*"
+permissions:
+  contents: read
+jobs:
+  uid-read-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q tests/test_t100_v40_account_uid_binding.py
