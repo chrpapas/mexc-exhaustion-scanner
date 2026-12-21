@@ -35,6 +35,8 @@ from app.t100_live_v40_stage2_source import (
 )
 from app.t100_v40_admission import VOL_SKIP_THRESHOLD
 from app.t100_v40_discord_events import stage2_notice,send_v40_notice,webhook_from_env
+from app.t100_live_ops_notifier import OpsNotice
+from app.t100_v40_notification_routing import SIGNALS, ERRORS, public_signal_notice, send_routed
 
 LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +70,7 @@ class V40ObservedSignal:
     tier: str
     p2_at: datetime
     pre24_vol_pct: float
+    reference_price: float | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +168,7 @@ async def inspect_new_v40_stage2(
                             tier=candidate.tier,
                             p2_at=signal["p2_at"],
                             pre24_vol_pct=candidate.pre24_vol_pct,
+                            reference_price=candidate.entry_reference_price,
                         ))
                 return V40ShadowBatch(
                     "V40_SHADOW_FRESH_STAGE2_CAUSAL_VOL30_AUDIT_NONAUTHORIZING",
@@ -243,6 +247,37 @@ class V40Stage2RenderScanner(T100Scanner):
         # Deliberately no old T100_200 portfolio/report side effects.
         return None
 
+    async def _scanner_incident(self, scope: str, failed: bool) -> None:
+        """Only fixed categories, one notice per outage and a recovery notice."""
+        active = getattr(self, "_notification_incidents", set())
+        self._notification_incidents = active
+        if failed == (scope in active):
+            return
+        if failed:
+            active.add(scope)
+        else:
+            active.discard(scope)
+        if ERRORS not in os.environ:
+            return
+        try:
+            await send_routed(dict(os.environ), "errors", OpsNotice(
+                key=f"v40-scanner-{scope}-{'failure' if failed else 'recovery'}",
+                title="Scanner degraded" if failed else "Scanner recovered",
+                description=f"Scanner {scope}: {'failed; inspect private logs' if failed else 'completed successfully'}",
+                severity="error" if failed else "success",
+            ))
+        except Exception:
+            LOGGER.warning("V40 scanner incident notification failed")
+
+    async def cycle(self) -> None:
+        try:
+            await super().cycle()
+        except Exception:
+            await self._scanner_incident("cycle", True)
+            raise
+        else:
+            await self._scanner_incident("cycle", False)
+
     async def process_eval(self, eval_at: datetime) -> None:
         await super().process_eval(eval_at)
         result=await inspect_new_v40_stage2(
@@ -254,6 +289,10 @@ class V40Stage2RenderScanner(T100Scanner):
             result.status,result.validated_stage2,result.vol30_skip,
             result.vol30_passed_research_only,
         )
+        if result.status == "V40_SHADOW_SIGNAL_OR_HISTORY_VALIDATION_HALTED":
+            await self._scanner_incident("validation", True)
+        elif result.history_verified:
+            await self._scanner_incident("validation", False)
         # Verifiable market-signal provenance for supervised pilot operations.
         # Do NOT infer an order can be sent from this scanner receipt.
         for receipt in result.passed_signals:
@@ -266,9 +305,20 @@ class V40Stage2RenderScanner(T100Scanner):
             )
             # Yellow signal notice ONLY after signed source identity, causal
             # history and VOL30 were verified. No order implication.
-            notice=stage2_notice(receipt)
-            if notice is not None:
-                await send_v40_notice(dict(os.environ),notice)
+            # Public route deliberately omits all proprietary receipt fields.
+            # Old private signal delivery stays compatible until explicitly configured.
+            env = dict(os.environ)
+            if SIGNALS in env:
+                notice = public_signal_notice(receipt)
+                if notice is not None:
+                    try:
+                        await send_routed(env, "signals", notice)
+                    except Exception:
+                        LOGGER.warning("V40 public signal notification failed")
+            else:
+                notice = stage2_notice(receipt)
+                if notice is not None:
+                    await send_v40_notice(env, notice)
 
 
 async def main() -> None:
