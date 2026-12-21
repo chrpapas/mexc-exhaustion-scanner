@@ -114,3 +114,35 @@ def test_private_payload_redaction():
         "reason": "https://discord.com/api/webhooks/secret",
         "api_key": "secret", "code": "@everyone",
     }) == {"symbol": "EXAMPLE_USDT", "status": "V40_APP_TEST_HALT", "filled_contracts": "12.5"}
+
+
+@pytest.mark.asyncio
+async def test_native_stop_notification_comes_only_from_new_verified_positive_fill():
+    from decimal import Decimal as D
+    from app.t100_v40_logical_position_executor import V40LogicalPositionExecutor
+    executor = object.__new__(V40LogicalPositionExecutor)
+    executor.notification_events = []
+    executor._finished_stops = AsyncMock(return_value=[
+        {"positionId": "100", "state": 3, "id": "10", "placeOrderId": "20"},
+        {"positionId": "100", "state": 3, "id": "11", "placeOrderId": "21"},
+        {"positionId": "100", "state": 1, "id": "12", "placeOrderId": "22"},
+    ])
+    executor.probe = SimpleNamespace(raw_order_by_id=AsyncMock(side_effect=[
+        {"orderId": "20", "symbol": "EXAMPLE_USDT", "side": 2,
+         "positionId": "100", "dealVol": "2", "dealAvgPrice": "99",
+         "takerFee": "0.1", "updateTime": 1700000000000},
+        {"orderId": "21", "symbol": "EXAMPLE_USDT", "side": 2,
+         "positionId": "100", "dealVol": "0", "dealAvgPrice": "0",
+         "takerFee": "0", "updateTime": 1700000000000},
+    ]))
+    executor._execute = AsyncMock(side_effect=[{"order_id": "20"}, {"order_id": "21"}])
+    count = await executor.journal_native_stop_fills({
+        "logical_id": "v40l42", "position_id": "100", "symbol": "EXAMPLE_USDT",
+    })
+    assert count == 2
+    assert executor.notification_events == [{
+        "logical": "v40l42", "symbol": "EXAMPLE_USDT", "order_id": "20",
+        "filled_contracts": "2", "fill_price": "99", "filled_at_ms": 1700000000000,
+    }]
+    assert executor.probe.raw_order_by_id.await_count == 2
+    assert executor._execute.await_count == 2
