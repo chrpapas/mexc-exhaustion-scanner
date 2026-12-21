@@ -91,6 +91,72 @@ CANDLE_INGESTION_GRACE_SECONDS = 120
 TURNOVER_FRACTION = D("0.05")
 PRECHECK_READ_DEGRADED = "V40_APP_PRECHECK_READ_DEGRADED"
 PRECHECK_RECOVERY_LIMIT = 3
+_PRECHECK_READ_REASONS = {
+    "POSITION_MODE": "POSITION_MODE_GET_FAILED",
+    "OPEN_POSITIONS": "POSITIONS_GET_FAILED",
+    "OPEN_STOPS": "OPEN_STOPS_GET_FAILED",
+}
+_SAFE_VENUE_READ_REASONS = frozenset((
+    "ACCOUNT_ASSETS_GET_FAILED",
+    "ACCOUNT_ASSETS_RESPONSE_UNVERIFIED",
+    "EXACT_OPEN_POSITION_DUPLICATE",
+    "EXACT_OPEN_POSITION_FILTER_BROKEN",
+    "EXACT_OPEN_POSITION_GET_FAILED",
+    "EXACT_OPEN_POSITION_RESPONSE_UNVERIFIED",
+    "EXTERNAL_ORDER_GET_FAILED",
+    "EXTERNAL_ORDER_IDENTITY_INVALID",
+    "EXTERNAL_ORDER_IDENTITY_MISMATCH",
+    "EXTERNAL_ORDER_RESPONSE_INVALID",
+    "FUNDING_PAGE_GET_FAILED",
+    "FUNDING_PAGE_RESPONSE_UNVERIFIED",
+    "FUNDING_PAGE_ROWS_UNVERIFIED",
+    "HISTORY_POSITIONS_GET_FAILED",
+    "HISTORY_POSITIONS_METADATA_UNVERIFIED",
+    "HISTORY_POSITIONS_PAGINATION_CONTRADICTION",
+    "HISTORY_POSITIONS_RESPONSE_UNVERIFIED",
+    "HISTORY_POSITIONS_ROWS_UNVERIFIED",
+    "HISTORY_POSITION_ARRAY_ROWS_UNVERIFIED",
+    "INVALID_EXACT_POSITION_ID",
+    "INVALID_FUNDING_PAGE_ARGUMENTS",
+    "INVALID_HISTORY_ORDER_PAGE_ARGUMENTS",
+    "INVALID_HISTORY_POSITION_PAGE_ARGUMENTS",
+    "INVALID_ORDER_ID",
+    "INVALID_POSITION_LEVERAGE_SYMBOL",
+    "INVALID_POSITION_SYMBOL_FILTER",
+    "INVALID_RISK_LIMIT_SYMBOL_FILTER",
+    "INVALID_STOP_PAGE_ARGUMENTS",
+    "INVALID_STOP_SYMBOL_FILTER",
+    "OPEN_ORDER_COUNTS_GET_FAILED",
+    "OPEN_ORDER_COUNTS_RESPONSE_UNVERIFIED",
+    "OPEN_ORDER_COUNTS_SUM_MISMATCH",
+    "OPEN_STOPS_GET_FAILED",
+    "OPEN_STOPS_RESPONSE_UNVERIFIED",
+    "ORDER_DEALS_GET_FAILED",
+    "ORDER_DEALS_RESPONSE_UNVERIFIED",
+    "ORDER_GET_FAILED",
+    "ORDER_RESPONSE_UNVERIFIED",
+    "POSITIONS_GET_FAILED",
+    "POSITIONS_RESPONSE_UNVERIFIED",
+    "POSITION_LEVERAGE_GET_FAILED",
+    "POSITION_LEVERAGE_RESPONSE_UNVERIFIED",
+    "POSITION_LEVERAGE_ROW_UNVERIFIED",
+    "POSITION_MODE_GET_FAILED",
+    "POSITION_MODE_RESPONSE_UNVERIFIED",
+    "RISK_LIMIT_DUPLICATE_POSITION_SIDE",
+    "RISK_LIMIT_GET_FAILED",
+    "RISK_LIMIT_RESPONSE_UNVERIFIED",
+    "RISK_LIMIT_ROW_UNVERIFIED",
+    "RISK_LIMIT_SYMBOL_MISMATCH",
+    "STOP_PAGE_GET_FAILED",
+    "STOP_PAGE_OVERFLOW",
+    "STOP_PAGE_RESPONSE_UNVERIFIED",
+))
+
+
+def safe_venue_read_reason(error: BaseException) -> str | None:
+    reason = error.args[0] if type(error) is VenueReadHalted and len(error.args) == 1 else None
+    return reason if type(reason) is str and reason in _SAFE_VENUE_READ_REASONS else None
+
 # Ordinary outcomes the continuous monitor may repeat after.
 ORDINARY = frozenset({
     "V40_APP_CYCLE_COMPLETE", "V40_APP_WAIT_GENUINE_STAGE2",
@@ -563,7 +629,8 @@ class V40PortfolioApplication:
 
         failure = get_failure_evidence(error)
         if (failure is None or not failure.retryable or failure.endpoint != endpoint
-                or endpoint not in ("POSITION_MODE", "OPEN_POSITIONS", "OPEN_STOPS")
+                or endpoint not in _PRECHECK_READ_REASONS
+                or safe_venue_read_reason(error) != _PRECHECK_READ_REASONS[endpoint]
                 or report.order_post_may_have_occurred):
             return False
         if logicals is None:
@@ -1302,6 +1369,9 @@ async def run_application_monitor(
             except Exception as error:  # noqa: BLE001 - redacted halt
                 from app.mexc_trade import get_failure_evidence
                 safe_events = [type(error).__name__]
+                reason = safe_venue_read_reason(error)
+                if reason is not None:
+                    safe_events.append("venue_reason:" + reason)
                 failure = get_failure_evidence(error)
                 if failure is not None:
                     safe_events.append("venue_read:" + failure.endpoint + ":" + failure.failure_class)
@@ -1336,7 +1406,8 @@ async def run_application_monitor(
                     pass
                 return 2
             if report.ordinary:
-                events.mark_rest_reconciled(int(app.clock_s() * 1000))
+                if not degraded_streak or report.account_identity_verified:
+                    events.mark_rest_reconciled(int(app.clock_s() * 1000))
                 if degraded_streak and report.account_identity_verified:
                     degraded_streak = 0
                     try:
@@ -1345,7 +1416,7 @@ async def run_application_monitor(
                         pass
             count += 1
             if max_cycles is not None and count >= max_cycles:
-                return 2 if report.review_monitor_only else 0
+                return 2 if report.review_monitor_only or degraded_streak else 0
             # A verified private WebSocket event wakes the next REST cycle
             # early; otherwise the fixed cadence applies.
             try:
