@@ -12,7 +12,6 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
 from app.t100_live_ops_notifier import OpsNotice
-from app.t100_v40_discord_events import send_v40_notice
 
 SIGNALS = "DISCORD_SIGNALS_WEBHOOK_URL"
 TRADER = "DISCORD_TRADER_EVENTS_WEBHOOK_URL"
@@ -42,6 +41,7 @@ async def send_routed(env: Mapping[str, str], route: str, notice: OpsNotice) -> 
         return False
     if route != "signals" and notice.key.startswith("v40-public-signal-"):
         return False
+    from app.t100_v40_discord_events import send_v40_notice
     return await send_v40_notice(route_env(env, route), notice)
 
 
