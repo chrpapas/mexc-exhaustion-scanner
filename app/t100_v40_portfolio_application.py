@@ -1306,6 +1306,15 @@ async def run_application_monitor(
         print(json.dumps(asdict(configured), sort_keys=True), flush=True)
         return 2
     print(json.dumps(release_evidence_startup_diagnostic(env), sort_keys=True), flush=True)
+    # Explicit nonsecret observation of validated mode; never an order permit.
+    print(json.dumps({
+        "status": "V40_APP_EXECUTION_MODE_OBSERVED",
+        "execution_mode": env.get("T100_EXECUTION_MODE", "paper"),
+        "trading_mode": env.get("TRADING_MODE", "paper"),
+        "execution_enabled": env.get("EXECUTION_ENABLED") == "true",
+        "live_kill_switch": env.get("T100_LIVE_KILL_SWITCH") == "true",
+        "live_order_api_enabled": env.get("T100_LIVE_ORDER_API_ENABLED") == "true",
+    }, sort_keys=True), flush=True)
     source = runtime = None
     try:
         source = await asyncpg.create_pool(
@@ -1362,6 +1371,7 @@ async def run_application_monitor(
     observer = asyncio.create_task(events.run())
     count = 0
     degraded_streak = 0
+    last_get_metrics = time.monotonic()
     try:
         while True:
             try:
@@ -1380,6 +1390,20 @@ async def run_application_monitor(
                     order_post_may_have_occurred=True,
                 )
             print(json.dumps(asdict(report), sort_keys=True, default=str), flush=True)
+            # No extra requests, no effect on the strategy or evidence checks.
+            now_metrics = time.monotonic()
+            if now_metrics - last_get_metrics >= 60.0 or not report.ordinary:
+                try:
+                    counters = raw_client.take_get_metrics()
+                    if counters:
+                        print(json.dumps({
+                            "status": "MEXC_GET_METRICS",
+                            "window_seconds": round(now_metrics - last_get_metrics, 2),
+                            "endpoints": counters,
+                        }, sort_keys=True), flush=True)
+                except Exception:
+                    print('{"status":"MEXC_GET_METRICS_UNAVAILABLE"}', flush=True)
+                last_get_metrics = now_metrics
             if report.status == PRECHECK_READ_DEGRADED and not report.order_post_may_have_occurred:
                 degraded_streak += 1
                 count += 1
