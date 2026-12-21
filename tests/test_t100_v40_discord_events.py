@@ -98,6 +98,51 @@ def test_close_notice_requires_double_verified_emergency_closure():
     )) is None
 
 
+def test_simulated_entry_and_exit_notices_are_explicitly_paper_only():
+    entry=notices.simulated_trade_notice(SimpleNamespace(
+        kind="entry",symbol="PIPPIN_USDT",signal_id=606,notional_usdt=12.50,
+    ))
+    assert entry is not None
+    assert entry.severity == "info"
+    assert "SIMULATED ONLY" in entry.description
+    assert "no exchange order" in entry.description
+    assert "PIPPIN_USDT" in entry.title
+
+    exit_n=notices.simulated_trade_notice(SimpleNamespace(
+        kind="exit",symbol="PIPPIN_USDT",signal_id=606,notional_usdt=12.50,
+        exit_reason="trail_gap0p5",exit_pnl_usdt=-1.25,
+    ))
+    assert exit_n is not None
+    assert exit_n.severity == "info"
+    assert "trail_gap0p5" in exit_n.description or any(
+        f["name"] == "Exit reason" for f in exit_n.fields
+    )
+    assert "SIMULATED ONLY" in exit_n.description
+
+    # Invalid kind or bad symbol => no notice.
+    assert notices.simulated_trade_notice(SimpleNamespace(
+        kind="open",symbol="PIPPIN_USDT",signal_id=606,
+    )) is None
+    assert notices.simulated_trade_notice(SimpleNamespace(
+        kind="entry",symbol="not a symbol",signal_id=606,
+    )) is None
+
+
+def test_connection_failure_and_recovery_notices_are_monitoring_only():
+    failure=notices.connection_failure_notice("WS_DEPTH_MONITOR")
+    assert failure is not None
+    assert failure.severity == "warning"
+    assert "Monitoring only" in failure.description
+
+    recovery=notices.connection_recovery_notice("WS_DEPTH_MONITOR")
+    assert recovery is not None
+    assert recovery.severity == "info"
+    assert "re-established" in recovery.description
+
+    assert notices.connection_failure_notice("bad scope") is None
+    assert notices.connection_recovery_notice(12345) is None
+
+
 def test_delivery_handles_unconfigured_no_network(monkeypatch):
     class Forbidden:
         def __init__(self,*args,**kwargs):
@@ -190,3 +235,98 @@ def test_live_trader_emits_error_once_then_skips_signal(monkeypatch):
     assert count==3
     assert len(received)==1
     assert received[0].severity=="critical"
+
+
+def test_halt_notice_retries_only_until_acknowledgement(monkeypatch, capsys):
+    sends, closed, delays = [], [], []
+
+    class Sender:
+        def __init__(self, url, *, cooldown_seconds):
+            assert url == HOOK
+        async def send(self, event):
+            sends.append(event.key)
+            if len(sends) == 1:
+                raise TimeoutError("private URL omitted")
+            return len(sends) == 3
+        async def close(self):
+            closed.append(True)
+
+    async def pause(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr(notices, "T100LiveOpsNotifier", Sender)
+    monkeypatch.setattr(notices.asyncio, "sleep", pause)
+    event = notices.OpsNotice("v40-app-halt", "halt", "desc", "critical")
+    assert asyncio.run(notices.send_v40_notice(
+        {"T100_V40_DISCORD_WEBHOOK_URL": HOOK}, event,
+    )) is True
+    assert sends == ["v40-app-halt"] * 3 and len(closed) == 3
+    assert delays == [0.5, 1.0]
+    captured = capsys.readouterr().out
+    assert HOOK not in captured and "private URL omitted" not in captured
+    assert '"retrying": true' in captured and '"success": true' in captured
+
+
+def test_failed_nonhalt_notification_does_not_delay_cycle(monkeypatch):
+    sends = []
+    class Sender:
+        def __init__(self, url, *, cooldown_seconds):
+            pass
+        async def send(self, event):
+            sends.append(event.key)
+            return False
+        async def close(self):
+            pass
+    monkeypatch.setattr(notices, "T100LiveOpsNotifier", Sender)
+    event = notices.OpsNotice("v40-app-entry", "entry", "desc", "info")
+    assert asyncio.run(notices.send_v40_notice(
+        {"T100_V40_DISCORD_WEBHOOK_URL": HOOK}, event,
+    )) is False
+    assert sends == ["v40-app-entry"]
+
+
+def test_delivery_diagnostic_distinguishes_redacted_exception_categories(monkeypatch, capsys):
+    cases = (
+        (TimeoutError("private URL omitted"), "DELIVERY_TIMEOUT"),
+        (ImportError("private dependency detail"), "NOTIFIER_DEPENDENCY_UNAVAILABLE"),
+        (ValueError("private configuration detail"), "NOTIFIER_INPUT_OR_CONFIGURATION_ERROR"),
+        (RuntimeError("private unexpected detail"), "NOTIFIER_UNEXPECTED_ERROR"),
+    )
+    for error, expected in cases:
+        closed = []
+
+        class Sender:
+            def __init__(self, url, *, cooldown_seconds):
+                assert url == HOOK
+
+            async def send(self, event):
+                raise error
+
+            async def close(self):
+                closed.append(True)
+
+        monkeypatch.setattr(notices, "T100LiveOpsNotifier", Sender)
+        event = notices.OpsNotice("diagnostic-test", "title", "desc", "warning")
+        assert asyncio.run(notices.send_v40_notice(
+            {"T100_V40_DISCORD_WEBHOOK_URL": HOOK}, event,
+        )) is False
+        output = capsys.readouterr().out
+        assert expected in output
+        assert HOOK not in output and str(error) not in output
+        assert '"retrying": false' in output
+        assert closed == [True]
+
+
+def test_delivery_diagnostic_classifies_notifier_construction_failure(monkeypatch, capsys):
+    class Sender:
+        def __init__(self, url, *, cooldown_seconds):
+            raise ValueError("private construction detail")
+
+    monkeypatch.setattr(notices, "T100LiveOpsNotifier", Sender)
+    event = notices.OpsNotice("diagnostic-test", "title", "desc", "warning")
+    assert asyncio.run(notices.send_v40_notice(
+        {"T100_V40_DISCORD_WEBHOOK_URL": HOOK}, event,
+    )) is False
+    output = capsys.readouterr().out
+    assert "NOTIFIER_INPUT_OR_CONFIGURATION_ERROR" in output
+    assert "private construction detail" not in output and HOOK not in output
