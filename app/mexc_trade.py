@@ -208,6 +208,7 @@ class MexcTradeClient:
             headers={"User-Agent": "mexc-exhaustion-multislot-trader/1.2.0", "Language": "en-US"},
         )
         self._spec_cache: dict[str, ContractSpec] = {}
+        self._get_metrics: dict[str, dict[str, int | float]] = {}
         self._mutation_lock = asyncio.Lock()
         self._last_mutation_at = 0.0
 
@@ -215,10 +216,39 @@ class MexcTradeClient:
         await self.ticker_stream.close()
         await self.client.aclose()
 
+    async def _measured_get(self, path: str, attempt: int, **kwargs: Any) -> Any:
+        # Bounded in-memory transport counters: fixed endpoint labels only.
+        bucket = self._get_metrics.setdefault(_get_endpoint(path), {
+            "attempts": 0, "retries": 0, "transport_errors": 0, "http_non_2xx": 0,
+            "latency_ms_total": 0.0, "latency_ms_max": 0.0,
+        })
+        bucket["attempts"] += 1
+        bucket["retries"] += int(attempt > 0)
+        started = time.monotonic()
+        try:
+            response = await self.client.get(path, **kwargs)
+            bucket["http_non_2xx"] += int(not 200 <= response.status_code < 300)
+            return response
+        except httpx.TransportError:
+            bucket["transport_errors"] += 1
+            raise
+        finally:
+            elapsed = max(0.0, (time.monotonic() - started) * 1000.0)
+            bucket["latency_ms_total"] += elapsed
+            bucket["latency_ms_max"] = max(bucket["latency_ms_max"], elapsed)
+
+    def take_get_metrics(self) -> dict[str, dict[str, int | float]]:
+        """Return interval counters and reset; never log requests or responses."""
+        metrics = self._get_metrics
+        self._get_metrics = {}
+        return {endpoint: {key: round(value, 2) if type(value) is float else value
+                           for key, value in bucket.items()}
+                for endpoint, bucket in metrics.items()}
+
     async def _public_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         for attempt in range(self.public_get_retries + 1):
             try:
-                response = await self.client.get(path, params=params)
+                response = await self._measured_get(path, attempt, params=params)
             except (httpx.TimeoutException, httpx.TransportError) as error:
                 retryable = isinstance(error, (httpx.TimeoutException, httpx.NetworkError,
                                                httpx.RemoteProtocolError))
@@ -284,8 +314,8 @@ class MexcTradeClient:
         for attempt in range(self.get_retries + 1):
             timestamp = str(int(time.time() * 1000))
             try:
-                response = await self.client.get(
-                    path, params=params,
+                response = await self._measured_get(
+                    path, attempt, params=params,
                     headers=self._auth_headers(timestamp, parameter_string),
                 )
             except (httpx.TimeoutException, httpx.TransportError) as error:
