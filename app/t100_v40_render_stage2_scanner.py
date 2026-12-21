@@ -80,7 +80,6 @@ class V40ShadowBatch:
     vol30_skip: int = 0
     vol30_passed_research_only: int = 0
     passed_signals: tuple[V40ObservedSignal, ...] = ()
-    eligible_signals: tuple[V40ObservedSignal, ...] = ()
     history_verified: bool = False
     source_readonly_transaction: bool = False
     source_is_scanner_owner_not_executor: bool = True
@@ -92,6 +91,7 @@ class V40ShadowBatch:
     entry_allowed: bool = False
     live_authorization: bool = False
     mexc_posts: int = 0
+    eligible_signals: tuple[V40ObservedSignal, ...] = ()
 
 
 V40_SHADOW_NEW_EVENTS_SQL = """
@@ -296,7 +296,7 @@ class V40Stage2RenderScanner(T100Scanner):
             result.status,result.validated_stage2,result.vol30_skip,
             result.vol30_passed_research_only,
         )
-        if result.status == "V40_SHADOW_SIGNAL_OR_HISTORY_VALIDATION_HALTED":
+        if not result.history_verified and result.status != "V40_SHADOW_EVAL_NOT_CURRENT_NO_LIVE_CANDIDATE":
             await self._scanner_incident("validation", True)
         elif result.history_verified:
             await self._scanner_incident("validation", False)
@@ -310,8 +310,6 @@ class V40Stage2RenderScanner(T100Scanner):
                 receipt.signal_id,receipt.symbol,receipt.tier,
                 receipt.p2_at.isoformat(),receipt.pre24_vol_pct,
             )
-            # Yellow signal notice ONLY after signed source identity, causal
-            # history and VOL30 were verified. No order implication.
         # A public source-eligible alert is NOT a private trade admission.
         # Legacy private notifications retain the old qualified subset when
         # no dedicated public route is configured.
@@ -340,7 +338,11 @@ async def main() -> None:
     loop=asyncio.get_running_loop()
     for sig in (signal.SIGTERM,signal.SIGINT):
         loop.add_signal_handler(sig,worker.stop_event.set)
-    await worker.run()
+    try:
+        await worker.run()
+    except Exception:
+        await worker._scanner_incident("runtime", True)
+        raise
 
 
 if __name__=="__main__":
