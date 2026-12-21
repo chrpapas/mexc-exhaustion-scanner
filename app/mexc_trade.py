@@ -81,7 +81,7 @@ def _transient_private_get_failure(
 ) -> tuple[bool, bool]:
     """Return (retryable, rate_limited) from fixed status/API classes only."""
     api_code = _nonzero_mexc_error_code(payload)
-    if api_code in _AUTH_PERMISSION_GET_API_CODES:
+    if status in (401, 403, 418) or api_code in _AUTH_PERMISSION_GET_API_CODES:
         return False, False
     if status == 429 or api_code == 510:
         return True, True
@@ -90,6 +90,89 @@ def _transient_private_get_failure(
     if api_code in _TRANSIENT_GET_API_CODES:
         return True, False
     return False, False
+
+
+# Fixed names only: never emit raw URLs, dynamic IDs, symbols or parameters.
+_GET_ENDPOINTS = {
+    "/api/v1/private/position/position_mode": "POSITION_MODE",
+    "/api/v1/private/account/assets": "ACCOUNT_ASSETS",
+    "/api/v1/private/account/asset/USDT": "ACCOUNT_ASSET",
+    "/api/v1/private/position/leverage": "POSITION_LEVERAGE",
+    "/api/v1/private/account/risk_limit": "RISK_LIMIT",
+    "/api/v1/private/position/open_positions": "OPEN_POSITIONS",
+    "/api/v1/private/order/open_order_total_count": "OPEN_ORDER_COUNT",
+    "/api/v1/private/stoporder/open_orders": "OPEN_STOPS",
+    "/api/v1/private/stoporder/list/orders": "STOP_HISTORY",
+    "/api/v1/private/position/funding_records": "FUNDING_HISTORY",
+    "/api/v1/private/position/list/history_positions": "POSITION_HISTORY",
+    "/api/v1/private/order/list/history_orders": "ORDER_HISTORY",
+    "/api/v1/contract/ping": "PING",
+    "/api/v1/contract/ticker": "TICKER",
+    "/api/v1/contract/detail": "CONTRACT_DETAIL",
+}
+_GET_PREFIXES = (
+    ("/api/v1/private/order/external/", "EXTERNAL_ORDER"),
+    ("/api/v1/private/order/get/", "ORDER_DETAIL"),
+    ("/api/v1/private/order/deal_details/", "ORDER_DEALS"),
+    ("/api/v1/contract/depth/", "DEPTH"),
+)
+
+
+def _get_endpoint(path: str) -> str:
+    if path in _GET_ENDPOINTS:
+        return _GET_ENDPOINTS[path]
+    return next((name for prefix, name in _GET_PREFIXES if path.startswith(prefix)), "OTHER")
+
+
+@dataclass(frozen=True, slots=True)
+class MexcGetFailure:
+    endpoint: str
+    http_status: int | None
+    api_code: int | None
+    failure_class: str
+    retryable: bool
+
+
+def _get_diagnostic(path: str, status: int | None, payload: Any,
+                    category: str, retryable: bool) -> MexcGetFailure:
+    code = _nonzero_mexc_error_code(payload)
+    return MexcGetFailure(
+        _get_endpoint(path),
+        status if type(status) is int and 100 <= status <= 599 else None,
+        code if type(code) is int and -9999999 <= code <= 9999999 else None,
+        category, retryable,
+    )
+
+
+def _emit_get_failure(diagnostic: MexcGetFailure, attempt: int,
+                      retrying: bool, error: Exception | None = None) -> None:
+    if error is not None:
+        error.mexc_get_failure = diagnostic
+    print(json.dumps({
+        "status": "MEXC_GET_FAILURE", "endpoint": diagnostic.endpoint,
+        "http_status": diagnostic.http_status, "mexc_error_code": diagnostic.api_code,
+        "failure_class": diagnostic.failure_class, "attempt": attempt + 1,
+        "retrying": retrying, "retry_exhausted": diagnostic.retryable and not retrying,
+    }, sort_keys=True), flush=True)
+
+
+def _emit_get_recovery(path: str, attempt: int) -> None:
+    if attempt:
+        print(json.dumps({"status": "MEXC_GET_RECOVERED", "endpoint": _get_endpoint(path),
+                          "attempt": attempt + 1}, sort_keys=True), flush=True)
+
+
+def get_failure_evidence(error: BaseException) -> MexcGetFailure | None:
+    """Inspect local typed read diagnostics through bounded exception wrappers."""
+    current = error
+    for _ in range(4):
+        if current is None:
+            break
+        diagnostic = getattr(current, "mexc_get_failure", None)
+        if type(diagnostic) is MexcGetFailure:
+            return diagnostic
+        current = current.__cause__ or current.__context__
+    return None
 
 
 class MexcTradeClient:
@@ -101,10 +184,14 @@ class MexcTradeClient:
         *,
         ws_url: str = "wss://contract.mexc.com/edge",
         get_retries: int = 0,
+        public_get_retries: int = 0,
     ) -> None:
         if type(get_retries) is not int or not 0 <= get_retries <= 3:
             raise ValueError("MEXC_PRIVATE_GET_RETRIES_INVALID")
         self.get_retries = get_retries
+        if type(public_get_retries) is not int or not 0 <= public_get_retries <= 3:
+            raise ValueError("MEXC_PUBLIC_GET_RETRIES_INVALID")
+        self.public_get_retries = public_get_retries
         self.api_key = api_key
         self.api_secret = api_secret
         self.ticker_stream = MexcTickerStream(ws_url)
@@ -122,12 +209,45 @@ class MexcTradeClient:
         await self.client.aclose()
 
     async def _public_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        response = await self.client.get(path, params=params)
-        response.raise_for_status()
-        payload = response.json()
-        if isinstance(payload, dict) and payload.get("success") is False:
-            raise MexcTradeError(f"MEXC error {payload.get('code')}: {payload.get('message')}")
-        return payload.get("data", payload) if isinstance(payload, dict) else payload
+        for attempt in range(self.public_get_retries + 1):
+            try:
+                response = await self.client.get(path, params=params)
+            except (httpx.TimeoutException, httpx.TransportError) as error:
+                retrying = attempt < self.public_get_retries
+                diagnostic = _get_diagnostic(path, None, None, "TRANSIENT_TRANSPORT", True)
+                _emit_get_failure(diagnostic, attempt, retrying, None if retrying else error)
+                if retrying:
+                    await asyncio.sleep(1.0 * (attempt + 1))
+                    continue
+                raise
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as error:
+                payload = _response_json(response)
+                retryable, rate_limited = _transient_private_get_failure(response.status_code, payload)
+                retrying = retryable and attempt < self.public_get_retries
+                diagnostic = _get_diagnostic(path, response.status_code, payload,
+                                             "TRANSIENT_HTTP" if retryable else "HTTP_REJECTED", retryable)
+                _emit_get_failure(diagnostic, attempt, retrying, None if retrying else error)
+                if retrying:
+                    await asyncio.sleep((3.0 if rate_limited else 1.0) * (attempt + 1))
+                    continue
+                raise
+            payload = response.json()
+            if isinstance(payload, dict) and payload.get("success") is False:
+                retryable, rate_limited = _transient_private_get_failure(response.status_code, payload)
+                retrying = retryable and attempt < self.public_get_retries
+                error = MexcTradeError(f"MEXC error {payload.get('code')}: {payload.get('message')}")
+                diagnostic = _get_diagnostic(path, response.status_code, payload,
+                                             "TRANSIENT_API" if retryable else "API_REJECTED", retryable)
+                _emit_get_failure(diagnostic, attempt, retrying, None if retrying else error)
+                if retrying:
+                    await asyncio.sleep((3.0 if rate_limited else 1.0) * (attempt + 1))
+                    continue
+                raise error
+            _emit_get_recovery(path, attempt)
+            return payload.get("data", payload) if isinstance(payload, dict) else payload
+        raise MexcTradeError("MEXC public GET retries exhausted")
 
     def _auth_headers(self, timestamp: str, parameter_string: str) -> dict[str, str]:
         if not self.api_key or not self.api_secret:
@@ -152,8 +272,11 @@ class MexcTradeClient:
                     path, params=params,
                     headers=self._auth_headers(timestamp, parameter_string),
                 )
-            except (httpx.TimeoutException, httpx.TransportError):
-                if attempt < self.get_retries:
+            except (httpx.TimeoutException, httpx.TransportError) as error:
+                retrying = attempt < self.get_retries
+                diagnostic = _get_diagnostic(path, None, None, "TRANSIENT_TRANSPORT", True)
+                _emit_get_failure(diagnostic, attempt, retrying, None if retrying else error)
+                if retrying:
                     await asyncio.sleep(1.0 * (attempt + 1))
                     continue
                 raise
@@ -162,26 +285,40 @@ class MexcTradeClient:
                 retryable, rate_limited = _transient_private_get_failure(
                     response.status_code, error_payload,
                 )
-                if retryable and attempt < self.get_retries:
+                retrying = retryable and attempt < self.get_retries
+                diagnostic = _get_diagnostic(path, response.status_code, error_payload,
+                                             "TRANSIENT_HTTP" if retryable else "HTTP_REJECTED", retryable)
+                if retrying:
+                    _emit_get_failure(diagnostic, attempt, True)
                     await asyncio.sleep(
                         (3.0 if rate_limited else 1.0) * (attempt + 1)
                     )
                     continue
-                response.raise_for_status()
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as error:
+                    _emit_get_failure(diagnostic, attempt, False, error)
+                    raise
             payload = response.json()
             if not isinstance(payload, dict) or payload.get("success") is not True:
                 retryable, rate_limited = _transient_private_get_failure(
                     response.status_code, payload,
                 )
-                if retryable and attempt < self.get_retries:
+                retrying = retryable and attempt < self.get_retries
+                diagnostic = _get_diagnostic(path, response.status_code, payload,
+                                             "TRANSIENT_API" if retryable else "API_REJECTED", retryable)
+                error = MexcTradeError(
+                    f"MEXC private GET failed: {payload.get('code') if isinstance(payload, dict) else ''} "
+                    f"{payload.get('message') if isinstance(payload, dict) else payload}"
+                )
+                _emit_get_failure(diagnostic, attempt, retrying, None if retrying else error)
+                if retrying:
                     await asyncio.sleep(
                         (3.0 if rate_limited else 1.0) * (attempt + 1)
                     )
                     continue
-                raise MexcTradeError(
-                    f"MEXC private GET failed: {payload.get('code') if isinstance(payload, dict) else ''} "
-                    f"{payload.get('message') if isinstance(payload, dict) else payload}"
-                )
+                raise error
+            _emit_get_recovery(path, attempt)
             return payload.get("data")
         raise MexcTradeError("MEXC private GET retries exhausted")
 
