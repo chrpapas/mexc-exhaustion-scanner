@@ -150,6 +150,8 @@ class V40LogicalPositionExecutor:
         # Leader-lease fencing (existing t100_live_executor_leases): checked
         # immediately before EVERY exchange POST; a stale token never posts.
         self.fence = fence
+        # Optional observation-only buffer. No network calls from execution.
+        self.notification_events: list[dict[str, Any]] | None = None
 
     def bar_open_ts(self) -> int:
         """Open of the Min30 bar in which an action executes (quota key)."""
@@ -725,6 +727,18 @@ class V40LogicalPositionExecutor:
             )
             if inserted is not None:
                 new += 1
+                # The journal insert has committed; a trigger with zero fill
+                # is NOT a verified stop fill. Reporting never changes the
+                # reconciliation, quota, or execution decision.
+                if self.notification_events is not None and filled > 0:
+                    try:
+                        self.notification_events.append({
+                            "logical": state["logical_id"], "symbol": symbol,
+                            "order_id": order_id, "filled_contracts": str(filled),
+                            "fill_price": str(avg), "filled_at_ms": at_ms,
+                        })
+                    except Exception:
+                        pass
                 continue
             async with self.pool.acquire() as conn:
                 existing = await conn.fetchrow(
