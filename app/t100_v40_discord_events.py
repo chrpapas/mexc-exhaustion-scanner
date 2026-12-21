@@ -28,6 +28,7 @@ HOOK_KEYS = (
 )
 _SYMBOL = re.compile(r"[A-Z0-9]{1,30}_USDT\Z")
 _CODE = re.compile(r"[A-Z0-9_]{5,140}\Z")
+_REASON = re.compile(r"[A-Za-z0-9_]{1,64}\Z")
 
 
 def webhook_from_env(env: Mapping[str, str]) -> str | None:
@@ -180,6 +181,86 @@ def verified_emergency_close_notice(report: Any) -> OpsNotice | None:
     )
 
 
+def simulated_trade_notice(report: Any) -> OpsNotice | None:
+    """Paper/simulated entry or exit. Explicitly never a real exchange order."""
+    kind = getattr(report, "kind", None)
+    symbol = getattr(report, "symbol", None)
+    if kind not in ("entry", "exit") or type(symbol) is not str or not _SYMBOL.fullmatch(symbol):
+        return None
+    sid = getattr(report, "signal_id", None)
+    if type(sid) is not int or sid <= 0:
+        sid = None
+    notional = getattr(report, "notional_usdt", None)
+    reason = getattr(report, "exit_reason", None)
+    if type(reason) is not str or not _REASON.fullmatch(reason):
+        reason = None
+    ident = f"Signal #{sid}" if sid is not None else "No signal ID"
+    fields: list[dict[str, Any]] = [
+        {"name": "Symbol", "value": symbol, "inline": True},
+        {"name": "Kind", "value": kind, "inline": True},
+    ]
+    if type(notional) in (int, float) and notional >= 0:
+        fields.append({"name": "Notional (USDT)", "value": f"{notional:.6f}", "inline": True})
+    if kind == "entry":
+        key = f"v40-paper-entry-{symbol}-{sid if sid is not None else 'runtime'}"
+        return OpsNotice(
+            key=key,
+            title=f"📝 V40 PAPER entry • {symbol}",
+            description=(
+                f"{ident}: simulated short entry. **SIMULATED ONLY — no exchange order "
+                "was placed and no venue fill is claimed.**"
+            ),
+            severity="info",
+            fields=tuple(fields),
+        )
+    if reason is not None:
+        fields.append({"name": "Exit reason", "value": reason, "inline": False})
+    pnl = getattr(report, "exit_pnl_usdt", None)
+    if type(pnl) in (int, float):
+        fields.append({"name": "Net PnL (USDT)", "value": f"{pnl:+.6f}", "inline": True})
+    key = f"v40-paper-exit-{symbol}-{sid if sid is not None else 'runtime'}"
+    return OpsNotice(
+        key=key,
+        title=f"📝 V40 PAPER exit • {symbol}",
+        description=(
+            f"{ident}: simulated short exit. **SIMULATED ONLY — no exchange order "
+            "was placed and no venue fill is claimed.**"
+        ),
+        severity="info",
+        fields=tuple(fields),
+    )
+
+
+def connection_failure_notice(scope: Any) -> OpsNotice | None:
+    """Read-only monitoring connection failure. Never implies a trading impact."""
+    if type(scope) is not str or not _CODE.fullmatch(scope):
+        return None
+    return OpsNotice(
+        key=f"v40-conn-failure-{scope}",
+        title=f"🔴 V40 monitoring connection failure • {scope}",
+        description=(
+            "A read-only monitoring connection failed and will retry with backoff. "
+            "**Monitoring only — no trading decision or order is affected.**"
+        ),
+        severity="warning",
+    )
+
+
+def connection_recovery_notice(scope: Any) -> OpsNotice | None:
+    """Read-only monitoring connection recovered."""
+    if type(scope) is not str or not _CODE.fullmatch(scope):
+        return None
+    return OpsNotice(
+        key=f"v40-conn-recovery-{scope}",
+        title=f"🟢 V40 monitoring connection recovered • {scope}",
+        description=(
+            "A read-only monitoring connection was re-established after a failure. "
+            "**Monitoring only — no trading decision or order was changed.**"
+        ),
+        severity="info",
+    )
+
+
 async def send_v40_notice(
     env: Mapping[str, str],
     notice: OpsNotice,
@@ -201,32 +282,43 @@ async def send_v40_notice(
             "event":safe_event,"success":False,"reason":"NOT_CONFIGURED",
         },sort_keys=True),flush=True)
         return False
-    sender = None
-    try:
-        sender = T100LiveOpsNotifier(webhook, cooldown_seconds=0)
-        sent = await asyncio.wait_for(sender.send(notice), timeout_seconds)
-        LOG.info(
-            "V40_DISCORD_DELIVERY event=%s success=%s",
-            safe_event, bool(sent),
-        )
+    # Retry only the terminal application halt notice; never delay a normal
+    # execution-cycle notice. Delivery is best effort; a lost acknowledgement
+    # may result in duplicate Discord messages, not duplicate exchange orders.
+    delays = (0.5, 1.0) if safe_event == "v40-app-halt" else ()
+    for attempt in range(len(delays) + 1):
+        sender = None
+        sent = False
+        reason = "SEND_OR_TIMEOUT_FAILED"
+        try:
+            sender = T100LiveOpsNotifier(webhook, cooldown_seconds=0)
+            sent = bool(await asyncio.wait_for(sender.send(notice), timeout_seconds))
+            reason = "DELIVERED" if sent else "NOT_ACKNOWLEDGED"
+        except asyncio.TimeoutError:
+            reason = "DELIVERY_TIMEOUT"
+        except (ImportError, ModuleNotFoundError):
+            reason = "NOTIFIER_DEPENDENCY_UNAVAILABLE"
+        except (TypeError, ValueError):
+            reason = "NOTIFIER_INPUT_OR_CONFIGURATION_ERROR"
+        except Exception:
+            reason = "NOTIFIER_UNEXPECTED_ERROR"
+        finally:
+            if sender is not None:
+                try:
+                    await asyncio.wait_for(sender.close(), timeout_seconds)
+                except Exception:
+                    LOG.warning("V40_DISCORD_CLOSE_FAILED event=%s", safe_event)
+        retrying = not sent and attempt < len(delays)
+        if sent:
+            LOG.info("V40_DISCORD_DELIVERY event=%s success=True", safe_event)
+        else:
+            LOG.warning("V40_DISCORD_DELIVERY_FAILED event=%s", safe_event)
         print(json.dumps({
-            "status":"V40_DISCORD_DELIVERY",
-            "event":safe_event,"success":bool(sent),
-            "reason":"DELIVERED" if sent else "NOT_ACKNOWLEDGED",
-        },sort_keys=True),flush=True)
-        return bool(sent)
-    except Exception:
-        LOG.warning("V40_DISCORD_DELIVERY_FAILED event=%s",safe_event)
-        print(json.dumps({
-            "status":"V40_DISCORD_DELIVERY",
-            "event":safe_event,"success":False,
-            "reason":"SEND_OR_TIMEOUT_FAILED",
-        },sort_keys=True),flush=True)
-        return False
-    finally:
-        if sender is not None:
-            try:
-                await sender.close()
-            except Exception:
-                # Notification teardown is never allowed to halt execution.
-                LOG.warning("V40_DISCORD_CLOSE_FAILED event=%s",safe_event)
+            "status": "V40_DISCORD_DELIVERY", "event": safe_event,
+            "success": sent, "reason": reason,
+            "attempt": attempt + 1, "retrying": retrying,
+        }, sort_keys=True), flush=True)
+        if not retrying:
+            return sent
+        await asyncio.sleep(delays[attempt])
+    return False
