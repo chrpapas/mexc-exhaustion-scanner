@@ -80,6 +80,7 @@ class V40ShadowBatch:
     vol30_skip: int = 0
     vol30_passed_research_only: int = 0
     passed_signals: tuple[V40ObservedSignal, ...] = ()
+    eligible_signals: tuple[V40ObservedSignal, ...] = ()
     history_verified: bool = False
     source_readonly_transaction: bool = False
     source_is_scanner_owner_not_executor: bool = True
@@ -143,6 +144,7 @@ async def inspect_new_v40_stage2(
                 skipped=0
                 passed=0
                 accepted=[]
+                eligible=[]
                 origin_ids=set()
                 for row in rows:
                     signal=dict(row)
@@ -158,24 +160,29 @@ async def inspect_new_v40_stage2(
                         observed_at=observed_at,
                     )
                     validated+=1
+                    receipt=V40ObservedSignal(
+                        signal_id=candidate.signal_id,
+                        symbol=candidate.symbol,
+                        tier=candidate.tier,
+                        p2_at=signal["p2_at"],
+                        pre24_vol_pct=candidate.pre24_vol_pct,
+                        reference_price=candidate.entry_reference_price,
+                    )
+                    # Public eligibility is source eligibility, independent of
+                    # the private portfolio's subsequent VOL30 gate.
+                    eligible.append(receipt)
                     if candidate.pre24_vol_pct>=VOL_SKIP_THRESHOLD:
                         skipped+=1
                     else:
                         passed+=1
-                        accepted.append(V40ObservedSignal(
-                            signal_id=candidate.signal_id,
-                            symbol=candidate.symbol,
-                            tier=candidate.tier,
-                            p2_at=signal["p2_at"],
-                            pre24_vol_pct=candidate.pre24_vol_pct,
-                            reference_price=candidate.entry_reference_price,
-                        ))
+                        accepted.append(receipt)
                 return V40ShadowBatch(
                     "V40_SHADOW_FRESH_STAGE2_CAUSAL_VOL30_AUDIT_NONAUTHORIZING",
                     validated_stage2=validated,
                     vol30_skip=skipped,
                     vol30_passed_research_only=passed,
                     passed_signals=tuple(accepted),
+                    eligible_signals=tuple(eligible),
                     history_verified=True,
                     source_readonly_transaction=True,
                 )
@@ -305,17 +312,20 @@ class V40Stage2RenderScanner(T100Scanner):
             )
             # Yellow signal notice ONLY after signed source identity, causal
             # history and VOL30 were verified. No order implication.
-            # Public route deliberately omits all proprietary receipt fields.
-            # Old private signal delivery stays compatible until explicitly configured.
-            env = dict(os.environ)
-            if SIGNALS in env:
+        # A public source-eligible alert is NOT a private trade admission.
+        # Legacy private notifications retain the old qualified subset when
+        # no dedicated public route is configured.
+        env = dict(os.environ)
+        if SIGNALS in env:
+            for receipt in result.eligible_signals:
                 notice = public_signal_notice(receipt)
                 if notice is not None:
                     try:
                         await send_routed(env, "signals", notice)
                     except Exception:
                         LOGGER.warning("V40 public signal notification failed")
-            else:
+        else:
+            for receipt in result.passed_signals:
                 notice = stage2_notice(receipt)
                 if notice is not None:
                     await send_v40_notice(env, notice)
