@@ -250,6 +250,7 @@ class V40PortfolioApplication:
             clock_ms=lambda: int(self.clock_s() * 1000), fence=self._fence,
         )
         self.accounting = V40LogicalAccounting(executor=self.executor)
+        self.executor.notification_events = []
         self.source_pool = source_pool
         self.source = PostgresV40Stage2Source(source_pool, restricted_source_reader=True)
         self.permit_provider = permit_provider or (lambda signal_id, symbol: None)
@@ -725,9 +726,11 @@ class V40PortfolioApplication:
                     _new, total = await self.accounting.sync_funding(row)
                     report.funding_by_logical[row["logical_id"]] = str(total)
             for row in await self._logicals(include_closed_unaccounted=True):
-                report.events.append(
-                    f"{row['logical_id']}:{await self.accounting.finalize(row)}",
-                )
+                accounting_status = await self.accounting.finalize(row)
+                report.events.append(f"{row['logical_id']}:{accounting_status}")
+                if accounting_status == "V40_ACCOUNTING_FINAL_RECORDED":
+                    await self._notify("accounting_finalized", logical=row["logical_id"],
+                                       symbol=row["symbol"], status=accounting_status)
         except V40LogicalPositionExecutorHalted as error:
             return await self._halt(report, "V40_APP_MANAGEMENT_HALT", str(error))
         except V40PortfolioApplicationHalted as error:
@@ -757,7 +760,7 @@ class V40PortfolioApplication:
                         row["logical_id"], reference_price=await self._fair(row["symbol"]),
                         quota_free_usdt=free,
                     )
-                    await self._record(report, out)
+                    await self._record(report, out, symbol=row["symbol"])
                     if out.state == "REVIEW":
                         return report
             trimmed = await self._execute_risk_trims(report, trim_plans, bar_open)
@@ -785,12 +788,17 @@ class V40PortfolioApplication:
         await self._notify("halt", code=code)
         return report
 
-    async def _record(self, report: V40AppCycleReport, out: V40LogicalOutcome) -> None:
+    async def _record(self, report: V40AppCycleReport, out: V40LogicalOutcome,
+                      *, symbol: str | None = None) -> None:
         report.events.append(f"{out.logical_id}:{out.status}")
         report.order_post_may_have_occurred |= out.order_post_may_have_occurred
         if out.state in ("CLOSED", "REVIEW", "CLOSING") or out.order_post_may_have_occurred:
             await self._notify(out.status, logical=out.logical_id,
-                               stop=str(out.native_stop_price))
+                               symbol=symbol or report.symbol or "unknown",
+                               state=out.state, stop=str(out.native_stop_price),
+                               filled_contracts=str(out.filled_contracts),
+                               hold_contracts=str(out.hold_contracts),
+                               status=out.status)
         if out.state == "REVIEW":
             report.status = "V40_APP_OPERATOR_REVIEW_REQUIRED"
 
@@ -810,7 +818,7 @@ class V40PortfolioApplication:
                 quota_free_usdt=quota,
             )
             if out.status not in ("V40_LOGICAL_POSITION_PROTECTED", "V40_LOGICAL_NO_ACTION"):
-                await self._record(report, out)
+                await self._record(report, out, symbol=row["symbol"])
             if out.state != "OPEN":
                 return None
         if row["state"] == "CLOSING":
@@ -829,7 +837,7 @@ class V40PortfolioApplication:
                 permit, row["logical_id"], bar, price_tick=tick, now_ts=now_s,
                 market_price=await self._fair(row["symbol"]), quota_free_usdt=quota_now,
             )
-            await self._record(report, out)
+            await self._record(report, out, symbol=row["symbol"])
             if out.state != "OPEN" or report.status != "V40_APP_CYCLE_COMPLETE":
                 return None
         return "PENDING" if pending else None
@@ -1189,17 +1197,20 @@ class V40PortfolioApplication:
 def portfolio_notice(kind: str, payload: dict[str, Any]):
     """Discord notice for significant lifecycle events (existing transport)."""
     from app.t100_live_ops_notifier import OpsNotice
+    from app.t100_v40_notification_routing import private_fields, private_title, portfolio_route
 
+    route = portfolio_route(kind, payload)
     severity = (
-        "error" if kind in ("review", "halt", "trim_required", "read_degraded") or "REVIEW" in kind
-        else "success" if kind == "read_recovered" or kind.endswith(("OPEN_PROTECTED", "SLOT_RELEASED"))
+        "success" if kind == "read_recovered" or kind.endswith(("OPEN_PROTECTED", "SLOT_RELEASED"))
+        else "error" if route == "errors"
+        else "warning" if kind in ("trim_required", "signal_skipped")
         else "info"
     )
-    safe = {k: str(v)[:120] for k, v in payload.items()}
+    safe = private_fields(payload)
     return OpsNotice(
         key=f"v40-app-{kind.lower()}"[:120].replace("_", "-"),
-        title=f"V40 portfolio: {kind}"[:200],
-        description=", ".join(f"{k}={v}" for k, v in sorted(safe.items()))[:900] or kind,
+        title=private_title(kind),
+        description=", ".join(f"{k}={v}" for k, v in sorted(safe.items()))[:900] or private_title(kind),
         severity=severity,
     )
 
@@ -1279,7 +1290,7 @@ async def run_application_monitor(
     import httpx
 
     from app.mexc_trade import MexcTradeClient
-    from app.t100_v40_discord_events import send_v40_notice
+    from app.t100_v40_notification_routing import portfolio_route, send_routed
     from app.t100_v40_render_four_slot_portfolio_worker import (
         SOURCE_DSN,
         WRITER_DSN,
@@ -1351,7 +1362,7 @@ async def run_application_monitor(
                                follow_redirects=False, timeout=httpx.Timeout(10.0))
 
     async def notify(kind: str, payload: dict[str, Any]) -> None:
-        await send_v40_notice(env, portfolio_notice(kind, payload))
+        await send_routed(env, portfolio_route(kind, payload), portfolio_notice(kind, payload))
 
     from app.t100_v40_position_events import V40PositionEventChannel
 
@@ -1371,6 +1382,7 @@ async def run_application_monitor(
     observer = asyncio.create_task(events.run())
     count = 0
     degraded_streak = 0
+    notified_skips: set[tuple[int, str]] = set()
     last_get_metrics = time.monotonic()
     try:
         while True:
@@ -1390,6 +1402,33 @@ async def run_application_monitor(
                     order_post_may_have_occurred=True,
                 )
             print(json.dumps(asdict(report), sort_keys=True, default=str), flush=True)
+            # Reporting only: drain newly committed native stop fills after
+            # the execution cycle, including when a later step halted.
+            # No new venue or SQL calls; failures never change a cycle result.
+            try:
+                pending = getattr(getattr(app, "executor", None), "notification_events", None)
+                if pending:
+                    items = pending[:]
+                    pending.clear()
+                    for item in items:
+                        await notify("native_stop_fill", item)
+                if (report.signal_id is not None and report.ordinary
+                        and report.status not in ("V40_APP_ENTRY_OPENED", "V40_APP_ENTRY_NOT_FILLED",
+                                                  "V40_APP_WAIT_GENUINE_STAGE2",
+                                                  "V40_APP_CYCLE_COMPLETE",
+                                                  "V40_APP_COMPLETED_CANDLE_PENDING",
+                                                  "V40_APP_LEADER_LEASE_HELD")):
+                    key = (report.signal_id, report.status)
+                    if key not in notified_skips:
+                        if len(notified_skips) >= 2048:
+                            notified_skips.clear()
+                        notified_skips.add(key)
+                        await notify("signal_skipped", {
+                            "signal_id": report.signal_id, "symbol": report.symbol,
+                            "status": report.status,
+                        })
+            except Exception:
+                print('{"status":"V40_NOTIFICATION_OBSERVATION_FAILED"}', flush=True)
             # No extra requests, no effect on the strategy or evidence checks.
             now_metrics = time.monotonic()
             if now_metrics - last_get_metrics >= 60.0 or not report.ordinary:
