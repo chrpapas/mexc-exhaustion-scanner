@@ -135,7 +135,14 @@ class MexcGetFailure:
 
 def _get_diagnostic(path: str, status: int | None, payload: Any,
                     category: str, retryable: bool) -> MexcGetFailure:
-    code = _nonzero_mexc_error_code(payload)
+    # Diagnostics do not relax retry classification. Capture a bounded code
+    # even when the exchange's error envelope lacks a success field.
+    code = payload.get("code") if type(payload) is dict else None
+    if type(code) is str and len(code) <= 8 and code.lstrip("-").isascii() and code.lstrip("-").isdigit():
+        try:
+            code = int(code)
+        except ValueError:
+            code = None
     return MexcGetFailure(
         _get_endpoint(path),
         status if type(status) is int and 100 <= status <= 599 else None,
@@ -213,8 +220,12 @@ class MexcTradeClient:
             try:
                 response = await self.client.get(path, params=params)
             except (httpx.TimeoutException, httpx.TransportError) as error:
-                retrying = attempt < self.public_get_retries
-                diagnostic = _get_diagnostic(path, None, None, "TRANSIENT_TRANSPORT", True)
+                retryable = isinstance(error, (httpx.TimeoutException, httpx.NetworkError,
+                                               httpx.RemoteProtocolError))
+                retrying = retryable and attempt < self.public_get_retries
+                diagnostic = _get_diagnostic(path, None, None,
+                                             "TRANSIENT_TRANSPORT" if retryable else "TRANSPORT_REJECTED",
+                                             retryable)
                 _emit_get_failure(diagnostic, attempt, retrying, None if retrying else error)
                 if retrying:
                     await asyncio.sleep(1.0 * (attempt + 1))
@@ -233,7 +244,12 @@ class MexcTradeClient:
                     await asyncio.sleep((3.0 if rate_limited else 1.0) * (attempt + 1))
                     continue
                 raise
-            payload = response.json()
+            try:
+                payload = response.json()
+            except Exception as error:
+                diagnostic = _get_diagnostic(path, response.status_code, None, "RESPONSE_INVALID", False)
+                _emit_get_failure(diagnostic, attempt, False, error)
+                raise
             if isinstance(payload, dict) and payload.get("success") is False:
                 retryable, rate_limited = _transient_private_get_failure(response.status_code, payload)
                 retrying = retryable and attempt < self.public_get_retries
@@ -273,8 +289,12 @@ class MexcTradeClient:
                     headers=self._auth_headers(timestamp, parameter_string),
                 )
             except (httpx.TimeoutException, httpx.TransportError) as error:
-                retrying = attempt < self.get_retries
-                diagnostic = _get_diagnostic(path, None, None, "TRANSIENT_TRANSPORT", True)
+                retryable = isinstance(error, (httpx.TimeoutException, httpx.NetworkError,
+                                               httpx.RemoteProtocolError))
+                retrying = retryable and attempt < self.get_retries
+                diagnostic = _get_diagnostic(path, None, None,
+                                             "TRANSIENT_TRANSPORT" if retryable else "TRANSPORT_REJECTED",
+                                             retryable)
                 _emit_get_failure(diagnostic, attempt, retrying, None if retrying else error)
                 if retrying:
                     await asyncio.sleep(1.0 * (attempt + 1))
@@ -299,7 +319,12 @@ class MexcTradeClient:
                 except httpx.HTTPStatusError as error:
                     _emit_get_failure(diagnostic, attempt, False, error)
                     raise
-            payload = response.json()
+            try:
+                payload = response.json()
+            except Exception as error:
+                diagnostic = _get_diagnostic(path, response.status_code, None, "RESPONSE_INVALID", False)
+                _emit_get_failure(diagnostic, attempt, False, error)
+                raise
             if not isinstance(payload, dict) or payload.get("success") is not True:
                 retryable, rate_limited = _transient_private_get_failure(
                     response.status_code, payload,
