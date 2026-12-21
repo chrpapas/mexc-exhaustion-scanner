@@ -66,8 +66,8 @@ def public_signal_notice(receipt: Any) -> OpsNotice | None:
     except (InvalidOperation, ValueError, TypeError):
         pass
     return OpsNotice(
-        key=f"v40-public-signal-{sid}", title=f"New qualified signal | {symbol}",
-        description=("Automated short-only market observation. This is not a confirmed trade "
+        key=f"v40-public-signal-{sid}", title=f"New eligible Stage 2 signal | {symbol}",
+        description=("Source-eligible short-only market observation; private portfolio admission is separate. This is not a confirmed trade "
                      "or an instruction to copy it. Leveraged trading carries substantial risk."),
         severity="info", fields=tuple(fields),
     )
