@@ -287,3 +287,47 @@ def test_verified_signal_log_is_explicitly_no_order(caplog):
         asyncio.run(worker.process_eval(T))
     assert "V40 VERIFIED_SIGNAL signal_id=42 symbol=EXAMPLE_USDT" in caplog.text
     assert "entry_allowed=false live_authorization=false no_order=true" in caplog.text
+
+
+def test_public_source_eligibility_independent_of_private_vol_gate():
+    from types import SimpleNamespace
+    with patch("app.t100_v40_render_stage2_scanner.inspect_stage2_candidate",
+               return_value=SimpleNamespace(signal_id=42, symbol="EXAMPLE_USDT",
+                   tier="HIGH_225", pre24_vol_pct=40.0, entry_reference_price=100.0)):
+        result=audit(FakeConn())
+    assert result.validated_stage2 == 1
+    assert result.vol30_skip == 1
+    assert not result.passed_signals
+    assert len(result.eligible_signals) == 1
+    assert result.eligible_signals[0].reference_price == 100.0
+    assert not result.entry_allowed and not result.live_authorization
+
+
+@pytest.mark.asyncio
+async def test_public_scanner_route_is_independent_and_errors_are_private(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app import t100_v40_render_stage2_scanner as scanner
+    from app.t100_v40_notification_routing import SIGNALS, ERRORS
+    worker=object.__new__(V40Stage2RenderScanner)
+    worker.db=SimpleNamespace(pool=Pool(FakeConn()))
+    monkeypatch.setenv(SIGNALS, "offline-public")
+    monkeypatch.setenv(ERRORS, "offline-errors")
+    monkeypatch.setattr(scanner.T100Scanner, "process_eval", AsyncMock())
+    sender=AsyncMock(return_value=True)
+    monkeypatch.setattr(scanner, "send_routed", sender)
+    receipt=scanner.V40ObservedSignal(42,"EXAMPLE_USDT","HIGH_225",T,40.0,100.0)
+    result=scanner.V40ShadowBatch(
+        "V40_SHADOW_FRESH_STAGE2_CAUSAL_VOL30_AUDIT_NONAUTHORIZING",
+        validated_stage2=1, vol30_skip=1, history_verified=True,
+        eligible_signals=(receipt,),
+    )
+    monkeypatch.setattr(scanner,"inspect_new_v40_stage2", AsyncMock(return_value=result))
+    await worker.process_eval(T)
+    assert sender.await_count == 1
+    assert sender.await_args.args[1] == "signals"
+    assert "HIGH_225" not in str(sender.await_args.args[2])
+    await worker._scanner_incident("cycle", True)
+    await worker._scanner_incident("cycle", True)
+    await worker._scanner_incident("cycle", False)
+    assert [call.args[1] for call in sender.await_args_list] == ["signals","errors","errors"]
