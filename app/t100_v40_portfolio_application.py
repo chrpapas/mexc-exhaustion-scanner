@@ -47,7 +47,7 @@ from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 from app.t100_live_execution import EntryIntent, LiveCaps, displayed_vwap
-from app.t100_live_readonly_probe import ReadOnlyMexcProbe
+from app.t100_live_readonly_probe import ReadOnlyMexcProbe, VenueReadHalted
 from app.t100_live_v40_entry_coordinator import (
     FROZEN_ADMISSION_REJECT,
     V40CoordinatorHalted,
@@ -89,6 +89,8 @@ BAR_FINALITY_SECONDS = 8
 # A completed candle missing longer than this (scanner ingestion lag) halts.
 CANDLE_INGESTION_GRACE_SECONDS = 120
 TURNOVER_FRACTION = D("0.05")
+PRECHECK_READ_DEGRADED = "V40_APP_PRECHECK_READ_DEGRADED"
+PRECHECK_RECOVERY_LIMIT = 3
 # Ordinary outcomes the continuous monitor may repeat after.
 ORDINARY = frozenset({
     "V40_APP_CYCLE_COMPLETE", "V40_APP_WAIT_GENUINE_STAGE2",
@@ -544,6 +546,35 @@ class V40PortfolioApplication:
             logical_id, approval=approval,
         )
 
+    async def _precheck_read_degraded(
+        self, report: V40AppCycleReport, error: VenueReadHalted, *,
+        endpoint: str, logicals: list[dict[str, Any]] | None = None,
+        positions: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        """Only a classified transient pre-management GET may defer a cycle.
+
+        Empty durable inventory is a prerequisite, NOT proof the venue is flat.
+        Do not enter management/admission or mark REST reconciled. A subsequent
+        cycle must re-read UID, mode, durable inventory, positions and stops.
+        All known exposure, unknown rejection, schema/identity and post-order
+        failures retain the existing hard halt.
+        """
+        from app.mexc_trade import get_failure_evidence
+
+        failure = get_failure_evidence(error)
+        if (failure is None or not failure.retryable or failure.endpoint != endpoint
+                or endpoint not in ("POSITION_MODE", "OPEN_POSITIONS", "OPEN_STOPS")
+                or report.order_post_may_have_occurred):
+            return False
+        if logicals is None:
+            logicals = await self._logicals()
+        if logicals or positions:
+            return False
+        self._review_baseline = None
+        report.status = PRECHECK_READ_DEGRADED
+        report.events.append("precheck:" + failure.endpoint + ":" + failure.failure_class)
+        return True
+
     async def run_cycle(self) -> V40AppCycleReport:
         from app.t100_live_leader_fencing import LeaderLeaseHalted
 
@@ -565,7 +596,13 @@ class V40PortfolioApplication:
             report.status = "V40_APP_ACCOUNT_UID_BINDING_NOT_VERIFIED"
             return report
         report.account_identity_verified = True
-        if await self.probe.raw_position_mode() != 1:
+        try:
+            mode = await self.probe.raw_position_mode()
+        except VenueReadHalted as error:
+            if await self._precheck_read_degraded(report, error, endpoint="POSITION_MODE"):
+                return report
+            raise
+        if mode != 1:
             report.status = "V40_APP_HEDGE_MODE_REQUIRED"
             return report
         logicals = await self._logicals()
@@ -584,8 +621,22 @@ class V40PortfolioApplication:
             return report
         self._review_baseline = None
         owned = {r["symbol"] for r in logicals}
-        positions = await self.probe.raw_open_positions()
-        stops = await self.probe.raw_open_stops()
+        try:
+            positions = await self.probe.raw_open_positions()
+        except VenueReadHalted as error:
+            if await self._precheck_read_degraded(
+                report, error, endpoint="OPEN_POSITIONS", logicals=logicals,
+            ):
+                return report
+            raise
+        try:
+            stops = await self.probe.raw_open_stops()
+        except VenueReadHalted as error:
+            if await self._precheck_read_degraded(
+                report, error, endpoint="OPEN_STOPS", logicals=logicals, positions=positions,
+            ):
+                return report
+            raise
         if any(p["symbol"] not in owned for p in positions) or any(
             s["symbol"] not in owned for s in stops if s.get("state") == 1
         ):
@@ -1073,8 +1124,8 @@ def portfolio_notice(kind: str, payload: dict[str, Any]):
     from app.t100_live_ops_notifier import OpsNotice
 
     severity = (
-        "error" if kind in ("review", "halt", "trim_required") or "REVIEW" in kind
-        else "success" if kind.endswith(("OPEN_PROTECTED", "SLOT_RELEASED"))
+        "error" if kind in ("review", "halt", "trim_required", "read_degraded") or "REVIEW" in kind
+        else "success" if kind == "read_recovered" or kind.endswith(("OPEN_PROTECTED", "SLOT_RELEASED"))
         else "info"
     )
     safe = {k: str(v)[:120] for k, v in payload.items()}
@@ -1152,7 +1203,7 @@ async def run_application_monitor(
     env: dict[str, str], *, max_cycles: int | None = None,
     pause: Callable[[float], Awaitable[Any]] | None = None,
 ) -> int:
-    """Gated continuous loop: ordinary outcomes repeat, anything else halts."""
+    """Gated loop: only ordinary outcomes and bounded precheck read recovery repeat."""
     import asyncio
     import json
     from dataclasses import asdict
@@ -1214,6 +1265,7 @@ async def run_application_monitor(
         "https://api.mexc.com",api_key=env["MEXC_API_KEY"],
         api_secret=env["MEXC_API_SECRET"],
         get_retries=2,
+        public_get_retries=2,
     )
     client = (
         V40ReadOnlyMexcClient(raw_client)
@@ -1242,16 +1294,41 @@ async def run_application_monitor(
     )
     observer = asyncio.create_task(events.run())
     count = 0
+    degraded_streak = 0
     try:
         while True:
             try:
                 report = await app.run_cycle()
             except Exception as error:  # noqa: BLE001 - redacted halt
+                from app.mexc_trade import get_failure_evidence
+                safe_events = [type(error).__name__]
+                failure = get_failure_evidence(error)
+                if failure is not None:
+                    safe_events.append("venue_read:" + failure.endpoint + ":" + failure.failure_class)
                 report = V40AppCycleReport(
-                    "V40_APP_UNEXPECTED_HALT", events=[type(error).__name__],
+                    "V40_APP_UNEXPECTED_HALT", events=safe_events,
                     order_post_may_have_occurred=True,
                 )
             print(json.dumps(asdict(report), sort_keys=True, default=str), flush=True)
+            if report.status == PRECHECK_READ_DEGRADED and not report.order_post_may_have_occurred:
+                degraded_streak += 1
+                count += 1
+                if degraded_streak >= PRECHECK_RECOVERY_LIMIT or (
+                    max_cycles is not None and count >= max_cycles
+                ):
+                    try:
+                        await notify("halt", {"status": "V40_APP_PRECHECK_RECOVERY_EXHAUSTED"})
+                    except Exception:
+                        pass
+                    return 2
+                if degraded_streak == 1:
+                    try:
+                        await notify("read_degraded", {"status": report.status,
+                                                      "reason": ",".join(report.events[-1:])})
+                    except Exception:
+                        pass
+                await pause(5.0 * 2 ** (degraded_streak - 1) + random.uniform(0.0, 1.0))
+                continue
             if not report.ordinary and not report.review_monitor_only:
                 try:
                     await notify("halt", {"status": report.status})
@@ -1260,6 +1337,12 @@ async def run_application_monitor(
                 return 2
             if report.ordinary:
                 events.mark_rest_reconciled(int(app.clock_s() * 1000))
+                if degraded_streak and report.account_identity_verified:
+                    degraded_streak = 0
+                    try:
+                        await notify("read_recovered", {"status": report.status})
+                    except Exception:
+                        pass
             count += 1
             if max_cycles is not None and count >= max_cycles:
                 return 2 if report.review_monitor_only else 0
