@@ -172,7 +172,8 @@ async def read_v40_account_uid_binding(
                 else:
                     clock_offset_ms = offset
             print(json.dumps({
-                "status": "V40_ACCOUNT_UID_READ_FAILURE",
+                "status": ("V40_ACCOUNT_UID_READ_RETRY" if will_retry
+                           else "V40_ACCOUNT_UID_READ_FAILURE"),
                 "attempt": attempt + 1, "reason": detail,
                 "retrying": will_retry,
                 "http_status": http_status,

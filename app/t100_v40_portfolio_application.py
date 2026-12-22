@@ -658,7 +658,8 @@ class V40PortfolioApplication:
         if self.position_events is not None:
             report.events.extend(self.position_events.drain_report())
         # Bookend 1: retry only transient signed reads before using evidence.
-        # Later identity bookends remain single-attempt and fail closed.
+        # The pre-POST identity bookend remains single-attempt and fail closed.
+        # The final flat/no-POST observation may recover a transient read.
         if not await self._bound(retry_transient=True):
             self._review_baseline = None
             report.status = "V40_APP_ACCOUNT_UID_BINDING_NOT_VERIFIED"
@@ -777,7 +778,16 @@ class V40PortfolioApplication:
         await self._entry(report, owned={r["symbol"] for r in logicals},
                           now_s=now_s, bar_open=bar_open)
         # Bookend 2: the same pinned account after everything above.
-        if report.ordinary and not await self._bound():
+        # Retry only in a flat observational cycle with no possible order POST.
+        # Exposure or uncertain mutation retains the existing strict bookend.
+        idle_read_retry = (
+            not positions and not stops and not logicals
+            and not report.order_post_may_have_occurred
+            and report.status == "V40_APP_WAIT_GENUINE_STAGE2"
+        )
+        if report.ordinary and not await self._bound(
+            **({"retry_transient": True} if idle_read_retry else {})
+        ):
             report.status = "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
         report.account_identity_verified = report.status != "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
         return report
@@ -1454,12 +1464,7 @@ async def run_application_monitor(
                     except Exception:
                         pass
                     return 2
-                if degraded_streak == 1:
-                    try:
-                        await notify("read_degraded", {"status": report.status,
-                                                      "reason": ",".join(report.events[-1:])})
-                    except Exception:
-                        pass
+                # The cycle report is already logged. Only exhaustion alerts Discord.
                 await pause(5.0 * 2 ** (degraded_streak - 1) + random.uniform(0.0, 1.0))
                 continue
             if not report.ordinary and not report.review_monitor_only:
@@ -1473,10 +1478,7 @@ async def run_application_monitor(
                     events.mark_rest_reconciled(int(app.clock_s() * 1000))
                 if degraded_streak and report.account_identity_verified:
                     degraded_streak = 0
-                    try:
-                        await notify("read_recovered", {"status": report.status})
-                    except Exception:
-                        pass
+                    print(json.dumps({"status": "V40_APP_PRECHECK_RECOVERED"}, sort_keys=True), flush=True)
             count += 1
             if max_cycles is not None and count >= max_cycles:
                 return 2 if report.review_monitor_only or degraded_streak else 0
