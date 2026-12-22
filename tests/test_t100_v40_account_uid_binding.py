@@ -48,7 +48,8 @@ def failures(capsys):
     for sensitive in (KEY, SECRET, UID, PIN, "private-response-marker", "signature="):
         assert sensitive not in captured
     return [event for line in captured.splitlines()
-            if (event := json.loads(line))["status"] == "V40_ACCOUNT_UID_READ_FAILURE"]
+            if (event := json.loads(line))["status"] in (
+                "V40_ACCOUNT_UID_READ_RETRY", "V40_ACCOUNT_UID_READ_FAILURE")]
 
 
 @pytest.mark.asyncio
@@ -60,7 +61,7 @@ async def test_transient_read_recovers_only_with_fresh_match(monkeypatch, capsys
     assert result.mexc_posts == 0
     assert len(calls) == 2 and sleeps == [0.5]
     assert failures(capsys) == [{
-        "status": "V40_ACCOUNT_UID_READ_FAILURE", "attempt": 1,
+        "status": "V40_ACCOUNT_UID_READ_RETRY", "attempt": 1,
         "reason": "TRANSIENT_HTTP", "retrying": True, "http_status": status, "mexc_error_code": None,
     }]
 
@@ -84,7 +85,12 @@ async def test_retries_remain_bounded(monkeypatch, capsys):
     result, calls, sleeps = await observe(monkeypatch, [408, 408, 408])
     assert not result.account_uid_bound
     assert len(calls) == 3 and sleeps == [0.5, 1.0]
-    assert [event["retrying"] for event in failures(capsys)] == [True, True, False]
+    records = failures(capsys)
+    assert [event["retrying"] for event in records] == [True, True, False]
+    assert [event["status"] for event in records] == [
+        "V40_ACCOUNT_UID_READ_RETRY", "V40_ACCOUNT_UID_READ_RETRY",
+        "V40_ACCOUNT_UID_READ_FAILURE",
+    ]
 
 
 @pytest.mark.asyncio
@@ -154,7 +160,7 @@ async def test_timestamp_rejection_fetches_time_and_resigns(monkeypatch, capsys,
                             hashlib.sha256).hexdigest()
         assert request.url.params["signature"] == expected
     assert failures(capsys) == [{
-        "status": "V40_ACCOUNT_UID_READ_FAILURE", "attempt": 1,
+        "status": "V40_ACCOUNT_UID_READ_RETRY", "attempt": 1,
         "reason": "TIMESTAMP_REJECTED", "retrying": True, "http_status": 400,
         "mexc_error_code": 700003,
     }]

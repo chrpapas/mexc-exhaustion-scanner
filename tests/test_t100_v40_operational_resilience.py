@@ -305,6 +305,61 @@ async def test_monitor_groups_degraded_incident_and_requires_fresh_cycle(monkeyp
     )
     assert seen == [0, 1, 2]
     assert len(sleeps) == 2 and 5 <= sleeps[0] <= 6 and 10 <= sleeps[1] <= 11
-    assert notices == ["v40-app-read-degraded", "v40-app-read-recovered" if recover else "v40-app-halt"]
+    assert notices == ([] if recover else ["v40-app-halt"])
     assert reconciled == ([1000] if recover else [])
     assert result == (0 if recover else 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_bound", [True, False])
+async def test_idle_final_uid_bookend_retries_without_weakening_pin(final_bound):
+    from unittest.mock import call
+    def handler(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json={"success": True,
+                                          "data": 1 if request.url.path == MODE else []})
+    client = await make_client(handler)
+    app = minimal_app(client, [])
+    app._bound = AsyncMock(side_effect=[True, final_bound])
+    app._risk_trim_plan = AsyncMock(return_value=[])
+    app._execute_risk_trims = AsyncMock(return_value=None)
+    async def idle(report, **_kwargs):
+        report.status = "V40_APP_WAIT_GENUINE_STAGE2"
+    app._entry = AsyncMock(side_effect=idle)
+    try:
+        report = await app.run_cycle()
+        assert app._bound.await_args_list == [
+            call(retry_transient=True), call(retry_transient=True),
+        ]
+        assert report.status == ("V40_APP_WAIT_GENUINE_STAGE2" if final_bound
+                                 else "V40_APP_ACCOUNT_UID_BINDING_DRIFT")
+        assert report.account_identity_verified is final_bound
+        assert report.order_post_may_have_occurred is False
+        assert report.live_authorization is False
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_potential_order_post_keeps_strict_final_uid_bookend():
+    from unittest.mock import call
+    def handler(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json={"success": True,
+                                          "data": 1 if request.url.path == MODE else []})
+    client = await make_client(handler)
+    app = minimal_app(client, [])
+    app._bound = AsyncMock(side_effect=[True, False])
+    app._risk_trim_plan = AsyncMock(return_value=[])
+    app._execute_risk_trims = AsyncMock(return_value=None)
+    async def uncertain(report, **_kwargs):
+        report.status = "V40_APP_WAIT_GENUINE_STAGE2"
+        report.order_post_may_have_occurred = True
+    app._entry = AsyncMock(side_effect=uncertain)
+    try:
+        report = await app.run_cycle()
+        assert app._bound.await_args_list == [call(retry_transient=True), call()]
+        assert report.status == "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
+        assert not report.account_identity_verified
+    finally:
+        await client.close()
