@@ -191,7 +191,19 @@ def _api_key_fingerprint_matches_scope(api_key: str, scope: str) -> bool:
     return hmac.compare_digest(digest, scope)
 
 
-def portfolio_execution_controls(env: Mapping[str, str]) -> Any:
+def application_strategy_sizing_only(env: Mapping[str, str]) -> bool:
+    """Only the integrated owner-authorized live application uses frozen sizing."""
+    return (
+        env.get("T100_V40_PORTFOLIO_APPLICATION_ENABLED") == "true"
+        and env.get("T100_V40_OWNER_AUTHORIZED_FULL_LIVE") == "true"
+        and env.get("T100_EXECUTION_MODE") == "live"
+        and env.get("TRADING_MODE") == "live"
+    )
+
+
+def portfolio_execution_controls(
+    env: Mapping[str, str], *, strategy_sizing_only: bool = False,
+) -> Any:
     """Existing execution controls populated from the V40-specific cap names.
 
     This parses operator controls only. It neither certifies a release nor
@@ -199,13 +211,16 @@ def portfolio_execution_controls(env: Mapping[str, str]) -> Any:
     """
     from app.t100_live_guards import T100ExecutionControls
 
+    if strategy_sizing_only and not application_strategy_sizing_only(env):
+        raise ValueError("strategy sizing policy outside integrated owner scope")
     values = dict(env)
     values.update({
-        "T100_LIVE_MAX_POSITION_NOTIONAL_USDT": env.get(MAX_ORDER_KEY, ""),
-        "T100_LIVE_MAX_TOTAL_NOTIONAL_USDT": env.get(MAX_TOTAL_KEY, ""),
-        "T100_LIVE_MAX_DAILY_LOSS_USDT": env.get(MAX_DAILY_KEY, ""),
+        "T100_LIVE_MAX_POSITION_NOTIONAL_USDT": "" if strategy_sizing_only else env.get(MAX_ORDER_KEY, ""),
+        "T100_LIVE_MAX_TOTAL_NOTIONAL_USDT": "" if strategy_sizing_only else env.get(MAX_TOTAL_KEY, ""),
+        "T100_LIVE_MAX_DAILY_LOSS_USDT": "" if strategy_sizing_only else env.get(MAX_DAILY_KEY, ""),
     })
-    return T100ExecutionControls.from_v40_portfolio_env(values)
+    controls = T100ExecutionControls.from_v40_portfolio_env(values)
+    return replace(controls, strategy_sizing_only=strategy_sizing_only)
 
 
 def _config_halt(status: str, *diagnostics: str) -> V40PortfolioWorkerStatus:
@@ -216,7 +231,9 @@ def _config_halt(status: str, *diagnostics: str) -> V40PortfolioWorkerStatus:
     )
 
 
-def validate_portfolio_config(env: Mapping[str, str]) -> V40PortfolioWorkerStatus:
+def validate_portfolio_config(
+    env: Mapping[str, str], *, strategy_sizing_only: bool = False,
+) -> V40PortfolioWorkerStatus:
     """Validate explicit paper or live configuration BEFORE any I/O.
 
     Disabled is the safe default. Paper retains the hard kill/order-isolation
@@ -312,20 +329,24 @@ def validate_portfolio_config(env: Mapping[str, str]) -> V40PortfolioWorkerStatu
             "V40_PORTFOLIO_WORKER_LEVERAGE_UNVERIFIED",
             "portfolio_cross_leverage_must_be_integer_1_to_5",
         )
-    caps = (
-        _positive_decimal(env.get(MAX_ORDER_KEY)),
-        _positive_decimal(env.get(MAX_TOTAL_KEY)),
-        _positive_decimal(env.get(MAX_DAILY_KEY)),
-    )
-    if any(v is None for v in caps):
-        return _config_halt(
-            "V40_PORTFOLIO_WORKER_CAPS_UNVERIFIED",
-            "order_portfolio_and_daily_loss_caps_must_be_positive",
+    if strategy_sizing_only:
+        if not application_strategy_sizing_only(env):
+            return _config_halt("V40_PORTFOLIO_WORKER_STRATEGY_SIZING_SCOPE_INVALID")
+    else:
+        caps = (
+            _positive_decimal(env.get(MAX_ORDER_KEY)),
+            _positive_decimal(env.get(MAX_TOTAL_KEY)),
+            _positive_decimal(env.get(MAX_DAILY_KEY)),
         )
+        if any(v is None for v in caps):
+            return _config_halt(
+                "V40_PORTFOLIO_WORKER_CAPS_UNVERIFIED",
+                "order_portfolio_and_daily_loss_caps_must_be_positive",
+            )
     if mode == "live":
         try:
-            controls = portfolio_execution_controls(env)
-            failures = list(controls.readiness_failures())
+            controls = portfolio_execution_controls(env, strategy_sizing_only=strategy_sizing_only)
+            failures = list(controls.readiness_failures(allow_strategy_sizing=strategy_sizing_only))
         except (TypeError, ValueError):
             failures = ["live_execution_controls_invalid"]
         if env.get("EXECUTION_ENABLED") != "true":
@@ -415,6 +436,17 @@ def frozen_lot_risk_limit_exceeded(intent: Any, risk: Any, caps: Any) -> str | N
     from app.t100_live_execution import modeled_short_loss_at_native_stop
 
     lot = intent.notional_usdt
+    if getattr(caps, "strategy_sizing_only", False) is True:
+        # No fixed monetary limits. The frozen admission already selected
+        # this exact lot; retain current signed equity/gross feasibility.
+        values = (lot, risk.portfolio_notional_usdt, risk.current_account_equity_usdt)
+        if any(type(v) is not D or not v.is_finite() for v in values):
+            return "V40_FROZEN_LOT_COLLATERAL_EVIDENCE_INVALID"
+        if lot <= 0 or risk.portfolio_notional_usdt < 0 or risk.current_account_equity_usdt <= 0:
+            return "V40_FROZEN_LOT_COLLATERAL_EVIDENCE_INVALID"
+        if risk.portfolio_notional_usdt + lot > risk.current_account_equity_usdt * caps.leverage:
+            return "V40_FROZEN_LOT_EXCEEDS_LEVERAGE_CAPACITY"
+        return None
     realized = risk.realized_today_loss_usdt
     if (
         type(realized) is not D or not realized.is_finite() or realized < 0
@@ -472,14 +504,17 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def _caps_from_env(env: Mapping[str, str]) -> Any:
+def _caps_from_env(env: Mapping[str, str], *, strategy_sizing_only: bool = False) -> Any:
     from app.t100_live_execution import LiveCaps
+    if strategy_sizing_only and not application_strategy_sizing_only(env):
+        raise ValueError("strategy sizing policy outside integrated owner scope")
     return LiveCaps(
-        max_order_usdt=_positive_decimal(env.get(MAX_ORDER_KEY)),
-        max_portfolio_usdt=_positive_decimal(env.get(MAX_TOTAL_KEY)),
-        max_daily_loss_usdt=_positive_decimal(env.get(MAX_DAILY_KEY)),
+        max_order_usdt=None if strategy_sizing_only else _positive_decimal(env.get(MAX_ORDER_KEY)),
+        max_portfolio_usdt=None if strategy_sizing_only else _positive_decimal(env.get(MAX_TOTAL_KEY)),
+        max_daily_loss_usdt=None if strategy_sizing_only else _positive_decimal(env.get(MAX_DAILY_KEY)),
         leverage=int(env.get(LEVERAGE_KEY, "1")),
         risk_profile=PORTFOLIO_SCOPE,
+        strategy_sizing_only=strategy_sizing_only,
     )
 
 

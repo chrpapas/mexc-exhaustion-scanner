@@ -26,9 +26,9 @@ class ExecutionHalted(RuntimeError):
 
 @dataclass(frozen=True)
 class LiveCaps:
-    max_order_usdt: Decimal
-    max_portfolio_usdt: Decimal
-    max_daily_loss_usdt: Decimal
+    max_order_usdt: Decimal | None
+    max_portfolio_usdt: Decimal | None
+    max_daily_loss_usdt: Decimal | None
     max_slippage_bps: Decimal = Decimal("100")
     max_book_age_ms: int = 1500
     leverage: int = 1
@@ -36,12 +36,23 @@ class LiveCaps:
     # Explicitly segregated from the original tiny/paper/legacy pathways.
     # This is not an exchange setting or permit by itself.
     risk_profile: str = "T100_TINY_PILOT"
+    strategy_sizing_only: bool = False
 
     def __post_init__(self) -> None:
-        for field in ("max_order_usdt", "max_portfolio_usdt", "max_daily_loss_usdt"):
-            v = getattr(self, field)
-            if not v.is_finite() or v <= 0:
-                raise ValueError(f"invalid cap {field}")
+        if type(self.strategy_sizing_only) is not bool:
+            raise ValueError("invalid strategy sizing policy")
+        if self.strategy_sizing_only:
+            if self.risk_profile != "T100_V40_FOUR_SLOT_PRODUCTION_TRIAL" or any(
+                value is not None for value in (
+                    self.max_order_usdt, self.max_portfolio_usdt, self.max_daily_loss_usdt,
+                )
+            ):
+                raise ValueError("strategy sizing only requires absent portfolio caps")
+        else:
+            for field in ("max_order_usdt", "max_portfolio_usdt", "max_daily_loss_usdt"):
+                v = getattr(self, field)
+                if type(v) is not Decimal or not v.is_finite() or v <= 0:
+                    raise ValueError(f"invalid cap {field}")
         if not Decimal(0) <= self.max_slippage_bps <= Decimal(300):
             raise ValueError("unsafe slippage setting")
         if self.max_book_age_ms < 0 or self.max_book_age_ms > 2000:
