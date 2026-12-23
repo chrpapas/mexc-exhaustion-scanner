@@ -633,10 +633,11 @@ async def run(
             else connect
         )
         from app.t100_v40_guardian_db_resilience import (
-            retry_count,retry_transient_db_call,
+            DB_CONNECTION_LIMIT,DB_TRANSIENT,retry_count,retry_transient_db_call,
         )
+        runtime_retries=retry_count(env)
         conn=await retry_transient_db_call(
-            lambda:connector(dsn,ca),retries=retry_count(env),pause=pause,
+            lambda:connector(dsn,ca),retries=runtime_retries,pause=pause,
         )
         stage="INCIDENT_WRITER_ROLE"
         if shared:
@@ -774,135 +775,200 @@ async def run(
         notifier=notifier_factory(hook,cooldown_seconds=0)
         stage="INCIDENT_PERSIST_OR_DISCORD"
         cycle=0
+        retry_used=0
+        uncommitted_nonhealthy=None
         while max_cycles is None or cycle<max_cycles:
-            cycle+=1
             try:
-                heartbeat=await asyncio.wait_for(observer(env),timeout=53)
-            except Exception:
-                heartbeat=V40CanaryGuardianHeartbeat(
-                    "V40_GUARDIAN_SIGNED_GET_OR_RUNTIME_FAILED_HALT"
-                )
-            code=_status_for_outbox(heartbeat)
-            healthy=code in (
-                "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
-                "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
-                "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
-                "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
-            )
-            # Scope 013/014/015 require a fresh UID binding throughout
-            # monitoring, not only during initialization. Preserve existing
-            # unsafe classifications; never report a healthy observation for
-            # an unverified account.
-            if (
-                reviewed
-                and reviewed_scope in (
-                    RECOVERY_SCOPE_013, RECOVERY_SCOPE_014, RECOVERY_SCOPE_015,
-                )
-                and healthy
-                and heartbeat.account_uid_bound is not True
-            ):
-                heartbeat = V40CanaryGuardianHeartbeat(
-                    "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
-                )
-                code = _status_for_outbox(heartbeat)
-                healthy = False
-            observer_detail = _safe_observer_detail(heartbeat)
-            transient_exchange = (
-                not healthy
-                and is_transient_exchange_connectivity(observer_detail)
-            )
-            # Pure exchange transport/rate-limit failures degrade freshness
-            # and block entries, but do not permanently latch the guardian.
-            # Every deliberate safety/identity/inventory/ledger failure and
-            # every unclassified failure remains a sticky critical incident.
-            critical_failure = (not healthy) and not transient_exchange
-            # Commit incident state BEFORE Discord and before continuing.
-            state=await outbox.observe(status=code,alert=critical_failure)
-            delivered=0
-            for pending in await outbox.pending(limit=10):
-                await outbox.mark_attempt(pending.seq)
+                if uncommitted_nonhealthy is not None:
+                    # Reassert the exact nonhealthy transition before any
+                    # new observation. The database trigger suppresses an
+                    # identical transition; critical latch is monotonic.
+                    failed_code,failed_alert=uncommitted_nonhealthy
+                    await outbox.observe(status=failed_code,alert=failed_alert)
+                    uncommitted_nonhealthy=None
                 try:
-                    sent=await asyncio.wait_for(
-                        notifier.send(OpsNotice(
-                            key="v40-canary-"+pending.code,
-                            title="V40 DEDICATED ACCOUNT GUARDIAN",
-                            description=(
-                                pending.code+
-                                (" — durable critical account incident. "
-                                 "Block entries and inspect MEXC manually."
-                                 if pending.severity=="critical" else
-                                 " — durable account guard warning. "
-                                 "Entries remain blocked until fresh healthy observations.")
-                            ),
-                            severity=pending.severity,
-                        ),force=True),
-                        timeout=8,
-                    )
+                    heartbeat=await asyncio.wait_for(observer(env),timeout=53)
                 except Exception:
-                    sent=False
-                if sent is not True:
-                    break
-                await outbox.mark_delivered(pending.seq)
-                delivered+=1
-            pending_count=await outbox.pending_count()
-            report=V40DurableGuardianStatus(
-                status=code,
-                operational_recovery_status=operational_recovery_status(
-                    observer_detail=observer_detail,
-                    healthy=healthy, critical_latched=state.critical_latched,
-                    pending_count=pending_count,
-                ),
-                observer_detail=observer_detail,
-                legacy_retirement_archive_verified=(
-                    type(heartbeat) is V40CanaryGuardianHeartbeat
-                    and heartbeat.legacy_retirement_archive_verified is True
-                ),
-                legacy_retirement_failure_predicate=_safe_retirement_failure(
-                    heartbeat
-                ),
-                critical_latched=state.critical_latched,
-                incident_pending=pending_count,
-                discord_delivered=delivered,
-                account_flat_two_get=(
-                    code=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
-                ),
-                owned_cross_native_sl_observed=(
-                    code=="OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
-                ),
-                logical_lifecycle_observed=(
-                    code=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
-                ),
-                owned_cross_positions_count=(
-                    heartbeat.owned_cross_positions_count if (
-                        type(heartbeat) is V40CanaryGuardianHeartbeat
-                        and type(heartbeat.owned_cross_positions_count) is int
-                        and 0<=heartbeat.owned_cross_positions_count<=4
-                        and code in (
-                            "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
-                            "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
+                    heartbeat=V40CanaryGuardianHeartbeat(
+                        "V40_GUARDIAN_SIGNED_GET_OR_RUNTIME_FAILED_HALT"
+                    )
+                code=_status_for_outbox(heartbeat)
+                healthy=code in (
+                    "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
+                    "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
+                    "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
+                    "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
+                )
+                # Scope 013/014/015 require a fresh UID binding throughout
+                # monitoring, not only during initialization. Preserve existing
+                # unsafe classifications; never report a healthy observation for
+                # an unverified account.
+                if (
+                    reviewed
+                    and reviewed_scope in (
+                        RECOVERY_SCOPE_013, RECOVERY_SCOPE_014, RECOVERY_SCOPE_015,
+                    )
+                    and healthy
+                    and heartbeat.account_uid_bound is not True
+                ):
+                    heartbeat = V40CanaryGuardianHeartbeat(
+                        "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+                    )
+                    code = _status_for_outbox(heartbeat)
+                    healthy = False
+                observer_detail = _safe_observer_detail(heartbeat)
+                transient_exchange = (
+                    not healthy
+                    and is_transient_exchange_connectivity(observer_detail)
+                )
+                # Pure exchange transport/rate-limit failures degrade freshness
+                # and block entries, but do not permanently latch the guardian.
+                # Every deliberate safety/identity/inventory/ledger failure and
+                # every unclassified failure remains a sticky critical incident.
+                critical_failure = (not healthy) and not transient_exchange
+                # Commit incident state BEFORE Discord and before continuing.
+                # Never refresh a healthy timestamp from stale signed GET evidence.
+                # Preserve a nonhealthy observation if its commit is uncertain.
+                uncommitted_nonhealthy=(code,critical_failure) if not healthy else None
+                state=await outbox.observe(status=code,alert=critical_failure)
+                uncommitted_nonhealthy=None
+                delivered=0
+                for pending in await outbox.pending(limit=10):
+                    await outbox.mark_attempt(pending.seq)
+                    try:
+                        sent=await asyncio.wait_for(
+                            notifier.send(OpsNotice(
+                                key="v40-canary-"+pending.code,
+                                title="V40 DEDICATED ACCOUNT GUARDIAN",
+                                description=(
+                                    pending.code+
+                                    (" — durable critical account incident. "
+                                     "Block entries and inspect MEXC manually."
+                                     if pending.severity=="critical" else
+                                     " — durable account guard warning. "
+                                     "Entries remain blocked until fresh healthy observations.")
+                                ),
+                                severity=pending.severity,
+                            ),force=True),
+                            timeout=8,
                         )
-                    ) else 0
-                ),
-                guardian_outbox_committed=True,
-            )
-            emit(json.dumps(asdict(report),sort_keys=True))
-            if emit is print:
-                # Long-running Render Python workers can buffer stdout,
-                # hiding the guardian's 5-second GET-only heartbeats.
-                sys.stdout.flush()
-            # The durable incident/outbox has already committed the
-            # critical alert BEFORE this point. Do not restart this Render
-            # worker for every recurrence of the *same* unsafe account
-            # state: keep running independent GET/SQL observations so the
-            # operator gets fresh evidence and recovery can be monitored.
-            # The sticky critical latch and final POST gate still prohibit
-            # ALL new entries, including after a subsequent healthy read.
-            #
-            # A database/outbox failure above still raises and exits 2.
-            # --once returns the current critical report (CLI exit 2).
-            if max_cycles is not None and cycle>=max_cycles:
-                return report
-            await pause(float(interval) + random.uniform(0.0, 1.0))
+                    except Exception:
+                        sent=False
+                    if sent is not True:
+                        break
+                    await outbox.mark_delivered(pending.seq)
+                    delivered+=1
+                pending_count=await outbox.pending_count()
+                report=V40DurableGuardianStatus(
+                    status=code,
+                    operational_recovery_status=operational_recovery_status(
+                        observer_detail=observer_detail,
+                        healthy=healthy, critical_latched=state.critical_latched,
+                        pending_count=pending_count,
+                    ),
+                    observer_detail=observer_detail,
+                    legacy_retirement_archive_verified=(
+                        type(heartbeat) is V40CanaryGuardianHeartbeat
+                        and heartbeat.legacy_retirement_archive_verified is True
+                    ),
+                    legacy_retirement_failure_predicate=_safe_retirement_failure(
+                        heartbeat
+                    ),
+                    critical_latched=state.critical_latched,
+                    incident_pending=pending_count,
+                    discord_delivered=delivered,
+                    account_flat_two_get=(
+                        code=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+                    ),
+                    owned_cross_native_sl_observed=(
+                        code=="OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
+                    ),
+                    logical_lifecycle_observed=(
+                        code=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
+                    ),
+                    owned_cross_positions_count=(
+                        heartbeat.owned_cross_positions_count if (
+                            type(heartbeat) is V40CanaryGuardianHeartbeat
+                            and type(heartbeat.owned_cross_positions_count) is int
+                            and 0<=heartbeat.owned_cross_positions_count<=4
+                            and code in (
+                                "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
+                                "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
+                            )
+                        ) else 0
+                    ),
+                    guardian_outbox_committed=True,
+                )
+                emit(json.dumps(asdict(report),sort_keys=True))
+                if emit is print:
+                    # Long-running Render Python workers can buffer stdout,
+                    # hiding the guardian's 5-second GET-only heartbeats.
+                    sys.stdout.flush()
+                # The durable incident/outbox has already committed the
+                # critical alert BEFORE this point. Do not restart this Render
+                # worker for every recurrence of the *same* unsafe account
+                # state: keep running independent GET/SQL observations so the
+                # operator gets fresh evidence and recovery can be monitored.
+                # The sticky critical latch and final POST gate still prohibit
+                # ALL new entries, including after a subsequent healthy read.
+                #
+                # A database/outbox failure above still raises and exits 2.
+                # --once returns the current critical report (CLI exit 2).
+                retry_used=0
+                cycle+=1
+                if max_cycles is not None and cycle>=max_cycles:
+                    return report
+                await pause(float(interval) + random.uniform(0.0, 1.0))
+            except GuardianIncidentHalted as error:
+                # The outbox exposes only a fixed operation code and a
+                # sanitized DB category. Do not log original exceptions.
+                operation=str(error)
+                retryable=operation in (
+                    "GUARDIAN_INCIDENT_STAGE_FAILED",
+                    "GUARDIAN_INCIDENT_PENDING_GET_FAILED",
+                    "GUARDIAN_INCIDENT_COUNT_FAILED",
+                ) and error.db_category in (DB_TRANSIENT,DB_CONNECTION_LIMIT)
+                will_retry=retryable and retry_used<runtime_retries
+                emit(json.dumps({
+                    "status":"V40_GUARDIAN_RUNTIME_OUTBOX_FAILURE",
+                    "operation":operation if operation in (
+                        "GUARDIAN_INCIDENT_STAGE_FAILED",
+                        "GUARDIAN_INCIDENT_PENDING_GET_FAILED",
+                        "GUARDIAN_INCIDENT_COUNT_FAILED",
+                        "GUARDIAN_INCIDENT_ATTEMPT_FAILED",
+                        "GUARDIAN_INCIDENT_DELIVERY_ACK_FAILED",
+                    ) else "GUARDIAN_INCIDENT_OTHER",
+                    "db_category":error.db_category if error.db_category in (
+                        "TRANSIENT","CONNECTION_LIMIT","AUTH","PERMISSION","OTHER",
+                    ) else "OTHER",
+                    "retrying":will_retry,
+                    "retry_used":retry_used,
+                    "entry_allowed":False,"live_authorization":False,
+                    "guardian_outbox_committed":False,"mexc_posts":0,
+                },sort_keys=True))
+                if emit is print:
+                    sys.stdout.flush()
+                if not will_retry:
+                    raise
+                # A failed attempt or delivery acknowledgement can have an
+                # ambiguous side effect; never blindly replay those writes.
+                retry_used+=1
+                await asyncio.wait_for(conn.close(),timeout=5)
+                conn=None
+                await pause(min(0.5*(2**(retry_used-1)),2.0))
+                conn=await connector(dsn,ca)
+                if shared:
+                    await verify_existing_runtime_for_guardian(conn)
+                else:
+                    await verify_alert_writer_role(conn)
+                outbox=GuardianIncidentOutbox(
+                    conn,scope_sha256=reviewed_scope if reviewed else SCOPE,
+                )
+                # Require exclusive lock; never proceed if another worker
+                # took ownership during recovery.
+                await outbox.acquire_singleton()
+                # Loop starts with a fresh signed observation. No stale
+                # healthy timestamp, permit or latch reset is manufactured.
         raise V40DurableGuardianHalted("V40_DURABLE_GUARDIAN_UNEXPECTED_EXIT")
     except V40DurableGuardianHalted:
         raise

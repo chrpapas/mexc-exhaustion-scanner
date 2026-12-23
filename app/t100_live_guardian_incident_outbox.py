@@ -58,6 +58,15 @@ WHERE scope_sha256=$1 AND delivered_at IS NULL
 class GuardianIncidentHalted(RuntimeError):
     """Fixed nonsecret failure code. Do not include database exceptions."""
 
+    db_category: str = "OTHER"
+
+
+def _db_failure(code: str, error: Exception) -> GuardianIncidentHalted:
+    from app.t100_v40_guardian_db_resilience import classify_db_exception
+    failure = GuardianIncidentHalted(code)
+    failure.db_category = classify_db_exception(error)
+    return failure
+
 
 @dataclass(frozen=True)
 class GuardianIncidentStage:
@@ -94,8 +103,8 @@ class GuardianIncidentOutbox:
             value = await self._conn.fetchval(
                 "SELECT pg_try_advisory_lock(110035, 100225)"
             )
-        except Exception:
-            raise GuardianIncidentHalted("GUARDIAN_INCIDENT_SINGLETON_UNAVAILABLE") from None
+        except Exception as error:
+            raise _db_failure("GUARDIAN_INCIDENT_SINGLETON_UNAVAILABLE", error) from None
         if value is not True:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_ALREADY_RUNNING")
 
@@ -105,8 +114,8 @@ class GuardianIncidentOutbox:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_STATUS_INVALID")
         try:
             row = await self._conn.fetchrow(_STAGE,self._scope,status,alert)
-        except Exception:
-            raise GuardianIncidentHalted("GUARDIAN_INCIDENT_STAGE_FAILED") from None
+        except Exception as error:
+            raise _db_failure("GUARDIAN_INCIDENT_STAGE_FAILED", error) from None
         if (row is None or
                 type(row["revision"]) is not int or row["revision"] < 1 or
                 type(row["critical_latched"]) is not bool):
@@ -119,8 +128,8 @@ class GuardianIncidentOutbox:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_LIMIT_INVALID")
         try:
             rows = await self._conn.fetch(_PENDING,self._scope,limit)
-        except Exception:
-            raise GuardianIncidentHalted("GUARDIAN_INCIDENT_PENDING_GET_FAILED") from None
+        except Exception as error:
+            raise _db_failure("GUARDIAN_INCIDENT_PENDING_GET_FAILED", error) from None
         if not isinstance(rows,(list,tuple)) or len(rows)>limit:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_PENDING_UNVERIFIED")
         result=[]
@@ -145,8 +154,8 @@ class GuardianIncidentOutbox:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_SEQ_INVALID")
         try:
             attempts=await self._conn.fetchval(_ATTEMPT,self._scope,seq)
-        except Exception:
-            raise GuardianIncidentHalted("GUARDIAN_INCIDENT_ATTEMPT_FAILED") from None
+        except Exception as error:
+            raise _db_failure("GUARDIAN_INCIDENT_ATTEMPT_FAILED", error) from None
         if type(attempts) is not int or attempts<1:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_ATTEMPT_UNACKNOWLEDGED")
         return attempts
@@ -156,16 +165,16 @@ class GuardianIncidentOutbox:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_SEQ_INVALID")
         try:
             val=await self._conn.fetchval(_ACK,self._scope,seq)
-        except Exception:
-            raise GuardianIncidentHalted("GUARDIAN_INCIDENT_DELIVERY_ACK_FAILED") from None
+        except Exception as error:
+            raise _db_failure("GUARDIAN_INCIDENT_DELIVERY_ACK_FAILED", error) from None
         if type(val) is not int or val!=seq:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_DELIVERY_UNACKNOWLEDGED")
 
     async def pending_count(self) -> int:
         try:
             n=await self._conn.fetchval(_COUNT,self._scope)
-        except Exception:
-            raise GuardianIncidentHalted("GUARDIAN_INCIDENT_COUNT_FAILED") from None
+        except Exception as error:
+            raise _db_failure("GUARDIAN_INCIDENT_COUNT_FAILED", error) from None
         if type(n) is not int or n<0:
             raise GuardianIncidentHalted("GUARDIAN_INCIDENT_COUNT_UNVERIFIED")
         return n
