@@ -322,6 +322,14 @@ class V40LogicalPositionExecutor:
             raise V40LogicalPositionExecutorHalted(
                 "V40_LOGICAL_MANAGEMENT_PERMIT_CANNOT_OPEN_NO_POST",
             )
+        if checked.strategy_sizing_only and (
+            type(total_contracts) is not D
+            or not total_contracts.is_finite()
+            or total_contracts != checked.strategy_entry_contracts
+        ):
+            raise V40LogicalPositionExecutorHalted(
+                "V40_LOGICAL_STRATEGY_CONTRACT_QUANTITY_MISMATCH_NO_POST",
+            )
         await self._require_fence()             # before anything durable
         if (
             type(leverage) is not int

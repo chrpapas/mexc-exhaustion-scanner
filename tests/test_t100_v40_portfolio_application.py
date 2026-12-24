@@ -804,3 +804,37 @@ async def test_unopened_default_1x_ambiguous_post_reconciles_without_resend(
     stops = [s for s in venue.stops.values() if s["state"] == 1]
     assert len(stops) == 3 and sum(D(str(s["vol"])) for s in stops) == D("50")
     assert {D(str(s["stopLossPrice"])) for s in stops} == {D("175")}
+
+
+@pytest.mark.asyncio
+async def test_integrated_strategy_only_exact_lot_opens_in_isolated_venue(world):
+    """No real exchange I/O: full app, isolated Postgres and mock venue."""
+    from app.t100_v40_render_four_slot_portfolio_worker import _caps_from_env
+    from tests.test_t100_v40_production_permit_provider import _owner_env, _provider
+
+    venue, build, clock, conn, notices = world
+    values = _owner_env(
+        T100_V40_PORTFOLIO_APPLICATION_ENABLED="true",
+        T100_V40_PORTFOLIO_MAX_ORDER_USDT="1",
+        T100_V40_PORTFOLIO_MAX_TOTAL_USDT="1",
+        T100_V40_PORTFOLIO_MAX_DAILY_LOSS_USDT="1",
+    )
+    provider = _provider(values)  # mock fresh Guardian/key evidence only
+    app = build(provider)
+    app.caps = _caps_from_env(values, strategy_sizing_only=True)
+
+    async def obsolete_daily_cap_read():
+        raise AssertionError("fixed daily-loss cap read must not be used")
+
+    app.daily_loss = obsolete_daily_cap_read
+    await add_stage2(conn, 41, "ALPHA_USDT")
+    report = await app.run_cycle()
+    assert report.status == "V40_APP_ENTRY_OPENED", report.events
+    assert report.order_contracts == "50"
+    assert report.child_count == 3
+    assert report.entry_permit_result == "RETURNED"
+    assert len(venue.posts) == 3
+    assert sum(D(payload["vol"]) for _, payload in venue.posts) == D("50")
+    assert all(D(payload["stopLossPrice"]) == D("175") for _, payload in venue.posts)
+    assert all(payload["leverage"] == 3 and payload["openType"] == 2
+               for _, payload in venue.posts)

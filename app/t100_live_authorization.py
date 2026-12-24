@@ -199,9 +199,9 @@ _PERMIT_SENTINEL = object()
 
 @dataclass(frozen=True, init=False)
 class LiveMutationPermit:
-    max_position_notional_usdt: Decimal
-    max_total_notional_usdt: Decimal
-    max_daily_loss_usdt: Decimal
+    max_position_notional_usdt: Decimal | None
+    max_total_notional_usdt: Decimal | None
+    max_daily_loss_usdt: Decimal | None
     leverage: int
     scope: str
     signal_id: int | None
@@ -218,13 +218,17 @@ class LiveMutationPermit:
     # Explicit account-owner authorization for full real-money V40 operation
     # without a pre-release artifact. Portfolio-scope, supervised permits only.
     owner_authorized_full_live: bool = False
+    # In the integrated strategy path, monetary fields are either exact
+    # signal-derived amounts (entry) or absent (management); no daily cap.
+    strategy_sizing_only: bool = False
+    strategy_entry_contracts: Decimal | None = None
 
     def __init__(
         self,
         *,
-        max_position_notional_usdt: Decimal,
-        max_total_notional_usdt: Decimal,
-        max_daily_loss_usdt: Decimal,
+        max_position_notional_usdt: Decimal | None,
+        max_total_notional_usdt: Decimal | None,
+        max_daily_loss_usdt: Decimal | None,
         leverage: int,
         scope: str,
         _sentinel: object,
@@ -235,6 +239,8 @@ class LiveMutationPermit:
         supervised_validation: bool = False,
         owner_risk_accepted_unverified_fields: frozenset[str] = frozenset(),
         owner_authorized_full_live: bool = False,
+        strategy_sizing_only: bool = False,
+        strategy_entry_contracts: Decimal | None = None,
     ) -> None:
         if _sentinel is not _PERMIT_SENTINEL:
             raise LiveAuthorizationHalted(
@@ -272,6 +278,45 @@ class LiveMutationPermit:
         object.__setattr__(
             self, "owner_authorized_full_live", owner_authorized_full_live,
         )
+        object.__setattr__(self, "strategy_sizing_only", strategy_sizing_only)
+        object.__setattr__(self, "strategy_entry_contracts", strategy_entry_contracts)
+
+
+def _positive_permit_amount(value: object) -> bool:
+    return type(value) is Decimal and value.is_finite() and value > 0
+
+
+def _valid_permit_amounts(permit: LiveMutationPermit) -> bool:
+    if type(permit.strategy_sizing_only) is not bool:
+        return False
+    if permit.strategy_sizing_only:
+        if (
+            permit.scope != V40_PORTFOLIO_SCOPE
+            or permit.owner_authorized_full_live is not True
+            or permit.supervised_validation is not True
+            or permit.max_daily_loss_usdt is not None
+        ):
+            return False
+        if permit.management_only is True:
+            return (
+                permit.max_position_notional_usdt is None
+                and permit.max_total_notional_usdt is None
+                and permit.strategy_entry_contracts is None
+            )
+        return (
+            _positive_permit_amount(permit.max_position_notional_usdt)
+            and _positive_permit_amount(permit.max_total_notional_usdt)
+            and permit.max_position_notional_usdt <= permit.max_total_notional_usdt
+            and _positive_permit_amount(permit.strategy_entry_contracts)
+        )
+    return (
+        permit.strategy_entry_contracts is None
+        and all(_positive_permit_amount(value) for value in (
+            permit.max_position_notional_usdt,
+            permit.max_total_notional_usdt, permit.max_daily_loss_usdt,
+        ))
+        and permit.max_position_notional_usdt <= permit.max_total_notional_usdt
+    )
 
 
 def issue_v40_supervised_canary_permit(
@@ -398,17 +443,7 @@ def require_live_mutation_permit(
             permit.owner_risk_accepted_unverified_fields
             <= OWNER_RISK_ACCEPTANCE_FIELDS
         )
-        or any(
-            type(value) is not Decimal
-            or not value.is_finite()
-            or value <= 0
-            for value in (
-                permit.max_position_notional_usdt,
-                permit.max_total_notional_usdt,
-                permit.max_daily_loss_usdt,
-            )
-        )
-        or permit.max_position_notional_usdt > permit.max_total_notional_usdt
+        or not _valid_permit_amounts(permit)
     ):
         raise LiveAuthorizationHalted("LIVE_MUTATION_PERMIT_INVALID")
     if permit.scope==V40_CANARY_SCOPE:
@@ -757,7 +792,7 @@ def issue_v40_four_slot_emergency_recovery_permit(
     if type(evidence) is not V40FourSlotEmergencyRecoveryEvidence:
         raise LiveAuthorizationHalted("V40_EMERGENCY_RECOVERY_EVIDENCE_INVALID")
     problems = list(evidence.failures())
-    problems.extend(controls.readiness_failures())
+    problems.extend(controls.readiness_failures(allow_strategy_sizing=owner_authorized_full_live is True))
     if controls.mode != "live":
         problems.append("live_execution_mode_required")
     if (
@@ -786,6 +821,7 @@ def issue_v40_four_slot_emergency_recovery_permit(
         management_only=True,
         supervised_validation=True,
         owner_authorized_full_live=owner_authorized_full_live,
+        strategy_sizing_only=controls.strategy_sizing_only,
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)
@@ -922,6 +958,7 @@ class V40OwnerAuthorizedEntryEvidence:
     owner_authorized_full_live: bool
     projected_open_position_count_after_entry: int
     exchange_leverage_plan: "V40CrossLeveragePlan | None" = None
+    strategy_entry_contracts: Decimal | None = None
 
     def failures(self) -> tuple[str, ...]:
         names = (
@@ -983,7 +1020,7 @@ def issue_v40_owner_authorized_portfolio_permit(
     if type(evidence) is not V40OwnerAuthorizedEntryEvidence:
         raise LiveAuthorizationHalted("V40_OWNER_AUTHORIZED_EVIDENCE_INVALID")
     problems = list(evidence.failures())
-    problems.extend(controls.readiness_failures())
+    problems.extend(controls.readiness_failures(allow_strategy_sizing=True))
     if controls.mode != "live":
         problems.append("live_execution_mode_required")
     if (
@@ -998,7 +1035,10 @@ def issue_v40_owner_authorized_portfolio_permit(
         or not 1 <= evidence.projected_open_position_count_after_entry <= 4
     ):
         problems.append("four_slot_occupancy_invalid")
-    if (
+    if controls.strategy_sizing_only:
+        if not _positive_permit_amount(evidence.strategy_entry_contracts):
+            problems.append("exact_strategy_contract_quantity_required")
+    elif (
         type(controls.max_position_notional_usdt) is not Decimal
         or type(controls.max_total_notional_usdt) is not Decimal
         or type(controls.max_daily_loss_usdt) is not Decimal
@@ -1037,13 +1077,20 @@ def issue_v40_owner_authorized_portfolio_permit(
         else:
             if gross > equity * controls.leverage:
                 problems.append("cross_margin_gross_exceeds_leverage_capacity")
+            if controls.strategy_sizing_only and (
+                not _positive_permit_amount(leverage_plan.exact_order_notional_usdt)
+                or leverage_plan.exact_order_notional_usdt > gross
+            ):
+                problems.append("exact_strategy_order_notional_invalid")
             if (
-                type(controls.max_total_notional_usdt) is Decimal
+                not controls.strategy_sizing_only
+                and type(controls.max_total_notional_usdt) is Decimal
                 and gross > controls.max_total_notional_usdt
             ):
                 problems.append("portfolio_cap_below_exact_strategy_gross")
             if (
-                type(controls.max_daily_loss_usdt) is Decimal
+                not controls.strategy_sizing_only
+                and type(controls.max_daily_loss_usdt) is Decimal
                 and controls.max_daily_loss_usdt > equity
             ):
                 problems.append("daily_loss_cap_exceeds_collateral")
@@ -1053,8 +1100,14 @@ def issue_v40_owner_authorized_portfolio_permit(
             + ",".join(dict.fromkeys(problems))
         )
     permit = LiveMutationPermit(
-        max_position_notional_usdt=controls.max_position_notional_usdt,
-        max_total_notional_usdt=controls.max_total_notional_usdt,
+        max_position_notional_usdt=(
+            leverage_plan.exact_order_notional_usdt if controls.strategy_sizing_only
+            else controls.max_position_notional_usdt
+        ),
+        max_total_notional_usdt=(
+            leverage_plan.portfolio_gross_after_entry_usdt if controls.strategy_sizing_only
+            else controls.max_total_notional_usdt
+        ),
         max_daily_loss_usdt=controls.max_daily_loss_usdt,
         leverage=controls.leverage,
         scope=V40_PORTFOLIO_SCOPE,
@@ -1063,6 +1116,8 @@ def issue_v40_owner_authorized_portfolio_permit(
         production_trial_accepted=False,
         supervised_validation=True,
         owner_authorized_full_live=True,
+        strategy_sizing_only=controls.strategy_sizing_only,
+        strategy_entry_contracts=evidence.strategy_entry_contracts if controls.strategy_sizing_only else None,
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)
@@ -1082,7 +1137,7 @@ def issue_v40_owner_authorized_management_permit(
             "V40_OWNER_AUTHORIZED_MANAGEMENT_EVIDENCE_INVALID"
         )
     problems = list(evidence.failures())
-    problems.extend(controls.readiness_failures())
+    problems.extend(controls.readiness_failures(allow_strategy_sizing=True))
     if controls.mode != "live":
         problems.append("live_execution_mode_required")
     if (
@@ -1111,6 +1166,7 @@ def issue_v40_owner_authorized_management_permit(
         management_only=True,
         supervised_validation=True,
         owner_authorized_full_live=True,
+        strategy_sizing_only=controls.strategy_sizing_only,
         _sentinel=_PERMIT_SENTINEL,
     )
     return require_certified_transport_permit(permit)

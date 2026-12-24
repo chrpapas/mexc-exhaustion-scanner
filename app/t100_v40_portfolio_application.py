@@ -281,9 +281,14 @@ class V40PortfolioApplication:
         exchange_leverage_plan: Any = None,
         projected_open_position_count_after_entry: int | None = None,
         current_contract_lots_ticks_and_liquidity_verified: bool = False,
+        strategy_entry_contracts: D | None = None,
     ) -> Any:
         """Collect a permit without changing legacy two-argument test providers."""
         if getattr(self.permit_provider, "contextual_permit_provider", False) is True:
+            strategy_context = (
+                {"strategy_entry_contracts": strategy_entry_contracts}
+                if self.caps.strategy_sizing_only and not management else {}
+            )
             result = self.permit_provider(
                 signal_id, symbol, management=management,
                 exchange_leverage_plan=exchange_leverage_plan,
@@ -298,6 +303,7 @@ class V40PortfolioApplication:
                 current_contract_lots_ticks_and_liquidity_verified=(
                     current_contract_lots_ticks_and_liquidity_verified
                 ),
+                **strategy_context,
             )
         else:
             result = self.permit_provider(signal_id, symbol)
@@ -1054,7 +1060,9 @@ class V40PortfolioApplication:
         report.child_count = len(children)
         limit = frozen_lot_risk_limit_exceeded(intent, SimpleNamespace(
             portfolio_notional_usdt=gross, current_account_equity_usdt=equity,
-            realized_today_loss_usdt=await self.daily_loss(),
+            realized_today_loss_usdt=(
+                None if self.caps.strategy_sizing_only else await self.daily_loss()
+            ),
         ), self.caps)
         if limit is not None:
             report.status = "V40_APP_" + limit
@@ -1150,6 +1158,7 @@ class V40PortfolioApplication:
             exchange_leverage_plan=plan,
             projected_open_position_count_after_entry=report.slots_in_use + 1,
             current_contract_lots_ticks_and_liquidity_verified=True,
+            strategy_entry_contracts=intent.volume_contracts,
         )
         report.entry_permit_result = (
             "UNAVAILABLE" if permit is None else "RETURNED"
@@ -1295,6 +1304,7 @@ async def run_application_monitor(
         SOURCE_DSN,
         WRITER_DSN,
         _caps_from_env,
+        application_strategy_sizing_only,
         validate_portfolio_config,
     )
 
@@ -1312,7 +1322,8 @@ async def run_application_monitor(
             return 0
         while True:
             await pause(3600.0)
-    configured = validate_portfolio_config(env)
+    strategy_sizing_only = application_strategy_sizing_only(env)
+    configured = validate_portfolio_config(env, strategy_sizing_only=strategy_sizing_only)
     if not configured.release_config_verified:
         print(json.dumps(asdict(configured), sort_keys=True), flush=True)
         return 2
@@ -1323,6 +1334,7 @@ async def run_application_monitor(
         "execution_mode": env.get("T100_EXECUTION_MODE", "paper"),
         "trading_mode": env.get("TRADING_MODE", "paper"),
         "execution_enabled": env.get("EXECUTION_ENABLED") == "true",
+        "strategy_sizing_only": strategy_sizing_only,
         "live_kill_switch": env.get("T100_LIVE_KILL_SWITCH") == "true",
         "live_order_api_enabled": env.get("T100_LIVE_ORDER_API_ENABLED") == "true",
     }, sort_keys=True), flush=True)
@@ -1371,7 +1383,7 @@ async def run_application_monitor(
     )
     app = V40PortfolioApplication(
         env=env, source_pool=source, runtime_pool=runtime, client=client,
-        public_get=public, caps=_caps_from_env(env),
+        public_get=public, caps=_caps_from_env(env, strategy_sizing_only=strategy_sizing_only),
         permit_provider=production_permit_provider(
             env, runtime_pool=runtime, public_get=public,
         ),

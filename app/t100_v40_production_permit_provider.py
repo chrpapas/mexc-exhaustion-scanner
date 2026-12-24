@@ -44,7 +44,9 @@ from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_role_preflight import TARGET_ROLE
 from app.t100_v40_canary_key_permissions import read_v40_key_permissions_signed_get
 from app.t100_v40_guardian_post_gate import PostgresV40GuardianPostGate
-from app.t100_v40_render_four_slot_portfolio_worker import portfolio_execution_controls
+from app.t100_v40_render_four_slot_portfolio_worker import (
+    application_strategy_sizing_only, portfolio_execution_controls,
+)
 
 EVIDENCE_PATH_KEY = "T100_V40_PORTFOLIO_RELEASE_EVIDENCE_PATH"
 EVIDENCE_DIGEST_KEY = "T100_V40_PORTFOLIO_RELEASE_EVIDENCE_SHA256"
@@ -416,6 +418,7 @@ class V40ProductionPermitProvider:
         account_ownership_verified: bool,
         legacy_recovery_verified: bool,
         current_contract_lots_ticks_and_liquidity_verified: bool,
+        strategy_entry_contracts: D | None = None,
     ) -> Any:
         """Issue a full-live permit from current runtime evidence only.
 
@@ -426,7 +429,9 @@ class V40ProductionPermitProvider:
         self.last_owner_authorized_full_live = True
         self.last_owner_risk_accepted_unverified_fields = frozenset()
         try:
-            controls = portfolio_execution_controls(self.env)
+            controls = portfolio_execution_controls(
+                self.env, strategy_sizing_only=application_strategy_sizing_only(self.env),
+            )
         except (TypeError, ValueError):
             self._fail("V40_OWNER_AUTHORIZED_CONTROLS_INVALID")
             return None
@@ -474,6 +479,7 @@ class V40ProductionPermitProvider:
                         projected_open_position_count_after_entry
                     ),
                     exchange_leverage_plan=exchange_leverage_plan,
+                    strategy_entry_contracts=strategy_entry_contracts,
                 )
                 self.last_failures = evidence.failures()
                 permit = issue_v40_owner_authorized_portfolio_permit(
@@ -507,6 +513,7 @@ class V40ProductionPermitProvider:
         account_ownership_verified: bool = False,
         legacy_recovery_verified: bool = False,
         current_contract_lots_ticks_and_liquidity_verified: bool = False,
+        strategy_entry_contracts: D | None = None,
     ) -> Any:
         self.last_status = "V40_PRODUCTION_PERMIT_NOT_AUTHORIZED"
         self.last_failures = ()
@@ -527,6 +534,7 @@ class V40ProductionPermitProvider:
                 current_contract_lots_ticks_and_liquidity_verified=(
                     current_contract_lots_ticks_and_liquidity_verified
                 ),
+                strategy_entry_contracts=strategy_entry_contracts,
             )
         try:
             controls = portfolio_execution_controls(self.env)
@@ -710,7 +718,9 @@ class V40ProductionPermitProvider:
     ) -> Any:
         self.last_owner_authorized_full_live = True
         try:
-            controls = portfolio_execution_controls(self.env)
+            controls = portfolio_execution_controls(
+                self.env, strategy_sizing_only=application_strategy_sizing_only(self.env),
+            )
         except (TypeError, ValueError):
             self._fail("V40_OWNER_AUTHORIZED_CONTROLS_INVALID")
             return None
