@@ -162,4 +162,5 @@ jobs:
           tests/test_t100_v40_guardian_recovery_011.py
           tests/test_t100_v40_guardian_recovery_012.py
           tests/test_t100_v40_guardian_recovery_013.py
+          tests/test_t100_v40_guardian_recovery_016.py
           tests/test_t100_v40_guardian_connection_limits_postgres.py
