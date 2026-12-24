@@ -790,6 +790,8 @@ class V40PortfolioApplication:
         report.slots_in_use = len(logicals)
         await self._entry(report, owned={r["symbol"] for r in logicals},
                           now_s=now_s, bar_open=bar_open)
+        if report.status == PRECHECK_READ_DEGRADED:
+            return report
         # Bookend 2: the same pinned account after everything above.
         if report.ordinary and not await self._bound():
             report.status = "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
@@ -1108,6 +1110,12 @@ class V40PortfolioApplication:
         identity_bookended = await self._bound()
         if not identity_bookended:
             report.status = "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
+            report.account_identity_verified = False
+            if (getattr(self, "_uid_read_transient", False)
+                    and not report.order_post_may_have_occurred
+                    and report.slots_in_use == 0):
+                report.status = PRECHECK_READ_DEGRADED
+                report.events.append("precheck:ACCOUNT_UID:TRANSIENT_READ_UNAVAILABLE")
             return
         second_assets = await self._assets()
         margin_bookended = all(

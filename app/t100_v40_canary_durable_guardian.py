@@ -277,6 +277,14 @@ _SAFE_STARTUP_REASONS=frozenset({
     "V40_RECOVERY_015_UNEXPECTED_CURRENT_ACTIVITY",
     "V40_RECOVERY_015_NEW_SCOPE_NOT_CLEAN",
     "V40_RECOVERY_015_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
+    "V40_RECOVERY_016_OPERATOR_APPROVAL_MISSING",
+    "V40_RECOVERY_016_PREDECESSOR_NOT_REVIEWED_FLAT_LATCHED",
+    "V40_RECOVERY_016_CRITICAL_HISTORY_MISMATCH",
+    "V40_RECOVERY_016_PREDECESSOR_DELIVERY_PENDING",
+    "V40_RECOVERY_016_EXISTING_SCOPE_UNKNOWN",
+    "V40_RECOVERY_016_FRESH_PINNED_FLAT_LEDGER_UNVERIFIED",
+    "V40_RECOVERY_016_NEW_SCOPE_NOT_CLEAN",
+    "V40_RECOVERY_016_DB_OR_CURRENT_REVIEW_UNAVAILABLE",
 })
 
 
@@ -604,6 +612,10 @@ async def run(
             select_fifteenth_reviewed_scope,V40GuardianRecovery015Halted,
             RECOVERY_SCOPE_015,
         )
+        from app.t100_v40_guardian_recovery_016 import (
+            select_sixteenth_reviewed_scope,V40GuardianRecovery016Halted,
+            RECOVERY_SCOPE_016,
+        )
     if shared:
         from app.t100_v40_guardian_shared_db import (
             V40SharedGuardianDatabaseHalted,
@@ -670,6 +682,12 @@ async def run(
             # No opt-in -> unchanged 004 behavior and no release.
             stage="AUDITED_ROLLOVER_REVIEW"
             if env.get(
+                "T100_V40_GUARDIAN_RECOVERY_016_OPERATOR_APPROVED"
+            )=="true":
+                reviewed_scope,reviewed_reason=await select_sixteenth_reviewed_scope(
+                    conn,env=env,observe=observer,pause=pause,
+                )
+            elif env.get(
                 "T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED"
             )=="true":
                 reviewed_scope,reviewed_reason=await select_fifteenth_reviewed_scope(
@@ -808,6 +826,7 @@ async def run(
                     reviewed
                     and reviewed_scope in (
                         RECOVERY_SCOPE_013, RECOVERY_SCOPE_014, RECOVERY_SCOPE_015,
+                        RECOVERY_SCOPE_016,
                     )
                     and healthy
                     and heartbeat.account_uid_bound is not True
@@ -986,6 +1005,7 @@ async def run(
             V40GuardianRecovery010Halted,V40GuardianRecovery011Halted,
             V40GuardianRecovery012Halted,V40GuardianRecovery013Halted,
             V40GuardianRecovery014Halted,V40GuardianRecovery015Halted,
+            V40GuardianRecovery016Halted,
         )):
             reason=str(error)
             if reason in _SAFE_STARTUP_REASONS:

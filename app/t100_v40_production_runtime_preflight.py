@@ -303,7 +303,11 @@ async def run_production_preflight(
             ))
         except Exception:
             pass
-        guardian = await PostgresV40GuardianPostGate(pools["ledger"]).verify()
+        from app.t100_v40_guardian_recovery_016 import APPROVAL_KEY, reviewed_scope_for_env
+        guardian = await PostgresV40GuardianPostGate(
+            pools["ledger"], **({"reviewed_scope": reviewed_scope_for_env(env)}
+                                if env.get(APPROVAL_KEY) == "true" else {}),
+        ).verify()
         guardian_gate_status = guardian.status
         retirement_verified, retirement_status = await _retirement_diagnostic(
             pools["ledger"],

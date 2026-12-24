@@ -18,6 +18,7 @@ from typing import Any
 from app.t100_live_db_inspect import EXPECTED_DATABASE
 from app.t100_live_role_preflight import TARGET_ROLE
 from app.t100_v40_guardian_recovery_015 import ACTIVE_REVIEWED_SCOPE
+from app.t100_v40_guardian_recovery_016 import RECOVERY_SCOPE_016
 
 # The guardian scans at 3-5 seconds. Allow no stale (>15 sec) readiness.
 _MAX_AGE_SECONDS=15
@@ -39,10 +40,13 @@ class V40GuardianPostGateEvidence:
 class PostgresV40GuardianPostGate:
     """Check live guardian state using the restricted runtime DB connection."""
 
-    def __init__(self,pool:Any)->None:
+    def __init__(self,pool:Any,*,reviewed_scope:str=ACTIVE_REVIEWED_SCOPE)->None:
         if pool is None or not callable(getattr(pool,"acquire",None)):
             raise ValueError("V40_GUARDIAN_POST_GATE_POOL_REQUIRED")
+        if reviewed_scope not in (ACTIVE_REVIEWED_SCOPE, RECOVERY_SCOPE_016):
+            raise ValueError("V40_GUARDIAN_POST_GATE_SCOPE_INVALID")
         self.pool=pool
+        self.reviewed_scope=reviewed_scope
 
     async def verify(
         self,*,signal_id:int|None=None,external_oid:str|None=None,
@@ -84,7 +88,7 @@ class PostgresV40GuardianPostGate:
                                + interval '1 second' AS not_future
                            FROM public.t100_guardian_incident_state
                            WHERE scope_sha256=$1""",
-                        ACTIVE_REVIEWED_SCOPE,
+                        self.reviewed_scope,
                     )
                     if (
                         state is None
@@ -118,7 +122,7 @@ class PostgresV40GuardianPostGate:
                              )::int AS pending_total
                            FROM public.t100_guardian_incident_outbox
                            WHERE scope_sha256=$1""",
-                        ACTIVE_REVIEWED_SCOPE,
+                        self.reviewed_scope,
                     )
                     if (
                         outbox is None
