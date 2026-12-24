@@ -30,6 +30,7 @@ from app.t100_v40_legacy_recovery_guard import V40LegacyRecoveryGuard
 from app.t100_v40_production_permit_provider import review_release_artifact
 from app.t100_v40_render_four_slot_portfolio_worker import (
     LEDGER_DSN, SOURCE_DSN, WRITER_DSN, _caps_from_env, validate_portfolio_config,
+    application_strategy_sizing_only,
 )
 
 
@@ -303,10 +304,8 @@ async def run_production_preflight(
             ))
         except Exception:
             pass
-        from app.t100_v40_guardian_recovery_016 import APPROVAL_KEY, reviewed_scope_for_env
         guardian = await PostgresV40GuardianPostGate(
-            pools["ledger"], **({"reviewed_scope": reviewed_scope_for_env(env)}
-                                if env.get(APPROVAL_KEY) == "true" else {}),
+            pools["ledger"], current_health_only=application_strategy_sizing_only(env),
         ).verify()
         guardian_gate_status = guardian.status
         retirement_verified, retirement_status = await _retirement_diagnostic(

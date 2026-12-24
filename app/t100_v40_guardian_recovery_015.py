@@ -36,6 +36,7 @@ from app.t100_v40_guardian_recovery_013 import (
 from app.t100_v40_guardian_recovery_014 import (
     RECOVERY_SCOPE_014, _read_scope013_critical_events,
 )
+from app.t100_v40_guardian_current_health import CURRENT_STATES
 from app.t100_v40_guardian_reviewed_generation import (
     AUDIT_STATUS, GOOD_STATUS, HISTORIC_CRITICAL,
 )
@@ -222,13 +223,13 @@ async def select_fifteenth_reviewed_scope(
         )
         if existing is not None:
             if (
-                existing["last_status"] not in (
+                existing["last_status"] not in ({
                     AUDIT_STATUS, GOOD_STATUS, HISTORIC_CRITICAL,
                     "OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER",
                     "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
                     "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
                     "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
-                )
+                } | CURRENT_STATES)
                 or type(existing["last_alert"]) is not bool
                 or type(existing["critical_latched"]) is not bool
             ):

@@ -359,10 +359,8 @@ class V40ProductionPermitProvider:
         self.runtime_pool = runtime_pool
         self.public_get = public_get
         self.clock_s = clock_s
-        from app.t100_v40_guardian_recovery_016 import APPROVAL_KEY, reviewed_scope_for_env
         self.guardian = guardian or PostgresV40GuardianPostGate(
-            runtime_pool, **({"reviewed_scope": reviewed_scope_for_env(env)}
-                             if env.get(APPROVAL_KEY) == "true" else {}),
+            runtime_pool, current_health_only=application_strategy_sizing_only(env),
         )
         self.key_permission_reader = key_permission_reader or read_v40_key_permissions_signed_get
         self.last_status = "V40_PRODUCTION_PERMIT_NOT_REQUESTED"

@@ -25,6 +25,7 @@ import os
 import random
 import re
 import sys
+import time
 from typing import Any,Awaitable,Callable,Mapping
 from urllib.parse import urlsplit
 
@@ -45,6 +46,10 @@ from app.t100_v40_guardian_get_failure_codes import (
 
 from app.t100_v40_guardian_operational_recovery import (
     is_transient_exchange_connectivity, operational_recovery_status,
+)
+from app.t100_v40_guardian_current_health import (
+    CURRENT_STATES, RECHECK, CurrentHealthConfirmation,
+    independent_evidence_verified,
 )
 
 SCOPE=hashlib.sha256(b"T100_V40_DEDICATED_FIRST_CANARY_GUARDIAN").hexdigest()
@@ -73,6 +78,10 @@ class V40DurableGuardianStatus:
     legacy_retirement_archive_verified: bool=False
     legacy_retirement_failure_predicate: str=""
     operational_recovery_status: str="NOT_ASSESSED"
+    # The critical bit is retained as immutable incident history.
+    persistent_latch_enforced: bool=True
+    historical_critical_recorded: bool=False
+    current_health_verified: bool=False
 
 
 class V40DurableGuardianHalted(RuntimeError):
@@ -277,19 +286,12 @@ _SAFE_STARTUP_REASONS=frozenset({
     "V40_RECOVERY_015_UNEXPECTED_CURRENT_ACTIVITY",
     "V40_RECOVERY_015_NEW_SCOPE_NOT_CLEAN",
     "V40_RECOVERY_015_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
-    "V40_RECOVERY_016_OPERATOR_APPROVAL_MISSING",
-    "V40_RECOVERY_016_PREDECESSOR_NOT_REVIEWED_FLAT_LATCHED",
-    "V40_RECOVERY_016_CRITICAL_HISTORY_MISMATCH",
-    "V40_RECOVERY_016_PREDECESSOR_DELIVERY_PENDING",
-    "V40_RECOVERY_016_EXISTING_SCOPE_UNKNOWN",
-    "V40_RECOVERY_016_FRESH_PINNED_FLAT_LEDGER_UNVERIFIED",
-    "V40_RECOVERY_016_NEW_SCOPE_NOT_CLEAN",
-    "V40_RECOVERY_016_DB_OR_CURRENT_REVIEW_UNAVAILABLE",
 })
 
 
 _SAFE_OBSERVER_DETAILS=frozenset({
     "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT",
+    "V40_GUARDIAN_CURRENT_HEALTH_EVIDENCE_INCOMPLETE_HALT",
     "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT",
     "V40_GUARDIAN_INDEPENDENT_CREDENTIAL_SCOPE_HALT",
     "V40_GUARDIAN_DISTINCT_LEDGER_READER_NOT_PROVISIONED_HALT",
@@ -612,10 +614,6 @@ async def run(
             select_fifteenth_reviewed_scope,V40GuardianRecovery015Halted,
             RECOVERY_SCOPE_015,
         )
-        from app.t100_v40_guardian_recovery_016 import (
-            select_sixteenth_reviewed_scope,V40GuardianRecovery016Halted,
-            RECOVERY_SCOPE_016,
-        )
     if shared:
         from app.t100_v40_guardian_shared_db import (
             V40SharedGuardianDatabaseHalted,
@@ -682,12 +680,6 @@ async def run(
             # No opt-in -> unchanged 004 behavior and no release.
             stage="AUDITED_ROLLOVER_REVIEW"
             if env.get(
-                "T100_V40_GUARDIAN_RECOVERY_016_OPERATOR_APPROVED"
-            )=="true":
-                reviewed_scope,reviewed_reason=await select_sixteenth_reviewed_scope(
-                    conn,env=env,observe=observer,pause=pause,
-                )
-            elif env.get(
                 "T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED"
             )=="true":
                 reviewed_scope,reviewed_reason=await select_fifteenth_reviewed_scope(
@@ -796,6 +788,11 @@ async def run(
         cycle=0
         retry_used=0
         uncommitted_nonhealthy=None
+        current_policy = reviewed and reviewed_scope == RECOVERY_SCOPE_015
+        confirmation = CurrentHealthConfirmation()
+        if current_policy:
+            # Supersede any pre-restart ready marker before new observations.
+            await outbox.observe(status=RECHECK, alert=False)
         while max_cycles is None or cycle<max_cycles:
             try:
                 if uncommitted_nonhealthy is not None:
@@ -826,7 +823,6 @@ async def run(
                     reviewed
                     and reviewed_scope in (
                         RECOVERY_SCOPE_013, RECOVERY_SCOPE_014, RECOVERY_SCOPE_015,
-                        RECOVERY_SCOPE_016,
                     )
                     and healthy
                     and heartbeat.account_uid_bound is not True
@@ -835,6 +831,12 @@ async def run(
                         "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT"
                         if heartbeat.account_uid_read_transient is True
                         else "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+                    )
+                    code = _status_for_outbox(heartbeat)
+                    healthy = False
+                if current_policy and healthy and not independent_evidence_verified(heartbeat):
+                    heartbeat = V40CanaryGuardianHeartbeat(
+                        "V40_GUARDIAN_CURRENT_HEALTH_EVIDENCE_INCOMPLETE_HALT",
                     )
                     code = _status_for_outbox(heartbeat)
                     healthy = False
@@ -848,10 +850,14 @@ async def run(
                 # Every deliberate safety/identity/inventory/ledger failure and
                 # every unclassified failure remains a sticky critical incident.
                 critical_failure = (not healthy) and not transient_exchange
+                raw_code = code
+                if current_policy:
+                    code = confirmation.observe(raw_code, healthy=healthy, now=time.monotonic())
+                current_verified = current_policy and code in CURRENT_STATES and code != RECHECK
                 # Commit incident state BEFORE Discord and before continuing.
                 # Never refresh a healthy timestamp from stale signed GET evidence.
                 # Preserve a nonhealthy observation if its commit is uncertain.
-                uncommitted_nonhealthy=(code,critical_failure) if not healthy else None
+                uncommitted_nonhealthy=(code,critical_failure) if not healthy or code == RECHECK else None
                 state=await outbox.observe(status=code,alert=critical_failure)
                 uncommitted_nonhealthy=None
                 delivered=0
@@ -864,8 +870,11 @@ async def run(
                                 title="V40 DEDICATED ACCOUNT GUARDIAN",
                                 description=(
                                     pending.code+
-                                    (" — durable critical account incident. "
-                                     "Block entries and inspect MEXC manually."
+                                    ((" — critical account incident. "
+                                      "Entries blocked until current account and inventory are verified."
+                                      if current_policy else
+                                      " — durable critical account incident. "
+                                      "Block entries and inspect MEXC manually.")
                                      if pending.severity=="critical" else
                                      " — durable account guard warning. "
                                      "Entries remain blocked until fresh healthy observations.")
@@ -883,11 +892,18 @@ async def run(
                 pending_count=await outbox.pending_count()
                 report=V40DurableGuardianStatus(
                     status=code,
-                    operational_recovery_status=operational_recovery_status(
-                        observer_detail=observer_detail,
-                        healthy=healthy, critical_latched=state.critical_latched,
-                        pending_count=pending_count,
+                    operational_recovery_status=(
+                        "RECHECKING_CURRENT_HEALTH" if current_policy and code == RECHECK
+                        else "HEALTHY_CURRENT_VERIFIED" if current_verified and pending_count == 0
+                        else operational_recovery_status(
+                            observer_detail=observer_detail,
+                            healthy=healthy, critical_latched=state.critical_latched and not current_policy,
+                            pending_count=pending_count,
+                        )
                     ),
+                    persistent_latch_enforced=not current_policy,
+                    historical_critical_recorded=state.critical_latched,
+                    current_health_verified=current_verified,
                     observer_detail=observer_detail,
                     legacy_retirement_archive_verified=(
                         type(heartbeat) is V40CanaryGuardianHeartbeat
@@ -900,23 +916,27 @@ async def run(
                     incident_pending=pending_count,
                     discord_delivered=delivered,
                     account_flat_two_get=(
-                        code=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+                        raw_code=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+                        and (not current_policy or current_verified)
                     ),
                     owned_cross_native_sl_observed=(
-                        code=="OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
+                        raw_code=="OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
+                        and (not current_policy or current_verified)
                     ),
                     logical_lifecycle_observed=(
-                        code=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
+                        raw_code=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
+                        and (not current_policy or current_verified)
                     ),
                     owned_cross_positions_count=(
                         heartbeat.owned_cross_positions_count if (
                             type(heartbeat) is V40CanaryGuardianHeartbeat
                             and type(heartbeat.owned_cross_positions_count) is int
                             and 0<=heartbeat.owned_cross_positions_count<=4
-                            and code in (
+                            and raw_code in (
                                 "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
                                 "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
                             )
+                            and (not current_policy or current_verified)
                         ) else 0
                     ),
                     guardian_outbox_committed=True,
@@ -931,8 +951,8 @@ async def run(
                 # worker for every recurrence of the *same* unsafe account
                 # state: keep running independent GET/SQL observations so the
                 # operator gets fresh evidence and recovery can be monitored.
-                # The sticky critical latch and final POST gate still prohibit
-                # ALL new entries, including after a subsequent healthy read.
+                # Current-health mode requires two fresh complete readings
+                # after a failure; the legacy mode retains its historic latch.
                 #
                 # A database/outbox failure above still raises and exits 2.
                 # --once returns the current critical report (CLI exit 2).
@@ -975,6 +995,7 @@ async def run(
                 # A failed attempt or delivery acknowledgement can have an
                 # ambiguous side effect; never blindly replay those writes.
                 retry_used+=1
+                confirmation.reset()
                 await asyncio.wait_for(conn.close(),timeout=5)
                 conn=None
                 await pause(min(0.5*(2**(retry_used-1)),2.0))
@@ -989,6 +1010,8 @@ async def run(
                 # Require exclusive lock; never proceed if another worker
                 # took ownership during recovery.
                 await outbox.acquire_singleton()
+                if current_policy and uncommitted_nonhealthy is None:
+                    await outbox.observe(status=RECHECK, alert=False)
                 # Loop starts with a fresh signed observation. No stale
                 # healthy timestamp, permit or latch reset is manufactured.
         raise V40DurableGuardianHalted("V40_DURABLE_GUARDIAN_UNEXPECTED_EXIT")
@@ -1005,7 +1028,6 @@ async def run(
             V40GuardianRecovery010Halted,V40GuardianRecovery011Halted,
             V40GuardianRecovery012Halted,V40GuardianRecovery013Halted,
             V40GuardianRecovery014Halted,V40GuardianRecovery015Halted,
-            V40GuardianRecovery016Halted,
         )):
             reason=str(error)
             if reason in _SAFE_STARTUP_REASONS:
@@ -1062,7 +1084,10 @@ def main()->int:
             or state.owned_cross_native_sl_observed is True
             or state.logical_lifecycle_observed is True
         )
-        and state.critical_latched is False
+        and (
+            state.critical_latched is False if state.persistent_latch_enforced
+            else state.current_health_verified is True
+        )
         and state.incident_pending==0
     ) else 2
 

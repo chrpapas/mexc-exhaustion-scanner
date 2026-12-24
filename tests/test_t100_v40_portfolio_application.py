@@ -849,6 +849,8 @@ async def test_uid_700022_outage_blocks_post_and_fresh_cycle_recovers(
     venue, build, clock, conn, notices = world
     if at_entry_bookend:
         await add_stage2(conn, 41, "ALPHA_USDT")
+    else:
+        await ensure_research_execution_epoch(conn)
     app = build()
     venue.uid_sequence = ([UID] if at_entry_bookend else []) + [700022]*3
     report = await app.run_cycle()

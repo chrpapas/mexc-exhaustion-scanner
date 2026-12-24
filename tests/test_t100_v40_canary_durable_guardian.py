@@ -836,7 +836,7 @@ def test_scope015_selection_precedes_014_and_preserves_uid_gate(monkeypatch, uid
         return db
 
     async def observe(_env):
-        return replace(flat(), account_uid_bound=uid_bound)
+        return replace(flat(), account_uid_bound=uid_bound, ledger_provenance_verified=True)
 
     monkeypatch.setattr(r15, "select_fifteenth_reviewed_scope", select15)
     monkeypatch.setattr(r14, "select_fourteenth_reviewed_scope", select14)
@@ -851,10 +851,12 @@ def test_scope015_selection_precedes_014_and_preserves_uid_gate(monkeypatch, uid
     ))
     assert calls == ["015"]
     assert result.status == (
-        "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET" if uid_bound else
+        "OBSERVER_V40_CURRENT_HEALTH_RECHECK_REQUIRED" if uid_bound else
         "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
     )
     assert result.critical_latched is (not uid_bound)
+    assert result.persistent_latch_enforced is False
+    assert result.current_health_verified is False
     if not uid_bound:
         assert result.observer_detail == (
             "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
@@ -948,9 +950,10 @@ def test_reviewed_uid_read_outage_recovers_without_erasing_critical_history(
     db = FakeConnection()
     db.latch = prior_latch
     logs = []
-    good = replace(owned_cross() if protected else flat(), account_uid_bound=True)
+    good = replace(owned_cross() if protected else flat(), account_uid_bound=True,
+                   ledger_provenance_verified=True)
     degraded = replace(good, account_uid_bound=False, account_uid_read_transient=True)
-    readings = iter([good, degraded, good])
+    readings = iter([good, good, degraded, good, good])
 
     async def select15(_connection, *, env, observe, pause):
         return r15.RECOVERY_SCOPE_015, "EXISTING_RECOVERY_015_SCOPE_STICKY"
@@ -968,17 +971,19 @@ def test_reviewed_uid_read_outage_recovers_without_erasing_critical_history(
     result = asyncio.run(m.run(
         env(T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
             T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED="true"),
-        connect=connect, observe=observe, pause=pause, max_cycles=3,
+        connect=connect, observe=observe, pause=pause, max_cycles=5,
         emit=logs.append,
         notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
     ))
     reports = [json.loads(line) for line in logs[1:]]
-    assert [r["critical_latched"] for r in reports] == [prior_latch]*3
-    assert reports[1]["observer_detail"] == "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT"
-    assert reports[1]["status"] == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
-    assert reports[1]["operational_recovery_status"] == "DEGRADED_EXCHANGE_CONNECTIVITY"
-    assert not reports[1]["account_flat_two_get"]
-    assert not reports[1]["owned_cross_native_sl_observed"]
+    assert [r["critical_latched"] for r in reports] == [prior_latch]*5
+    assert [r["current_health_verified"] for r in reports] == [False, True, False, False, True]
+    assert all(not r["persistent_latch_enforced"] for r in reports)
+    assert reports[2]["observer_detail"] == "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT"
+    assert reports[2]["status"] == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert reports[2]["operational_recovery_status"] == "DEGRADED_EXCHANGE_CONNECTIVITY"
+    assert not reports[2]["account_flat_two_get"]
+    assert not reports[2]["owned_cross_native_sl_observed"]
     assert all(not r["live_authorization"] and not r["entry_allowed"] for r in reports)
     assert result.critical_latched is prior_latch
     assert result.mexc_posts == 0
@@ -992,3 +997,20 @@ def test_transient_uid_cannot_mask_independent_unowned_exposure():
     ]))
     assert result.critical_latched
     assert result.status == "OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER"
+
+
+
+def test_current_health_confirmation_resets_on_any_unhealthy_observation_and_time_gap():
+    from app.t100_v40_guardian_current_health import (
+        CurrentHealthConfirmation, CURRENT_FLAT, RECHECK,
+    )
+    raw = "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+    c = CurrentHealthConfirmation()
+    assert c.observe(raw, healthy=True, now=1) == RECHECK
+    assert c.observe(raw, healthy=True, now=11) == CURRENT_FLAT
+    assert c.observe("OBSERVER_BAD", healthy=False, now=12) == "OBSERVER_BAD"
+    assert c.observe(raw, healthy=True, now=13) == RECHECK
+    assert c.observe(raw, healthy=True, now=44) == RECHECK
+    assert c.observe(raw, healthy=True, now=53) == CURRENT_FLAT
+    c.reset()
+    assert c.observe(raw, healthy=True, now=54) == RECHECK
