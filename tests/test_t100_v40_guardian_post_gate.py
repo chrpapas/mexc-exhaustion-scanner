@@ -205,3 +205,59 @@ def test_post_gate_refuses_claim_drift_or_critical_even_if_wallet_flat(bad):
     ))
     assert result.status!="V40_GUARDIAN_POST_GATE_EXACT_CLAIM_UNLATCHED_NONAUTHORIZING"
     assert not result.entry_allowed and not result.live_authorization
+
+
+
+def test_current_health_gate_uses_fresh_verified_marker_not_historical_latch():
+    from app.t100_v40_guardian_current_health import CURRENT_FLAT
+    conn=FakeConnection()
+    conn.state.update(last_status=CURRENT_FLAT, critical_latched=True)
+    conn.outbox["critical_total"]=2
+    gate=PostgresV40GuardianPostGate(FakePool(conn),current_health_only=True)
+    result=asyncio.run(gate.verify())
+    assert result.current_health_verified and result.critical_latch_absent
+    assert result.historical_critical_recorded
+    assert result.guardian_fresh and result.outbox_verified
+    assert not result.entry_allowed and not result.live_authorization
+    assert not observe(conn).critical_latch_absent
+
+
+@pytest.mark.parametrize("bad",["old_marker","warming","mismatch","unowned","stale","future","pending","alert"])
+def test_current_health_gate_never_accepts_unverified_current_state(bad):
+    from app.t100_v40_guardian_current_health import CURRENT_FLAT, RECHECK
+    conn=FakeConnection()
+    conn.state.update(last_status=CURRENT_FLAT,critical_latched=True)
+    conn.outbox["critical_total"]=2
+    if bad=="old_marker":
+        conn.state["last_status"]="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+    if bad=="warming":
+        conn.state["last_status"]=RECHECK
+    if bad=="mismatch":
+        conn.state["last_status"]="OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    if bad=="unowned":
+        conn.state["last_status"]="OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER"
+    if bad=="stale":
+        conn.state["fresh"]=False
+    if bad=="future":
+        conn.state["not_future"]=False
+    if bad=="pending":
+        conn.outbox["pending_total"]=1
+    if bad=="alert":
+        conn.state["last_alert"]=True
+    result=asyncio.run(PostgresV40GuardianPostGate(FakePool(conn),current_health_only=True).verify())
+    assert not result.current_health_verified and not result.critical_latch_absent
+    assert not result.entry_allowed and not result.live_authorization
+
+
+def test_current_health_claim_gate_preserves_exact_fenced_claim_requirement():
+    from app.t100_v40_guardian_current_health import CURRENT_FENCED
+    conn=FakeConnection()
+    conn.state.update(last_status=CURRENT_FENCED, critical_latched=True)
+    conn.outbox["critical_total"]=2
+    conn.pending_rows=[_claimed_row()]
+    gate=PostgresV40GuardianPostGate(FakePool(conn),current_health_only=True)
+    assert not asyncio.run(gate.verify()).critical_latch_absent
+    result=asyncio.run(gate.verify(signal_id=756,external_oid="t100v1e756"))
+    assert result.current_health_verified and result.critical_latch_absent
+    conn.pending_rows[0]["slot_age_s"]=99
+    assert not asyncio.run(gate.verify(signal_id=756,external_oid="t100v1e756")).critical_latch_absent

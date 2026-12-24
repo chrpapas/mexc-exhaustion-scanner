@@ -153,7 +153,7 @@ class IsolatedMexcVenue:
         self.taker_fee_rate = D(taker_fee_rate)
         self.price_protection = D(price_protection)
         self.position_mode = 1
-        self.uid_sequence: list[str] = []          # successive /api/v3/uid answers
+        self.uid_sequence: list[str | int] = []          # successive /api/v3/uid answers
         self.risk_max_leverage: int | None = None  # account tier cap (None: contract)
         self.funding_count_lie = 0                 # inflate funding totalCount
         # Unverified real-venue semantics, selectable per test.
@@ -641,6 +641,8 @@ class IsolatedMexcVenue:
             return httpx.Response(401, json={"code": 700002, "msg": "Signature invalid"})
         if path == "/api/v3/uid":
             uid = self.uid_sequence.pop(0) if self.uid_sequence else self.uid
+            if type(uid) is int and uid == 700022:
+                return httpx.Response(400, json={"code": 700022, "msg": "isolated UID read unavailable"})
             return httpx.Response(200, json={"uid": uid})
         if path == "/api/v3/apiKeyInfo":
             return httpx.Response(200, json={

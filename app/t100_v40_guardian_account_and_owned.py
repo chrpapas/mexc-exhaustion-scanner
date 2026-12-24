@@ -474,15 +474,25 @@ async def _observe_v40_account_and_owned_once(
             from app.t100_v40_account_uid_binding import (
                 read_v40_account_uid_binding,
             )
-            binding = await read_v40_account_uid_binding(
-                key=env["T100_V40_GUARDIAN_READONLY_API_KEY"],
-                secret=env["T100_V40_GUARDIAN_READONLY_API_SECRET"],
-                pinned_uid_sha256=env.get("T100_V40_ACCOUNT_UID_SHA256",""),
-                client=client,
-            )
+            try:
+                binding = await asyncio.wait_for(read_v40_account_uid_binding(
+                    key=env["T100_V40_GUARDIAN_READONLY_API_KEY"],
+                    secret=env["T100_V40_GUARDIAN_READONLY_API_SECRET"],
+                    pinned_uid_sha256=env.get("T100_V40_ACCOUNT_UID_SHA256",""),
+                    client=client, retry_transient=True,
+                ), timeout=7.0)
+            except asyncio.TimeoutError:
+                # The overall UID read budget is exhausted. Do not mark the
+                # inventory/identity healthy or erase an independent halt.
+                return replace(heartbeat, account_uid_bound=False,
+                               account_uid_read_transient=True)
             return replace(
                 heartbeat,
                 account_uid_bound=binding.account_uid_bound is True,
+                account_uid_read_transient=(
+                    binding.account_uid_bound is not True
+                    and getattr(binding, "transient_read_unavailable", False) is True
+                ),
             )
     except Exception as error:
         from app.t100_v40_guardian_db_resilience import safe_db_halt

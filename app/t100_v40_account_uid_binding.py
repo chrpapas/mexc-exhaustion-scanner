@@ -31,6 +31,10 @@ STATUS_BOUND = "V40_ACCOUNT_UID_MATCHES_PIN_NONAUTHORIZING"
 _UID_RETRY_DELAYS = (0.5, 1.0)
 _UID_RETRY_HTTP = frozenset((408, 429, 500, 502, 503, 504))
 _TIMESTAMP_ERROR = 700003
+# Observed intermittent HTTP 400 on signed UID reads in both independent
+# production clients. Only this endpoint/code pair is treated as unavailable,
+# never as evidence of a matching identity or a retryable order POST.
+_UID_TEMPORARY_REJECTION = 700022
 _MAX_CLOCK_OFFSET_MS = 60_000
 _MAX_TIME_RTT_MS = 2_000
 
@@ -76,6 +80,7 @@ class V40AccountUidBinding:
     entry_allowed: bool = False
     live_authorization: bool = False
     mexc_posts: int = 0
+    transient_read_unavailable: bool = False
 
 
 def uid_fingerprint(uid: str) -> str:
@@ -97,16 +102,17 @@ async def read_v40_account_uid_binding(
     A matching fresh response is required. Never retry a UID mismatch, invalid
     response, credential/configuration error, or unclassified HTTP rejection.
     Only documented HTTP 400 timestamp rejection can trigger a time sync.
+    The observed UID-only 700022 rejection permits bounded fresh GET retries.
     Existing callers retain one attempt unless explicitly opting in.
     """
-    def fail(status: str) -> V40AccountUidBinding:
+    def fail(status: str, *, transient: bool = False) -> V40AccountUidBinding:
         # Fixed status from this function only; never serialize UID, pin,
         # credentials, request metadata or remote response content.
         print(json.dumps({
             "status": "V40_ACCOUNT_UID_BINDING_FAILURE",
             "reason": status,
         }, sort_keys=True), flush=True)
-        return V40AccountUidBinding(status)
+        return V40AccountUidBinding(status, transient_read_unavailable=transient)
     if (
         type(key) is not str or len(key) < 12 or key != key.strip()
         or type(secret) is not str or len(secret) < 16 or secret != secret.strip()
@@ -150,6 +156,9 @@ async def read_v40_account_uid_binding(
                 mexc_error_code = _error_code(exc.response)
                 retryable = http_status in _UID_RETRY_HTTP
                 detail = "TRANSIENT_HTTP" if retryable else "HTTP_REJECTED"
+                if http_status == 400 and mexc_error_code == _UID_TEMPORARY_REJECTION:
+                    retryable = True
+                    detail = "UID_TEMPORARY_REJECTION"
                 if http_status == 400 and mexc_error_code == _TIMESTAMP_ERROR:
                     detail = "TIMESTAMP_REJECTED"
                     retryable = now_ms is None
@@ -179,7 +188,9 @@ async def read_v40_account_uid_binding(
                 "mexc_error_code": mexc_error_code,
             }, sort_keys=True), flush=True)
             if not will_retry:
-                return fail("V40_ACCOUNT_UID_GET_UNAVAILABLE")
+                return fail("V40_ACCOUNT_UID_GET_UNAVAILABLE", transient=(
+                    detail in ("UID_TEMPORARY_REJECTION", "TRANSIENT_HTTP", "TRANSIENT_TRANSPORT")
+                ))
             await asyncio.sleep(delays[attempt])
     finally:
         if created:

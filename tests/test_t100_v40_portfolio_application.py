@@ -838,3 +838,38 @@ async def test_integrated_strategy_only_exact_lot_opens_in_isolated_venue(world)
     assert all(D(payload["stopLossPrice"]) == D("175") for _, payload in venue.posts)
     assert all(payload["leverage"] == 3 and payload["openType"] == 2
                for _, payload in venue.posts)
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_entry_bookend",[False,True])
+async def test_uid_700022_outage_blocks_post_and_fresh_cycle_recovers(
+    world, at_entry_bookend,
+):
+    venue, build, clock, conn, notices = world
+    if at_entry_bookend:
+        await add_stage2(conn, 41, "ALPHA_USDT")
+    else:
+        await ensure_research_execution_epoch(conn)
+    app = build()
+    venue.uid_sequence = ([UID] if at_entry_bookend else []) + [700022]*3
+    report = await app.run_cycle()
+    assert report.status == "V40_APP_PRECHECK_READ_DEGRADED", report.events
+    assert not report.account_identity_verified
+    assert not report.order_post_may_have_occurred and venue.posts == []
+    recovered = await app.run_cycle()
+    assert recovered.status == (
+        "V40_APP_ENTRY_PERMIT_UNAVAILABLE" if at_entry_bookend
+        else "V40_APP_WAIT_GENUINE_STAGE2"
+    ), recovered.events
+    assert recovered.account_identity_verified and venue.posts == []
+
+
+@pytest.mark.asyncio
+async def test_uid_700022_then_real_mismatch_still_fails_closed(world):
+    venue, build, clock, conn, notices = world
+    venue.uid_sequence = [700022,"73000099"]
+    report = await build().run_cycle()
+    assert report.status == "V40_APP_ACCOUNT_UID_BINDING_NOT_VERIFIED"
+    assert not report.account_identity_verified
+    assert venue.posts == []
