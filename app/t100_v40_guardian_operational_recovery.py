@@ -19,6 +19,8 @@ def is_transient_exchange_connectivity(observer_detail: str) -> bool:
     """True only for approved exchange transport/rate-limit halt classes."""
     if type(observer_detail) is not str:
         return False
+    if observer_detail == "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT":
+        return True
     from app.t100_v40_guardian_get_failure_codes import (
         SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS,
         SAFE_GUARDIAN_MODE_HALTS,

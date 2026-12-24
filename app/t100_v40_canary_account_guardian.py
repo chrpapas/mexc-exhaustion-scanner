@@ -62,6 +62,8 @@ class V40CanaryGuardianHeartbeat:
     # Venue-only historical retirement readback, never a readiness assertion.
     legacy_retirement_archive_verified: bool=False
     legacy_retirement_failure_predicate: str=""
+    # True only for a classified unavailable signed UID GET, not a mismatch.
+    account_uid_read_transient: bool=False
 
 
 class AccountProbe(Protocol):

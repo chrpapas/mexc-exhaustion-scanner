@@ -281,6 +281,7 @@ _SAFE_STARTUP_REASONS=frozenset({
 
 
 _SAFE_OBSERVER_DETAILS=frozenset({
+    "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT",
     "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT",
     "V40_GUARDIAN_INDEPENDENT_CREDENTIAL_SCOPE_HALT",
     "V40_GUARDIAN_DISTINCT_LEDGER_READER_NOT_PROVISIONED_HALT",
@@ -812,7 +813,9 @@ async def run(
                     and heartbeat.account_uid_bound is not True
                 ):
                     heartbeat = V40CanaryGuardianHeartbeat(
-                        "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+                        "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT"
+                        if heartbeat.account_uid_read_transient is True
+                        else "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
                     )
                     code = _status_for_outbox(heartbeat)
                     healthy = False

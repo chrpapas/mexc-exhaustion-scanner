@@ -205,3 +205,27 @@ async def test_time_sync_never_waives_uid_mismatch(monkeypatch, capsys):
     assert result.status == "V40_ACCOUNT_UID_PIN_MISMATCH"
     assert not result.account_uid_bound and len(calls) == 3
     assert failures(capsys)[0]["retrying"] is True
+
+
+
+@pytest.mark.asyncio
+async def test_uid_700022_retries_with_fresh_matching_identity(monkeypatch, capsys):
+    result, calls = await observe_timestamp(monkeypatch, [700022, None])
+    assert result.account_uid_bound and not result.transient_read_unavailable
+    assert len(calls) == 2 and all(r.url.path == binding.PATH for r in calls)
+    assert failures(capsys)[0]["reason"] == "UID_TEMPORARY_REJECTION"
+
+
+@pytest.mark.asyncio
+async def test_uid_700022_exhaustion_is_unavailable_not_authorized(monkeypatch, capsys):
+    result, calls = await observe_timestamp(monkeypatch, [700022, 700022, 700022])
+    assert len(calls) == 3 and not result.account_uid_bound
+    assert result.transient_read_unavailable and not result.live_authorization
+    assert [r["retrying"] for r in failures(capsys)] == [True, True, False]
+
+
+@pytest.mark.asyncio
+async def test_uid_700022_retry_cannot_waive_pin_mismatch(monkeypatch, capsys):
+    result, calls = await observe_timestamp(monkeypatch, [700022, None], returned_uid="12345")
+    assert len(calls) == 2 and result.status == "V40_ACCOUNT_UID_PIN_MISMATCH"
+    assert not result.transient_read_unavailable and not result.account_uid_bound

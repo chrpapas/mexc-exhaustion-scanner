@@ -934,3 +934,61 @@ def test_scope013_uid_loss_after_healthy_observation_latches_even_after_restorat
     assert result.critical_latched is True
     assert result.entry_allowed is result.live_authorization is False
     assert result.mexc_posts == 0
+
+
+
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("prior_latch", [False, True])
+def test_reviewed_uid_read_outage_recovers_without_erasing_critical_history(
+    monkeypatch, protected, prior_latch,
+):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_015 as r15
+
+    db = FakeConnection()
+    db.latch = prior_latch
+    logs = []
+    good = replace(owned_cross() if protected else flat(), account_uid_bound=True)
+    degraded = replace(good, account_uid_bound=False, account_uid_read_transient=True)
+    readings = iter([good, degraded, good])
+
+    async def select15(_connection, *, env, observe, pause):
+        return r15.RECOVERY_SCOPE_015, "EXISTING_RECOVERY_015_SCOPE_STICKY"
+
+    async def connect(_dsn, _ca):
+        return db
+
+    async def observe(_env):
+        return next(readings)
+
+    async def pause(_seconds):
+        pass
+
+    monkeypatch.setattr(r15, "select_fifteenth_reviewed_scope", select15)
+    result = asyncio.run(m.run(
+        env(T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED="true"),
+        connect=connect, observe=observe, pause=pause, max_cycles=3,
+        emit=logs.append,
+        notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
+    ))
+    reports = [json.loads(line) for line in logs[1:]]
+    assert [r["critical_latched"] for r in reports] == [prior_latch]*3
+    assert reports[1]["observer_detail"] == "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT"
+    assert reports[1]["status"] == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert reports[1]["operational_recovery_status"] == "DEGRADED_EXCHANGE_CONNECTIVITY"
+    assert not reports[1]["account_flat_two_get"]
+    assert not reports[1]["owned_cross_native_sl_observed"]
+    assert all(not r["live_authorization"] and not r["entry_allowed"] for r in reports)
+    assert result.critical_latched is prior_latch
+    assert result.mexc_posts == 0
+    assert all(event["severity"] == "warning" for event in db.events)
+
+
+def test_transient_uid_cannot_mask_independent_unowned_exposure():
+    from dataclasses import replace
+    result, db, _, _ = asyncio.run(run_one([
+        replace(exposed(), account_uid_read_transient=True),
+    ]))
+    assert result.critical_latched
+    assert result.status == "OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER"
