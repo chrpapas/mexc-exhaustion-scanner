@@ -724,13 +724,6 @@ class V40PortfolioApplication:
             ):
                 return report
             raise
-        if self._manual_reconciliation_enabled() and any(
-            p["symbol"] not in owned for p in positions
-        ):
-            adopted = await self._adopt_manual_entries(positions)
-            if any(r.get("result") == "ADOPTED_PROTECTED" for r in adopted):
-                logicals = await self._logicals()
-                owned = {r["symbol"] for r in logicals}
         if any(p["symbol"] not in owned for p in positions) or any(
             s["symbol"] not in owned for s in stops if s.get("state") == 1
         ):
@@ -1247,63 +1240,6 @@ class V40PortfolioApplication:
             "V40_LOGICAL_POSITION_OPEN_PROTECTED": "V40_APP_ENTRY_OPENED",
             "V40_LOGICAL_ENTRY_NOT_FILLED": "V40_APP_ENTRY_NOT_FILLED",
         }.get(out.status, "V40_APP_OPERATOR_REVIEW_REQUIRED")
-        # Flag-gated manual reconciliation: reserve a confirmed zero-fill
-        # attempt within its original admission bar so a manually opened
-        # replacement can later be adopted. Never automatic; a failed reserve
-        # never changes the cycle's outcome or the existing halt behaviour.
-        if (
-            report.status == "V40_APP_ENTRY_NOT_FILLED"
-            and report.observed_entry_plan
-            and self._manual_reconciliation_enabled()
-        ):
-            await self._reserve_manual_zero_fill(report)
-
-    # ------------------------------------------------------------------
-    # Manual intervention reconciliation (flag-gated; never automatic)
-    # ------------------------------------------------------------------
-    def _manual_reconciliation_enabled(self) -> bool:
-        from app.t100_v40_manual_reconciliation import enabled
-        return enabled(self.env)
-
-    async def _reserve_manual_zero_fill(self, report: V40AppCycleReport) -> None:
-        """Reserve a confirmed zero-fill attempt; never changes the outcome."""
-        from app.t100_v40_manual_reconciliation import reserve_zero_fill
-        from app.t100_v40_manual_fill_reconciliation import ManualEvidenceError
-        plan = report.observed_entry_plan
-        try:
-            tick = D(str((await self._contract(plan["symbol"]))["priceUnit"]))
-            status = await reserve_zero_fill(self, plan, tick)
-            report.events.append("manual:" + status)
-            await self._notify("manual_reconciled", **{
-                "signal_id": plan["signal_id"], "symbol": plan["symbol"],
-                "status": status,
-            })
-        except ManualEvidenceError as error:
-            report.events.append("manual:reserve:" + str(error))
-        except Exception:
-            report.events.append("manual:reserve:unavailable")
-
-    async def _adopt_manual_entries(
-        self, positions: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """Adopt unowned positions matching an open reservation; never halts."""
-        from app.t100_v40_manual_reconciliation import adopt_matching_entries
-        # Only venue positions already bound to an open logical row are owned.
-        logicals = await self._logicals()
-        owned_position_ids = {str(r["position_id"]) for r in logicals if r.get("position_id")}
-        results = []
-        try:
-            results = await adopt_matching_entries(
-                self, positions=positions, owned_position_ids=owned_position_ids,
-            )
-        except Exception:
-            pass
-        for item in results:
-            await self._notify("manual_reconciled", **{
-                "signal_id": item.get("signal_id"), "symbol": item.get("symbol"),
-                "position_id": item.get("position_id"), "status": item.get("result"),
-            })
-        return results
 
 
 def portfolio_notice(kind: str, payload: dict[str, Any]):
@@ -1326,9 +1262,8 @@ def portfolio_notice(kind: str, payload: dict[str, Any]):
             key=f"v40-entry-plan-{sid}-{classification.lower()}".replace("_", "-"),
             title="Portfolio entry plan | " + safe.get("symbol", "unknown"),
             description=("Recorded strategy plan, not an instruction to place an order. "
-                         "Do not duplicate or replace an uncertain order. Manual adoption "
-                         "requires a durably reserved zero-fill attempt and independently "
-                         "verified venue evidence. Actual margin and execution price may differ."),
+                         "Manual adoption is not implemented. Do not duplicate or replace "
+                         "an uncertain order. Actual margin and execution price may differ."),
             severity="info" if classification == "PROTECTED_ENTRY_VERIFIED" else "warning",
             fields=tuple({"name": k.replace("_", " ").title(), "value": v, "inline": True}
                          for k, v in safe.items()),
