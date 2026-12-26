@@ -49,3 +49,20 @@ protection requirements remain unchanged. No production configuration changes.
   transactionally binding evidence to the live position/child ledger, native
   stop lifecycle, manual exit quota/fees/funding, guardian integration,
   production migration/catalog and restart/duplicate tests.
+
+## Third stage: draft logical-ledger projection
+- Fenced reservation for a confirmed, durably journaled zero-fill automated
+  attempt only, within the original admission bar. No retry or order POST.
+- Fenced, transactional projection of staged protected entry evidence to the
+  existing logical/child ledger, counted by the normal four-slot counter.
+  Explicit local manual child keys are bound to actual exchange order IDs.
+- External partial/full close projection preserves trailing state and records
+  quantities/fees/bar for the existing quota journal; full close enters the
+  existing accounting path. Proven non-native order origins are required.
+- These operations are NOT called by the production application. Draft SQL is
+  intentionally outside migrations. Tests use synthetic verified fill evidence.
+- Remaining: real signed evidence provenance, independent native-origin checks,
+  reservation integration with admission and guardian, handling pending/ambiguous
+  automated attempts, automatic WebSocket-triggered invocation, end-to-end
+  accounting and stop management tests, production schema review. Arbitrary
+  unmatched positions and stale entries are not adopted.

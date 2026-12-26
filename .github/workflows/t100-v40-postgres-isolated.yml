@@ -26,6 +26,9 @@ on:
       - 'tests/test_t100_v40_paper_runtime_postgres.py'
       - 'app/t100_v40_portfolio_application.py'
       - 'app/t100_v40_manual_fill_reconciliation.py'
+      - 'app/t100_v40_manual_lifecycle.py'
+      - 'sql/t100_v40_manual_lifecycle_draft.sql'
+      - 'tests/test_t100_v40_manual_lifecycle_postgres.py'
       - 'sql/t100_v40_manual_evidence_draft.sql'
       - 'tests/test_t100_v40_manual_evidence_postgres.py'
       - 'app/t100_v40_entry_leverage_policy.py'
@@ -137,6 +140,7 @@ jobs:
         run: >-
           python -m pytest -q
           tests/test_t100_v40_application_postgres_harness.py
+          tests/test_t100_v40_manual_lifecycle_postgres.py
           tests/test_t100_v40_logical_position_execution.py
           tests/test_t100_v40_portfolio_application.py
           tests/test_t100_v40_portfolio_emergency_recovery.py
