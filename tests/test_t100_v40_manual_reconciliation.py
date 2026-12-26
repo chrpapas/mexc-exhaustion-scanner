@@ -77,6 +77,7 @@ async def test_verify_non_native_close_orders_excludes_native_stops():
 @pytest.mark.asyncio
 async def test_verify_non_native_close_orders_rejects_malformed_and_bounds():
     from app.t100_v40_manual_reconciliation import ManualEvidenceError
+
     # A malformed stop row is ignored by the native collector (never crashes).
     probe = SimpleNamespace(raw_stop_page=AsyncMock(side_effect=[[
         dict(positionId="10", state=3, placeOrderId=""),  # empty ID ignored
