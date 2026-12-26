@@ -53,6 +53,8 @@ jobs:
           --ignore=tests/test_t100_live_shared_postgres_integration.py
           --ignore=tests/test_t100_live_v40_postgres_integration.py
           --ignore=tests/test_t100_v40_application_postgres_harness.py
+          --ignore=tests/test_t100_v40_manual_evidence_postgres.py
+          --ignore=tests/test_t100_v40_manual_lifecycle_postgres.py
           --ignore=tests/test_t100_v40_paper_runtime_postgres.py
           --ignore=tests/test_t100_v40_production_runtime_preflight.py
           --ignore=tests/test_t100_v40_schema_reconciliation.py
