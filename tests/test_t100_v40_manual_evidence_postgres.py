@@ -16,7 +16,7 @@ async def test_append_only_staging_restart_conflict_and_rollback():
     pool=None
     try:
         await owner.execute("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='t100_live_executor_runtime') THEN CREATE ROLE t100_live_executor_runtime NOLOGIN; END IF; END $$")
-        await owner.execute(Path("sql/t100_v40_manual_evidence_draft.sql").read_text())
+        await owner.execute(Path("migrations/058_v40_manual_evidence.sql").read_text())
         async def init(conn):
             await conn.execute("SET ROLE t100_live_executor_runtime")
         # SET ROLE on acquire, since asyncpg resets session settings on release.
