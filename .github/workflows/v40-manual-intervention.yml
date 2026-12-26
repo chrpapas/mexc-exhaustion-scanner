@@ -4,7 +4,10 @@ on:
     paths:
       - 'app/t100_v40_manual_intervention.py'
       - 'app/t100_v40_manual_fill_reconciliation.py'
+      - 'app/t100_v40_manual_lifecycle.py'
+      - 'app/t100_v40_manual_reconciliation.py'
       - 'tests/test_t100_v40_manual_fill_reconciliation.py'
+      - 'tests/test_t100_v40_manual_reconciliation.py'
       - 'app/t100_v40_portfolio_application.py'
       - 'app/t100_v40_notification_routing.py'
       - 'tests/test_t100_v40_manual_intervention.py'
@@ -28,4 +31,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -e '.[dev]'
       - run: python -m compileall -q app
-      - run: python -m pytest -q tests/test_t100_v40_manual_intervention.py tests/test_t100_v40_manual_fill_reconciliation.py tests/test_t100_v40_notification_routing.py tests/test_t100_live_fill_ledger.py
+      - run: python -m pytest -q tests/test_t100_v40_manual_intervention.py tests/test_t100_v40_manual_fill_reconciliation.py tests/test_t100_v40_manual_reconciliation.py tests/test_t100_v40_notification_routing.py tests/test_t100_live_fill_ledger.py
