@@ -1,9 +1,14 @@
 """Offline regression: manual reconciliation coordinator (no exchange or DB)."""
 from decimal import Decimal as D
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 
 from app.t100_v40_manual_reconciliation import (
     enabled,
     match_unowned_position,
+    verify_non_native_close_orders,
 )
 
 
@@ -52,3 +57,39 @@ def test_ambiguous_two_matches_are_not_matched():
 def test_no_matches_is_none():
     r = reservation()
     assert match_unowned_position(r, [], owned_position_ids=set()) is None
+
+
+@pytest.mark.asyncio
+async def test_verify_non_native_close_orders_excludes_native_stops():
+    stops = [
+        dict(positionId="10", state=3, placeOrderId="200"),
+        dict(positionId="11", state=3, placeOrderId="999"),
+    ]
+    probe = SimpleNamespace(raw_stop_page=AsyncMock(side_effect=[stops, []]))
+    result = await verify_non_native_close_orders(
+        probe, position_id="10", unknown_order_ids={"101", "200", "300"},
+    )
+    assert result == frozenset({"101", "300"})
+    # Both paginated pages were read; the empty second page ended the census.
+    assert probe.raw_stop_page.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_verify_non_native_close_orders_rejects_malformed_and_bounds():
+    from app.t100_v40_manual_reconciliation import ManualEvidenceError
+    # A malformed stop row is ignored by the native collector (never crashes).
+    probe = SimpleNamespace(raw_stop_page=AsyncMock(side_effect=[[
+        dict(positionId="10", state=3, placeOrderId=""),  # empty ID ignored
+        dict(positionId="10", state=2, placeOrderId="400"),  # not triggered
+    ], []]))
+    result = await verify_non_native_close_orders(
+        probe, position_id="10", unknown_order_ids={"400"},
+    )
+    assert result == frozenset({"400"})
+
+    # A never-ending stop history fails closed.
+    probe = SimpleNamespace(raw_stop_page=AsyncMock(return_value=[dict(positionId="10", state=3, placeOrderId="1")]))
+    with pytest.raises(ManualEvidenceError, match="STOP_HISTORY_NOT_COMPLETE"):
+        await verify_non_native_close_orders(
+            probe, position_id="10", unknown_order_ids={"1"},
+        )
