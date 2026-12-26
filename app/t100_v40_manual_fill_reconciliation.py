@@ -54,37 +54,57 @@ def _digest(payload: Any) -> str:
 
 
 async def _census(probe: Any, *, symbol: str, start_ms: int, end_ms: int) -> dict[str, dict[str, Any]]:
-    """Only metadata-bearing pages prove census completeness.
+    """Positive order evidence only; a bare array never proves absence.
 
-    Some venue implementations return bare arrays. Those may be positive
-    evidence, but cannot prove absence; this path intentionally refuses them.
+    The production MEXC historical-orders endpoint returns a metadata-bearing
+    object (``resultList``/``totalCount``/``totalPage``/``currentPage``/
+    ``pageSize``) for some accounts, but the dedicated T100 subaccount returns
+    a bare array with no pagination metadata (verified 2026-12-26 by the
+    production order-history shape diagnostic, PR #194). Both shapes are
+    accepted as *positive* order evidence, matching the existing historical-
+    positions reader in ``t100_v40_logical_accounting._closed_record_once``.
+
+    A bare array whose page is short (fewer than ``_PAGE_SIZE`` rows) is
+    exhausted; a full bare page is followed by one more signed GET and an
+    empty next page ends the census. Absence of a particular order is never
+    proven from this census alone: the caller must additionally require a
+    stable second census read and unchanged signed inventory witnesses, then
+    run the exact conservation check in ``assess_position_fills``.
     """
     rows: dict[str, dict[str, Any]] = {}
     total = pages = None
     for page in range(1, _MAX_PAGES + 1):
         result = await probe.raw_scoped_history_orders_page(
             symbol=symbol, start_ms=start_ms, end_ms=end_ms, page=page, size=_PAGE_SIZE)
-        _require(type(result) is dict, "MANUAL_HISTORY_PAGINATION_UNPROVEN")
-        count, number = result.get("totalCount"), result.get("totalPage")
-        items = result.get("resultList")
-        _require(type(count) is int and count >= 0 and type(number) is int
-                 and number == (count + _PAGE_SIZE - 1) // _PAGE_SIZE
-                 and number <= _MAX_PAGES and result.get("currentPage") == page
-                 and result.get("pageSize") == _PAGE_SIZE and type(items) is list,
-                 "MANUAL_HISTORY_PAGE_INVALID")
-        if total is None:
-            total, pages = count, number
-        _require((count, number) == (total, pages), "MANUAL_HISTORY_PAGE_CHANGED")
-        _require(len(items) == min(_PAGE_SIZE, max(0, count - (page - 1) * _PAGE_SIZE)),
-                 "MANUAL_HISTORY_PAGE_COUNT_MISMATCH")
+        if type(result) is dict:
+            count, number = result.get("totalCount"), result.get("totalPage")
+            items = result.get("resultList")
+            _require(type(count) is int and count >= 0 and type(number) is int
+                     and number == (count + _PAGE_SIZE - 1) // _PAGE_SIZE
+                     and number <= _MAX_PAGES and result.get("currentPage") == page
+                     and result.get("pageSize") == _PAGE_SIZE and type(items) is list,
+                     "MANUAL_HISTORY_PAGE_INVALID")
+            if total is None:
+                total, pages = count, number
+            _require((count, number) == (total, pages), "MANUAL_HISTORY_PAGE_CHANGED")
+            _require(len(items) == min(_PAGE_SIZE, max(0, count - (page - 1) * _PAGE_SIZE)),
+                     "MANUAL_HISTORY_PAGE_COUNT_MISMATCH")
+            exhausted = page >= number
+        elif type(result) is list:
+            _require(len(result) <= _PAGE_SIZE and all(type(item) is dict for item in result),
+                     "MANUAL_HISTORY_ROW_INVALID")
+            items = result
+            exhausted = len(result) < _PAGE_SIZE
+        else:
+            raise ManualEvidenceError("MANUAL_HISTORY_PAGE_INVALID")
         for item in items:
-            _require(type(item) is dict, "MANUAL_HISTORY_ROW_INVALID")
             _require(item.get("symbol") == symbol, "MANUAL_HISTORY_SYMBOL_MISMATCH")
             oid = _identity(item.get("orderId"))
             _require(oid not in rows, "MANUAL_HISTORY_DUPLICATE_ORDER")
             rows[oid] = item
-        if page >= number:
-            _require(len(rows) == total, "MANUAL_HISTORY_COUNT_MISMATCH")
+        if exhausted:
+            if total is not None:
+                _require(len(rows) == total, "MANUAL_HISTORY_COUNT_MISMATCH")
             return rows
     raise ManualEvidenceError("MANUAL_HISTORY_BOUND_EXCEEDED")
 
