@@ -4,6 +4,22 @@ on:
   pull_request:
     paths:
       - "app/t100_v40_emergency_close.py"
+      - "app/t100_v40_logical_accounting.py"
+      - "tests/test_t100_v40_logical_accounting.py"
+      - "app/t100_v40_portfolio_emergency_observation.py"
+      - "app/t100_v40_portfolio_emergency_recovery.py"
+      - "app/t100_v40_scope012_incident_evidence.py"
+      - "app/t100_v40_scope012_review_policy.py"
+      - "tests/test_t100_v40_scope012_review_policy.py"
+      - "app/t100_v40_scope012_incident_evidence_cli.py"
+      - "app/t100_v40_production_permit_provider.py"
+      - "app/t100_live_readonly_probe.py"
+      - "app/t100_live_authorization.py"
+      - "migrations/056_v40_portfolio_emergency_close.sql"
+      - "tests/test_t100_v40_portfolio_emergency_observation.py"
+      - "tests/test_t100_v40_portfolio_emergency_recovery.py"
+      - "tests/test_t100_v40_scope012_incident_evidence.py"
+      - "tests/test_t100_v40_emergency_recovery_permit.py"
       - "app/t100_v40_emergency_close_claims.py"
       - "app/t100_v40_emergency_postflight.py"
       - "app/t100_v40_emergency_completion.py"
@@ -32,4 +48,4 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -e ".[dev]"
       - name: Reversible real test boundary and immutable close claims (no live network)
-        run: python -m pytest -q tests/test_t100_v40_emergency_close.py tests/test_t100_v40_emergency_close_claims.py tests/test_t100_v40_emergency_postflight.py tests/test_t100_v40_emergency_completion.py tests/test_t100_v40_emergency_runner.py
+        run: python -m pytest -q tests/test_t100_v40_logical_accounting.py tests/test_t100_v40_portfolio_emergency_observation.py tests/test_t100_v40_emergency_recovery_permit.py tests/test_t100_v40_scope012_incident_evidence.py tests/test_t100_v40_scope012_review_policy.py tests/test_t100_v40_emergency_close.py tests/test_t100_v40_emergency_close_claims.py tests/test_t100_v40_emergency_postflight.py tests/test_t100_v40_emergency_completion.py tests/test_t100_v40_emergency_runner.py

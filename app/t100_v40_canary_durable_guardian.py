@@ -22,8 +22,10 @@ from dataclasses import asdict,dataclass
 import hashlib
 import json
 import os
+import random
 import re
 import sys
+import time
 from typing import Any,Awaitable,Callable,Mapping
 from urllib.parse import urlsplit
 
@@ -40,6 +42,14 @@ from app.t100_v40_canary_account_guardian import (
 )
 from app.t100_v40_guardian_get_failure_codes import (
     SAFE_GUARDIAN_MODE_HALTS, SAFE_GUARDIAN_INVENTORY_DIAGNOSTIC_HALTS,
+)
+
+from app.t100_v40_guardian_operational_recovery import (
+    is_transient_exchange_connectivity, operational_recovery_status,
+)
+from app.t100_v40_guardian_current_health import (
+    CURRENT_STATES, RECHECK, CurrentHealthConfirmation,
+    independent_evidence_verified,
 )
 
 SCOPE=hashlib.sha256(b"T100_V40_DEDICATED_FIRST_CANARY_GUARDIAN").hexdigest()
@@ -67,6 +77,11 @@ class V40DurableGuardianStatus:
     trading_database_writes: int=0
     legacy_retirement_archive_verified: bool=False
     legacy_retirement_failure_predicate: str=""
+    operational_recovery_status: str="NOT_ASSESSED"
+    # The critical bit is retained as immutable incident history.
+    persistent_latch_enforced: bool=True
+    historical_critical_recorded: bool=False
+    current_health_verified: bool=False
 
 
 class V40DurableGuardianHalted(RuntimeError):
@@ -231,10 +246,53 @@ _SAFE_STARTUP_REASONS=frozenset({
     "V40_RECOVERY_012_CURRENT_FLAT_LEDGER_NOT_VERIFIED",
     "V40_RECOVERY_012_NEW_SCOPE_NOT_CLEAN",
     "V40_RECOVERY_012_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
+    "V40_RECOVERY_013_EXPLICIT_OPERATOR_APPROVAL_MISSING",
+    "V40_RECOVERY_013_EXISTING_SCOPE_UNKNOWN",
+    "V40_RECOVERY_013_OLD_STATE_OR_STICKY_LATCH_CHANGED",
+    "V40_RECOVERY_013_CRITICAL_HISTORY_OR_DELIVERY_MISMATCH",
+    "V40_RECOVERY_013_DISCORD_PENDING_INCIDENT",
+    "V40_RECOVERY_013_REVIEWED_INCIDENT_ROWS_MISMATCH",
+    "V40_RECOVERY_013_SUBSEQUENT_CRITICAL_INCIDENT",
+    "V40_RECOVERY_013_SIGNED_GET_FAILED",
+    "V40_RECOVERY_013_CURRENT_FLAT_LEDGER_NOT_VERIFIED",
+    "V40_RECOVERY_013_ACCOUNT_IDENTITY_NOT_VERIFIED",
+    "V40_RECOVERY_013_UNEXPECTED_CURRENT_ACTIVITY",
+    "V40_RECOVERY_013_HISTORICAL_REVIEW_INCOMPLETE",
+    "V40_RECOVERY_013_NEW_SCOPE_NOT_CLEAN",
+    "V40_RECOVERY_013_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
+    "V40_RECOVERY_014_EXPLICIT_OPERATOR_APPROVAL_MISSING",
+    "V40_RECOVERY_014_EXISTING_SCOPE_UNKNOWN",
+    "V40_RECOVERY_014_OLD_STATE_OR_STICKY_LATCH_CHANGED",
+    "V40_RECOVERY_014_CRITICAL_HISTORY_OR_DELIVERY_MISMATCH",
+    "V40_RECOVERY_014_DISCORD_PENDING_INCIDENT",
+    "V40_RECOVERY_014_REVIEWED_INCIDENT_ROWS_MISMATCH",
+    "V40_RECOVERY_014_SUBSEQUENT_CRITICAL_INCIDENT",
+    "V40_RECOVERY_014_SIGNED_GET_FAILED",
+    "V40_RECOVERY_014_CURRENT_FLAT_LEDGER_NOT_VERIFIED",
+    "V40_RECOVERY_014_ACCOUNT_IDENTITY_NOT_VERIFIED",
+    "V40_RECOVERY_014_UNEXPECTED_CURRENT_ACTIVITY",
+    "V40_RECOVERY_014_NEW_SCOPE_NOT_CLEAN",
+    "V40_RECOVERY_014_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
+    "V40_RECOVERY_015_EXPLICIT_OPERATOR_APPROVAL_MISSING",
+    "V40_RECOVERY_015_EXISTING_SCOPE_UNKNOWN",
+    "V40_RECOVERY_015_OLD_STATE_OR_STICKY_LATCH_CHANGED",
+    "V40_RECOVERY_015_CRITICAL_HISTORY_OR_DELIVERY_MISMATCH",
+    "V40_RECOVERY_015_DISCORD_PENDING_INCIDENT",
+    "V40_RECOVERY_015_REVIEWED_INCIDENT_ROWS_MISMATCH",
+    "V40_RECOVERY_015_SUBSEQUENT_CRITICAL_INCIDENT",
+    "V40_RECOVERY_015_SIGNED_GET_FAILED",
+    "V40_RECOVERY_015_CURRENT_FLAT_LEDGER_NOT_VERIFIED",
+    "V40_RECOVERY_015_ACCOUNT_IDENTITY_NOT_VERIFIED",
+    "V40_RECOVERY_015_UNEXPECTED_CURRENT_ACTIVITY",
+    "V40_RECOVERY_015_NEW_SCOPE_NOT_CLEAN",
+    "V40_RECOVERY_015_DB_OR_LIVE_ACCOUNT_REVIEW_UNAVAILABLE",
 })
 
 
 _SAFE_OBSERVER_DETAILS=frozenset({
+    "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT",
+    "V40_GUARDIAN_CURRENT_HEALTH_EVIDENCE_INCOMPLETE_HALT",
+    "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT",
     "V40_GUARDIAN_INDEPENDENT_CREDENTIAL_SCOPE_HALT",
     "V40_GUARDIAN_DISTINCT_LEDGER_READER_NOT_PROVISIONED_HALT",
     "V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT",
@@ -544,6 +602,18 @@ async def run(
         from app.t100_v40_guardian_recovery_012 import (
             select_twelfth_reviewed_scope,V40GuardianRecovery012Halted,
         )
+        from app.t100_v40_guardian_recovery_013 import (
+            select_thirteenth_reviewed_scope,V40GuardianRecovery013Halted,
+            RECOVERY_SCOPE_013,
+        )
+        from app.t100_v40_guardian_recovery_014 import (
+            select_fourteenth_reviewed_scope,V40GuardianRecovery014Halted,
+            RECOVERY_SCOPE_014,
+        )
+        from app.t100_v40_guardian_recovery_015 import (
+            select_fifteenth_reviewed_scope,V40GuardianRecovery015Halted,
+            RECOVERY_SCOPE_015,
+        )
     if shared:
         from app.t100_v40_guardian_shared_db import (
             V40SharedGuardianDatabaseHalted,
@@ -574,10 +644,11 @@ async def run(
             else connect
         )
         from app.t100_v40_guardian_db_resilience import (
-            retry_count,retry_transient_db_call,
+            DB_CONNECTION_LIMIT,DB_TRANSIENT,retry_count,retry_transient_db_call,
         )
+        runtime_retries=retry_count(env)
         conn=await retry_transient_db_call(
-            lambda:connector(dsn,ca),retries=retry_count(env),pause=pause,
+            lambda:connector(dsn,ca),retries=runtime_retries,pause=pause,
         )
         stage="INCIDENT_WRITER_ROLE"
         if shared:
@@ -609,6 +680,24 @@ async def run(
             # No opt-in -> unchanged 004 behavior and no release.
             stage="AUDITED_ROLLOVER_REVIEW"
             if env.get(
+                "T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED"
+            )=="true":
+                reviewed_scope,reviewed_reason=await select_fifteenth_reviewed_scope(
+                    conn,env=env,observe=observer,pause=pause,
+                )
+            elif env.get(
+                "T100_V40_GUARDIAN_RECOVERY_014_OPERATOR_APPROVED"
+            )=="true":
+                reviewed_scope,reviewed_reason=await select_fourteenth_reviewed_scope(
+                    conn,env=env,observe=observer,pause=pause,
+                )
+            elif env.get(
+                "T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED"
+            )=="true":
+                reviewed_scope,reviewed_reason=await select_thirteenth_reviewed_scope(
+                    conn,env=env,observe=observer,pause=pause,
+                )
+            elif env.get(
                 "T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED"
             )=="true":
                 reviewed_scope,reviewed_reason=await select_twelfth_reviewed_scope(
@@ -697,100 +786,234 @@ async def run(
         notifier=notifier_factory(hook,cooldown_seconds=0)
         stage="INCIDENT_PERSIST_OR_DISCORD"
         cycle=0
+        retry_used=0
+        uncommitted_nonhealthy=None
+        current_policy = reviewed and reviewed_scope == RECOVERY_SCOPE_015
+        confirmation = CurrentHealthConfirmation()
+        if current_policy:
+            # Supersede any pre-restart ready marker before new observations.
+            await outbox.observe(status=RECHECK, alert=False)
         while max_cycles is None or cycle<max_cycles:
-            cycle+=1
             try:
-                heartbeat=await asyncio.wait_for(observer(env),timeout=53)
-            except Exception:
-                heartbeat=V40CanaryGuardianHeartbeat(
-                    "V40_GUARDIAN_SIGNED_GET_OR_RUNTIME_FAILED_HALT"
-                )
-            code=_status_for_outbox(heartbeat)
-            healthy=code in (
-                "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
-                "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
-                "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
-                "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
-            )
-            # Commit incident state BEFORE Discord and before continuing.
-            state=await outbox.observe(status=code,alert=not healthy)
-            delivered=0
-            for pending in await outbox.pending(limit=10):
-                await outbox.mark_attempt(pending.seq)
+                if uncommitted_nonhealthy is not None:
+                    # Reassert the exact nonhealthy transition before any
+                    # new observation. The database trigger suppresses an
+                    # identical transition; critical latch is monotonic.
+                    failed_code,failed_alert=uncommitted_nonhealthy
+                    await outbox.observe(status=failed_code,alert=failed_alert)
+                    uncommitted_nonhealthy=None
                 try:
-                    sent=await asyncio.wait_for(
-                        notifier.send(OpsNotice(
-                            key="v40-canary-"+pending.code,
-                            title="V40 DEDICATED ACCOUNT GUARDIAN",
-                            description=(
-                                pending.code+
-                                " — durable critical account incident. "
-                                "Block entries and inspect MEXC manually."
-                            ),
-                            severity=pending.severity,
-                        ),force=True),
-                        timeout=8,
-                    )
+                    heartbeat=await asyncio.wait_for(observer(env),timeout=53)
                 except Exception:
-                    sent=False
-                if sent is not True:
-                    break
-                await outbox.mark_delivered(pending.seq)
-                delivered+=1
-            pending_count=await outbox.pending_count()
-            report=V40DurableGuardianStatus(
-                status=code,
-                observer_detail=_safe_observer_detail(heartbeat),
-                legacy_retirement_archive_verified=(
-                    type(heartbeat) is V40CanaryGuardianHeartbeat
-                    and heartbeat.legacy_retirement_archive_verified is True
-                ),
-                legacy_retirement_failure_predicate=_safe_retirement_failure(
-                    heartbeat
-                ),
-                critical_latched=state.critical_latched,
-                incident_pending=pending_count,
-                discord_delivered=delivered,
-                account_flat_two_get=(
-                    code=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
-                ),
-                owned_cross_native_sl_observed=(
-                    code=="OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
-                ),
-                logical_lifecycle_observed=(
-                    code=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
-                ),
-                owned_cross_positions_count=(
-                    heartbeat.owned_cross_positions_count if (
-                        type(heartbeat) is V40CanaryGuardianHeartbeat
-                        and type(heartbeat.owned_cross_positions_count) is int
-                        and 0<=heartbeat.owned_cross_positions_count<=4
-                        and code in (
-                            "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
-                            "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
+                    heartbeat=V40CanaryGuardianHeartbeat(
+                        "V40_GUARDIAN_SIGNED_GET_OR_RUNTIME_FAILED_HALT"
+                    )
+                code=_status_for_outbox(heartbeat)
+                healthy=code in (
+                    "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET",
+                    "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
+                    "OBSERVER_V40_CANARY_FENCED_STAGED_FLAT_NONAUTHORIZING",
+                    "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
+                )
+                # Scope 013/014/015 require a fresh UID binding throughout
+                # monitoring, not only during initialization. Preserve existing
+                # unsafe classifications; never report a healthy observation for
+                # an unverified account.
+                if (
+                    reviewed
+                    and reviewed_scope in (
+                        RECOVERY_SCOPE_013, RECOVERY_SCOPE_014, RECOVERY_SCOPE_015,
+                    )
+                    and healthy
+                    and heartbeat.account_uid_bound is not True
+                ):
+                    heartbeat = V40CanaryGuardianHeartbeat(
+                        "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT"
+                        if heartbeat.account_uid_read_transient is True
+                        else "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+                    )
+                    code = _status_for_outbox(heartbeat)
+                    healthy = False
+                if current_policy and healthy and not independent_evidence_verified(heartbeat):
+                    heartbeat = V40CanaryGuardianHeartbeat(
+                        "V40_GUARDIAN_CURRENT_HEALTH_EVIDENCE_INCOMPLETE_HALT",
+                    )
+                    code = _status_for_outbox(heartbeat)
+                    healthy = False
+                observer_detail = _safe_observer_detail(heartbeat)
+                transient_exchange = (
+                    not healthy
+                    and is_transient_exchange_connectivity(observer_detail)
+                )
+                # Pure exchange transport/rate-limit failures degrade freshness
+                # and block entries, but do not permanently latch the guardian.
+                # Every deliberate safety/identity/inventory/ledger failure and
+                # every unclassified failure remains a sticky critical incident.
+                critical_failure = (not healthy) and not transient_exchange
+                raw_code = code
+                if current_policy:
+                    code = confirmation.observe(raw_code, healthy=healthy, now=time.monotonic())
+                current_verified = current_policy and code in CURRENT_STATES and code != RECHECK
+                # Commit incident state BEFORE Discord and before continuing.
+                # Never refresh a healthy timestamp from stale signed GET evidence.
+                # Preserve a nonhealthy observation if its commit is uncertain.
+                uncommitted_nonhealthy=(code,critical_failure) if not healthy or code == RECHECK else None
+                state=await outbox.observe(status=code,alert=critical_failure)
+                uncommitted_nonhealthy=None
+                delivered=0
+                for pending in await outbox.pending(limit=10):
+                    await outbox.mark_attempt(pending.seq)
+                    try:
+                        sent=await asyncio.wait_for(
+                            notifier.send(OpsNotice(
+                                key="v40-canary-"+pending.code,
+                                title="V40 DEDICATED ACCOUNT GUARDIAN",
+                                description=(
+                                    pending.code+
+                                    ((" — critical account incident. "
+                                      "Entries blocked until current account and inventory are verified."
+                                      if current_policy else
+                                      " — durable critical account incident. "
+                                      "Block entries and inspect MEXC manually.")
+                                     if pending.severity=="critical" else
+                                     " — durable account guard warning. "
+                                     "Entries remain blocked until fresh healthy observations.")
+                                ),
+                                severity=pending.severity,
+                            ),force=True),
+                            timeout=8,
                         )
-                    ) else 0
-                ),
-                guardian_outbox_committed=True,
-            )
-            emit(json.dumps(asdict(report),sort_keys=True))
-            if emit is print:
-                # Long-running Render Python workers can buffer stdout,
-                # hiding the guardian's 5-second GET-only heartbeats.
-                sys.stdout.flush()
-            # The durable incident/outbox has already committed the
-            # critical alert BEFORE this point. Do not restart this Render
-            # worker for every recurrence of the *same* unsafe account
-            # state: keep running independent GET/SQL observations so the
-            # operator gets fresh evidence and recovery can be monitored.
-            # The sticky critical latch and final POST gate still prohibit
-            # ALL new entries, including after a subsequent healthy read.
-            #
-            # A database/outbox failure above still raises and exits 2.
-            # --once returns the current critical report (CLI exit 2).
-            if max_cycles is not None and cycle>=max_cycles:
-                return report
-            await pause(float(interval))
+                    except Exception:
+                        sent=False
+                    if sent is not True:
+                        break
+                    await outbox.mark_delivered(pending.seq)
+                    delivered+=1
+                pending_count=await outbox.pending_count()
+                report=V40DurableGuardianStatus(
+                    status=code,
+                    operational_recovery_status=(
+                        "RECHECKING_CURRENT_HEALTH" if current_policy and code == RECHECK
+                        else "HEALTHY_CURRENT_VERIFIED" if current_verified and pending_count == 0
+                        else operational_recovery_status(
+                            observer_detail=observer_detail,
+                            healthy=healthy, critical_latched=state.critical_latched and not current_policy,
+                            pending_count=pending_count,
+                        )
+                    ),
+                    persistent_latch_enforced=not current_policy,
+                    historical_critical_recorded=state.critical_latched,
+                    current_health_verified=current_verified,
+                    observer_detail=observer_detail,
+                    legacy_retirement_archive_verified=(
+                        type(heartbeat) is V40CanaryGuardianHeartbeat
+                        and heartbeat.legacy_retirement_archive_verified is True
+                    ),
+                    legacy_retirement_failure_predicate=_safe_retirement_failure(
+                        heartbeat
+                    ),
+                    critical_latched=state.critical_latched,
+                    incident_pending=pending_count,
+                    discord_delivered=delivered,
+                    account_flat_two_get=(
+                        raw_code=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+                        and (not current_policy or current_verified)
+                    ),
+                    owned_cross_native_sl_observed=(
+                        raw_code=="OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL"
+                        and (not current_policy or current_verified)
+                    ),
+                    logical_lifecycle_observed=(
+                        raw_code=="OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED"
+                        and (not current_policy or current_verified)
+                    ),
+                    owned_cross_positions_count=(
+                        heartbeat.owned_cross_positions_count if (
+                            type(heartbeat) is V40CanaryGuardianHeartbeat
+                            and type(heartbeat.owned_cross_positions_count) is int
+                            and 0<=heartbeat.owned_cross_positions_count<=4
+                            and raw_code in (
+                                "OBSERVER_V40_CANARY_OWNED_CROSS_NATIVE_MARKET_SL",
+                                "OBSERVER_V40_LOGICAL_LIFECYCLE_RECONCILED",
+                            )
+                            and (not current_policy or current_verified)
+                        ) else 0
+                    ),
+                    guardian_outbox_committed=True,
+                )
+                emit(json.dumps(asdict(report),sort_keys=True))
+                if emit is print:
+                    # Long-running Render Python workers can buffer stdout,
+                    # hiding the guardian's 5-second GET-only heartbeats.
+                    sys.stdout.flush()
+                # The durable incident/outbox has already committed the
+                # critical alert BEFORE this point. Do not restart this Render
+                # worker for every recurrence of the *same* unsafe account
+                # state: keep running independent GET/SQL observations so the
+                # operator gets fresh evidence and recovery can be monitored.
+                # Current-health mode requires two fresh complete readings
+                # after a failure; the legacy mode retains its historic latch.
+                #
+                # A database/outbox failure above still raises and exits 2.
+                # --once returns the current critical report (CLI exit 2).
+                retry_used=0
+                cycle+=1
+                if max_cycles is not None and cycle>=max_cycles:
+                    return report
+                await pause(float(interval) + random.uniform(0.0, 1.0))
+            except GuardianIncidentHalted as error:
+                # The outbox exposes only a fixed operation code and a
+                # sanitized DB category. Do not log original exceptions.
+                operation=str(error)
+                retryable=operation in (
+                    "GUARDIAN_INCIDENT_STAGE_FAILED",
+                    "GUARDIAN_INCIDENT_PENDING_GET_FAILED",
+                    "GUARDIAN_INCIDENT_COUNT_FAILED",
+                ) and error.db_category in (DB_TRANSIENT,DB_CONNECTION_LIMIT)
+                will_retry=retryable and retry_used<runtime_retries
+                emit(json.dumps({
+                    "status":"V40_GUARDIAN_RUNTIME_OUTBOX_FAILURE",
+                    "operation":operation if operation in (
+                        "GUARDIAN_INCIDENT_STAGE_FAILED",
+                        "GUARDIAN_INCIDENT_PENDING_GET_FAILED",
+                        "GUARDIAN_INCIDENT_COUNT_FAILED",
+                        "GUARDIAN_INCIDENT_ATTEMPT_FAILED",
+                        "GUARDIAN_INCIDENT_DELIVERY_ACK_FAILED",
+                    ) else "GUARDIAN_INCIDENT_OTHER",
+                    "db_category":error.db_category if error.db_category in (
+                        "TRANSIENT","CONNECTION_LIMIT","AUTH","PERMISSION","OTHER",
+                    ) else "OTHER",
+                    "retrying":will_retry,
+                    "retry_used":retry_used,
+                    "entry_allowed":False,"live_authorization":False,
+                    "guardian_outbox_committed":False,"mexc_posts":0,
+                },sort_keys=True))
+                if emit is print:
+                    sys.stdout.flush()
+                if not will_retry:
+                    raise
+                # A failed attempt or delivery acknowledgement can have an
+                # ambiguous side effect; never blindly replay those writes.
+                retry_used+=1
+                confirmation.reset()
+                await asyncio.wait_for(conn.close(),timeout=5)
+                conn=None
+                await pause(min(0.5*(2**(retry_used-1)),2.0))
+                conn=await connector(dsn,ca)
+                if shared:
+                    await verify_existing_runtime_for_guardian(conn)
+                else:
+                    await verify_alert_writer_role(conn)
+                outbox=GuardianIncidentOutbox(
+                    conn,scope_sha256=reviewed_scope if reviewed else SCOPE,
+                )
+                # Require exclusive lock; never proceed if another worker
+                # took ownership during recovery.
+                await outbox.acquire_singleton()
+                if current_policy and uncommitted_nonhealthy is None:
+                    await outbox.observe(status=RECHECK, alert=False)
+                # Loop starts with a fresh signed observation. No stale
+                # healthy timestamp, permit or latch reset is manufactured.
         raise V40DurableGuardianHalted("V40_DURABLE_GUARDIAN_UNEXPECTED_EXIT")
     except V40DurableGuardianHalted:
         raise
@@ -803,7 +1026,8 @@ async def run(
             V40GuardianRecovery007Halted,
             V40GuardianRecovery008Halted,V40GuardianRecovery009Halted,
             V40GuardianRecovery010Halted,V40GuardianRecovery011Halted,
-            V40GuardianRecovery012Halted,
+            V40GuardianRecovery012Halted,V40GuardianRecovery013Halted,
+            V40GuardianRecovery014Halted,V40GuardianRecovery015Halted,
         )):
             reason=str(error)
             if reason in _SAFE_STARTUP_REASONS:
@@ -841,9 +1065,12 @@ def main()->int:
         )),sort_keys=True))
         return 0
     try:
-        state=asyncio.run(run(
-            dict(os.environ),max_cycles=1 if args.once else None,
-        ))
+        env=dict(os.environ)
+        if env.get("T100_V40_ORDER_HISTORY_SHAPE_DIAGNOSTIC_ONCE")=="true" and not args.once:
+            from app.t100_v40_order_history_shape_diagnostic import run_with_diagnostic
+            state=asyncio.run(run_with_diagnostic(run(env),env))
+        else:
+            state=asyncio.run(run(env,max_cycles=1 if args.once else None))
     except (V40DurableGuardianHalted,V40CanaryGuardianHalted) as error:
         print(json.dumps(asdict(V40DurableGuardianStatus(
             _redacted_startup_status(error)
@@ -860,7 +1087,10 @@ def main()->int:
             or state.owned_cross_native_sl_observed is True
             or state.logical_lifecycle_observed is True
         )
-        and state.critical_latched is False
+        and (
+            state.critical_latched is False if state.persistent_latch_enforced
+            else state.current_health_verified is True
+        )
         and state.incident_pending==0
     ) else 2
 

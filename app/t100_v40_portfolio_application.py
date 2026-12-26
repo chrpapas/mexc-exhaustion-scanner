@@ -37,15 +37,17 @@ mutation is authorized.
 from __future__ import annotations
 
 import inspect
+import random
 import time
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal as D
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 from app.t100_live_execution import EntryIntent, LiveCaps, displayed_vwap
-from app.t100_live_readonly_probe import ReadOnlyMexcProbe
+from app.t100_live_readonly_probe import ReadOnlyMexcProbe, VenueReadHalted
 from app.t100_live_v40_entry_coordinator import (
     FROZEN_ADMISSION_REJECT,
     V40CoordinatorHalted,
@@ -56,12 +58,20 @@ from app.t100_live_v40_entry_coordinator import (
 from app.t100_live_v40_stage2_source import PostgresV40Stage2Source
 from app.t100_v40_account_uid_binding import read_v40_account_uid_binding
 from app.t100_v40_admission import MAX_POSITIONS, VOL_SKIP_THRESHOLD, admission
+from app.t100_v40_entry_leverage_policy import (
+    STATUS_EVIDENCE_INCOMPLETE,
+    assess_v40_entry_leverage,
+)
 from app.t100_v40_exchange_leverage_plan import (
     STATUS_FEASIBLE,
     V40CrossLeverageInputs,
     assess_exact_v40_cross_leverage,
 )
-from app.t100_v40_logical_position import frozen_risk_trim_notional, plan_child_volumes
+from app.t100_v40_logical_position import (
+    assess_protection, frozen_risk_trim_notional, plan_child_volumes,
+)
+from app.t100_v40_portfolio_emergency_observation import compare_emergency_inventory
+from app.t100_v40_logical_accounting import validate_closed_position_record
 from app.t100_v40_logical_position_executor import (
     V40LogicalOutcome,
     V40LogicalPositionExecutor,
@@ -79,6 +89,74 @@ BAR_FINALITY_SECONDS = 8
 # A completed candle missing longer than this (scanner ingestion lag) halts.
 CANDLE_INGESTION_GRACE_SECONDS = 120
 TURNOVER_FRACTION = D("0.05")
+PRECHECK_READ_DEGRADED = "V40_APP_PRECHECK_READ_DEGRADED"
+PRECHECK_RECOVERY_LIMIT = 3
+_PRECHECK_READ_REASONS = {
+    "POSITION_MODE": "POSITION_MODE_GET_FAILED",
+    "OPEN_POSITIONS": "POSITIONS_GET_FAILED",
+    "OPEN_STOPS": "OPEN_STOPS_GET_FAILED",
+}
+_SAFE_VENUE_READ_REASONS = frozenset((
+    "ACCOUNT_ASSETS_GET_FAILED",
+    "ACCOUNT_ASSETS_RESPONSE_UNVERIFIED",
+    "EXACT_OPEN_POSITION_DUPLICATE",
+    "EXACT_OPEN_POSITION_FILTER_BROKEN",
+    "EXACT_OPEN_POSITION_GET_FAILED",
+    "EXACT_OPEN_POSITION_RESPONSE_UNVERIFIED",
+    "EXTERNAL_ORDER_GET_FAILED",
+    "EXTERNAL_ORDER_IDENTITY_INVALID",
+    "EXTERNAL_ORDER_IDENTITY_MISMATCH",
+    "EXTERNAL_ORDER_RESPONSE_INVALID",
+    "FUNDING_PAGE_GET_FAILED",
+    "FUNDING_PAGE_RESPONSE_UNVERIFIED",
+    "FUNDING_PAGE_ROWS_UNVERIFIED",
+    "HISTORY_POSITIONS_GET_FAILED",
+    "HISTORY_POSITIONS_METADATA_UNVERIFIED",
+    "HISTORY_POSITIONS_PAGINATION_CONTRADICTION",
+    "HISTORY_POSITIONS_RESPONSE_UNVERIFIED",
+    "HISTORY_POSITIONS_ROWS_UNVERIFIED",
+    "HISTORY_POSITION_ARRAY_ROWS_UNVERIFIED",
+    "INVALID_EXACT_POSITION_ID",
+    "INVALID_FUNDING_PAGE_ARGUMENTS",
+    "INVALID_HISTORY_ORDER_PAGE_ARGUMENTS",
+    "INVALID_HISTORY_POSITION_PAGE_ARGUMENTS",
+    "INVALID_ORDER_ID",
+    "INVALID_POSITION_LEVERAGE_SYMBOL",
+    "INVALID_POSITION_SYMBOL_FILTER",
+    "INVALID_RISK_LIMIT_SYMBOL_FILTER",
+    "INVALID_STOP_PAGE_ARGUMENTS",
+    "INVALID_STOP_SYMBOL_FILTER",
+    "OPEN_ORDER_COUNTS_GET_FAILED",
+    "OPEN_ORDER_COUNTS_RESPONSE_UNVERIFIED",
+    "OPEN_ORDER_COUNTS_SUM_MISMATCH",
+    "OPEN_STOPS_GET_FAILED",
+    "OPEN_STOPS_RESPONSE_UNVERIFIED",
+    "ORDER_DEALS_GET_FAILED",
+    "ORDER_DEALS_RESPONSE_UNVERIFIED",
+    "ORDER_GET_FAILED",
+    "ORDER_RESPONSE_UNVERIFIED",
+    "POSITIONS_GET_FAILED",
+    "POSITIONS_RESPONSE_UNVERIFIED",
+    "POSITION_LEVERAGE_GET_FAILED",
+    "POSITION_LEVERAGE_RESPONSE_UNVERIFIED",
+    "POSITION_LEVERAGE_ROW_UNVERIFIED",
+    "POSITION_MODE_GET_FAILED",
+    "POSITION_MODE_RESPONSE_UNVERIFIED",
+    "RISK_LIMIT_DUPLICATE_POSITION_SIDE",
+    "RISK_LIMIT_GET_FAILED",
+    "RISK_LIMIT_RESPONSE_UNVERIFIED",
+    "RISK_LIMIT_ROW_UNVERIFIED",
+    "RISK_LIMIT_SYMBOL_MISMATCH",
+    "STOP_PAGE_GET_FAILED",
+    "STOP_PAGE_OVERFLOW",
+    "STOP_PAGE_RESPONSE_UNVERIFIED",
+))
+
+
+def safe_venue_read_reason(error: BaseException) -> str | None:
+    reason = error.args[0] if type(error) is VenueReadHalted and len(error.args) == 1 else None
+    return reason if type(reason) is str and reason in _SAFE_VENUE_READ_REASONS else None
+
 # Ordinary outcomes the continuous monitor may repeat after.
 ORDINARY = frozenset({
     "V40_APP_CYCLE_COMPLETE", "V40_APP_WAIT_GENUINE_STAGE2",
@@ -126,7 +204,12 @@ class V40AppCycleReport:
     trim_required_usdt: str | None = None
     account_identity_verified: bool = False
     order_post_may_have_occurred: bool = False
+    # No cycle grants blanket live authorization. Report the signal-specific
+    # entry permit separately, without claiming that a venue order was posted.
     live_authorization: bool = False
+    entry_permit_result: str = "NOT_REQUESTED"
+    review_monitor_only: bool = False
+    review_inventory: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ordinary(self) -> bool:
@@ -167,6 +250,7 @@ class V40PortfolioApplication:
             clock_ms=lambda: int(self.clock_s() * 1000), fence=self._fence,
         )
         self.accounting = V40LogicalAccounting(executor=self.executor)
+        self.executor.notification_events = []
         self.source_pool = source_pool
         self.source = PostgresV40Stage2Source(source_pool, restricted_source_reader=True)
         self.permit_provider = permit_provider or (lambda signal_id, symbol: None)
@@ -174,6 +258,8 @@ class V40PortfolioApplication:
         self.daily_loss = daily_loss or self._venue_daily_loss
         self.position_events = position_events
         self.frozen_rejections: dict[int, V40FrozenRejection] = {}
+        # Process-local observation only; never reconstruct a pre-incident snapshot.
+        self._review_baseline: tuple | None = None
         from app.t100_v40_legacy_recovery_guard import V40LegacyRecoveryGuard
         self.legacy_recovery = V40LegacyRecoveryGuard(pool=runtime_pool, client=client)
 
@@ -195,9 +281,14 @@ class V40PortfolioApplication:
         exchange_leverage_plan: Any = None,
         projected_open_position_count_after_entry: int | None = None,
         current_contract_lots_ticks_and_liquidity_verified: bool = False,
+        strategy_entry_contracts: D | None = None,
     ) -> Any:
         """Collect a permit without changing legacy two-argument test providers."""
         if getattr(self.permit_provider, "contextual_permit_provider", False) is True:
+            strategy_context = (
+                {"strategy_entry_contracts": strategy_entry_contracts}
+                if self.caps.strategy_sizing_only and not management else {}
+            )
             result = self.permit_provider(
                 signal_id, symbol, management=management,
                 exchange_leverage_plan=exchange_leverage_plan,
@@ -212,6 +303,7 @@ class V40PortfolioApplication:
                 current_contract_lots_ticks_and_liquidity_verified=(
                     current_contract_lots_ticks_and_liquidity_verified
                 ),
+                **strategy_context,
             )
         else:
             result = self.permit_provider(signal_id, symbol)
@@ -232,11 +324,16 @@ class V40PortfolioApplication:
             raise V40PortfolioApplicationHalted("V40_APP_DAILY_LOSS_NOT_VERIFIED")
         return D(str(evidence.realized_today_loss_usdt))
 
-    async def _bound(self) -> bool:
+    async def _bound(self, *, retry_transient: bool = True) -> bool:
         binding = await read_v40_account_uid_binding(
             key=self.env.get("MEXC_API_KEY", ""), secret=self.env.get("MEXC_API_SECRET", ""),
             pinned_uid_sha256=self.env.get("T100_V40_ACCOUNT_UID_SHA256", ""),
             client=self.public_get,
+            **({"retry_transient": True} if retry_transient else {}),
+        )
+        self._uid_read_transient = (
+            binding.account_uid_bound is not True
+            and getattr(binding, "transient_read_unavailable", False) is True
         )
         return binding.account_uid_bound is True
 
@@ -357,6 +454,205 @@ class V40PortfolioApplication:
         return max(D(0), quota - used), used
 
     # ------------------------------------------------------------------
+    async def _review_reconciliation(
+        self, logicals: list[dict[str, Any]], positions: list[dict[str, Any]],
+        stops: list[dict[str, Any]], *, verified_sets: list | None = None,
+    ) -> dict[str, Any]:
+        """Observe a position-specific disappearance; never settle or release it."""
+        ids = tuple(sorted(str(r["position_id"]) for r in logicals if r.get("position_id")))
+        if not ids or len(ids) != len(logicals) or len(set(ids)) != len(ids):
+            self._review_baseline = None
+            return {"status": "LEDGER_IDENTITIES_INCOMPLETE"}
+        ledger_symbols = {str(r["position_id"]): r["symbol"] for r in logicals}
+        current = {str(p.get("positionId")) for p in positions}
+        if any(ledger_symbols.get(str(p.get("positionId"))) != p.get("symbol")
+               for p in positions):
+            self._review_baseline = None
+            return {"status": "POSITION_IDENTITY_OR_SYMBOL_DRIFT"}
+        if len(current) == len(positions) and current == set(ids):
+            self._review_baseline = (ids, deepcopy(positions), deepcopy(stops))
+            return {"status": "BASELINE_OBSERVED_NONAUTHORIZING"}
+        baseline = self._review_baseline
+        if baseline is None or baseline[0] != ids:
+            return {"status": "NO_MATCHING_PRIOR_OBSERVATION"}
+        missing = set(ids) - current
+        if len(missing) != 1:
+            self._review_baseline = None
+            return {"status": "MULTIPLE_OR_NO_TARGET_ABSENCES"}
+        pid = next(iter(missing))
+        row = next(r for r in logicals if str(r["position_id"]) == pid)
+        if row["state"] != "REVIEW":
+            self._review_baseline = None
+            return {"status": "ABSENT_POSITION_NOT_IN_REVIEW"}
+        observed = compare_emergency_inventory(
+            target_position_id=pid, ledger_position_ids=ids,
+            before_positions=baseline[1], before_stops=baseline[2],
+            after_positions=positions, after_stops=stops,
+        )
+        report = asdict(observed)
+        report["logical_id"] = row["logical_id"]
+        if not observed.target_absent_observed:
+            self._review_baseline = None
+            return report
+        # Exact closed-position history and funding reads are supplementary
+        # evidence, not order/deal reconciliation or a durable accounting write.
+        try:
+            record = await self.accounting._closed_record(row)
+            validate_closed_position_record(row, record)
+            funding = await self.accounting.collect_funding(pid, row["symbol"])
+            observed_funding = sum((D(str(r["funding"])) for r in funding), D(0))
+            venue_funding = D(str(record["holdFee"]))
+            if (
+                not observed_funding.is_finite() or not venue_funding.is_finite()
+                or abs(observed_funding - venue_funding) > D("0.00000001")
+            ):
+                raise ValueError("funding mismatch")
+            report["closed_record_and_funding_observed"] = True
+            report["recorded_close_fills"] = await self.accounting.observe_recorded_close_fills(
+                row, record, verified_sets=verified_sets,
+            )
+        except Exception:
+            report["closed_record_and_funding_observed"] = False
+        return report
+
+    async def _observe_review_inventory(
+        self, logicals: list[dict[str, Any]], report: V40AppCycleReport,
+    ) -> None:
+        """Venue GET-only monitoring while REVIEW blocks all execution.
+
+        Verified fills may be journaled; coverage is not stop certification.
+        Never mutate position state or infer ownership from symbol alone.
+        """
+        report.review_monitor_only = True
+        try:
+            positions = await self.probe.raw_open_positions()
+            stops = await self.probe.raw_open_stops()
+            orders = await self.probe.raw_open_order_counts()
+            if not await self._bound():
+                report.account_identity_verified = False
+                self._review_baseline = None
+                report.review_inventory = {"status": "ACCOUNT_IDENTITY_DRIFT"}
+                return
+            owned = {r["symbol"] for r in logicals}
+            live_stops = [s for s in stops if s.get("state") == 1]
+            details = []
+            for row in logicals:
+                symbol = row["symbol"]
+                matches = [p for p in positions if p.get("symbol") == symbol]
+                if len(matches) > 1:
+                    status = "AMBIGUOUS_POSITION"
+                elif matches and (
+                    not row.get("position_id")
+                    or str(matches[0].get("positionId")) != str(row["position_id"])
+                ):
+                    status = "POSITION_IDENTITY_UNVERIFIED"
+                else:
+                    try:
+                        result = assess_protection(
+                            position=matches[0] if matches else None,
+                            stops=live_stops, symbol=symbol,
+                            logical_stop_price=D(row["native_stop_price"]),
+                        )
+                        status = result.status
+                    except Exception:
+                        status = "STOP_COVERAGE_UNVERIFIED"
+                details.append({
+                    "logical_id": row["logical_id"],
+                    "symbol": symbol,
+                    "ledger_state": row["state"],
+                    "observed_positions": len(matches),
+                    "observed_live_stops": sum(
+                        s.get("symbol") == symbol for s in live_stops
+                    ),
+                    "coverage_status": status,
+                })
+            verified_sets = []
+            report.review_inventory = {
+                "status": "OBSERVED_NONAUTHORIZING",
+                "positions": len(positions),
+                "live_stops": len(live_stops),
+                "open_orders": orders["sumCount"],
+                "unowned_symbol_positions": sum(
+                    p.get("symbol") not in owned for p in positions
+                ),
+                "unowned_symbol_stops": sum(
+                    s.get("symbol") not in owned for s in live_stops
+                ),
+                "logicals": details,
+                "reconciliation": await self._review_reconciliation(
+                    logicals, positions, live_stops, verified_sets=verified_sets,
+                ),
+            }
+            if not await self._bound():
+                report.account_identity_verified = False
+                self._review_baseline = None
+                report.review_inventory = {"status": "ACCOUNT_IDENTITY_DRIFT"}
+                return
+            if verified_sets:
+                await self._fence()
+                from app.t100_live_fill_ledger import PostgresVerifiedFillLedger
+                ledger = PostgresVerifiedFillLedger(self.executor.pool)
+                # Each order and its deals commit atomically. Partial batches
+                # remain valid evidence, never a completed recovery claim.
+                for fill_set in verified_sets:
+                    await ledger.persist(fill_set)
+                report.review_inventory["reconciliation"]["recorded_fill_sets_persisted"] = len(verified_sets)
+        except Exception:
+            self._review_baseline = None
+            report.review_inventory = {"status": "INVENTORY_UNVERIFIED"}
+
+    async def run_emergency_recovery(
+        self, logical_id: str, *, approval: Any = None,
+    ) -> Any:
+        """Explicit owner-approved REVIEW recovery; never called by run_cycle."""
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40PortfolioEmergencyRecovery,
+        )
+        return await V40PortfolioEmergencyRecovery(self).recover(
+            logical_id, approval=approval,
+        )
+
+    async def run_emergency_residual(
+        self, logical_id: str, *, approval: Any = None,
+    ) -> Any:
+        """Separately supervised residual recovery; never an automatic retry."""
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40PortfolioEmergencyRecovery,
+        )
+        return await V40PortfolioEmergencyRecovery(self).recover_residual(
+            logical_id, approval=approval,
+        )
+
+    async def _precheck_read_degraded(
+        self, report: V40AppCycleReport, error: VenueReadHalted, *,
+        endpoint: str, logicals: list[dict[str, Any]] | None = None,
+        positions: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        """Only a classified transient pre-management GET may defer a cycle.
+
+        Empty durable inventory is a prerequisite, NOT proof the venue is flat.
+        Do not enter management/admission or mark REST reconciled. A subsequent
+        cycle must re-read UID, mode, durable inventory, positions and stops.
+        All known exposure, unknown rejection, schema/identity and post-order
+        failures retain the existing hard halt.
+        """
+        from app.mexc_trade import get_failure_evidence
+
+        failure = get_failure_evidence(error)
+        if (failure is None or not failure.retryable or failure.endpoint != endpoint
+                or endpoint not in _PRECHECK_READ_REASONS
+                or safe_venue_read_reason(error) != _PRECHECK_READ_REASONS[endpoint]
+                or report.order_post_may_have_occurred):
+            return False
+        if logicals is None:
+            logicals = await self._logicals()
+        if logicals or positions:
+            return False
+        self._review_baseline = None
+        report.status = PRECHECK_READ_DEGRADED
+        report.events.append("precheck:" + failure.endpoint + ":" + failure.failure_class)
+        return True
+
     async def run_cycle(self) -> V40AppCycleReport:
         from app.t100_live_leader_fencing import LeaderLeaseHalted
 
@@ -371,24 +667,58 @@ class V40PortfolioApplication:
             return report
         if self.position_events is not None:
             report.events.extend(self.position_events.drain_report())
-        # Bookend 1: the pinned account before any evidence is used.
-        if not await self._bound():
+        # Every UID bookend needs a fresh matching response; bounded retries
+        # are GET-only. On a flat ledger, a classified read outage uses the
+        # existing bounded degraded-monitor loop without allowing any POST.
+        if not await self._bound(retry_transient=True):
+            self._review_baseline = None
             report.status = "V40_APP_ACCOUNT_UID_BINDING_NOT_VERIFIED"
+            if getattr(self, "_uid_read_transient", False) and not await self._logicals():
+                report.status = PRECHECK_READ_DEGRADED
+                report.events.append("precheck:ACCOUNT_UID:TRANSIENT_READ_UNAVAILABLE")
             return report
         report.account_identity_verified = True
-        if await self.probe.raw_position_mode() != 1:
+        try:
+            mode = await self.probe.raw_position_mode()
+        except VenueReadHalted as error:
+            if await self._precheck_read_degraded(report, error, endpoint="POSITION_MODE"):
+                return report
+            raise
+        if mode != 1:
             report.status = "V40_APP_HEDGE_MODE_REQUIRED"
             return report
         logicals = await self._logicals()
         if any(r["state"] == "REVIEW" for r in logicals):
             report.status = "V40_APP_OPERATOR_REVIEW_REQUIRED"
             report.slots_in_use = len(logicals)
-            await self._notify("review", logical=[r["logical_id"] for r in logicals
-                                                  if r["state"] == "REVIEW"])
+            await self._observe_review_inventory(logicals, report)
+            await self._notify(
+                "review", logical=[r["logical_id"] for r in logicals
+                                  if r["state"] == "REVIEW"],
+                inventory_status=report.review_inventory["status"],
+                positions=report.review_inventory.get("positions", "unverified"),
+                coverage=[r["coverage_status"]
+                          for r in report.review_inventory.get("logicals", [])],
+            )
             return report
+        self._review_baseline = None
         owned = {r["symbol"] for r in logicals}
-        positions = await self.probe.raw_open_positions()
-        stops = await self.probe.raw_open_stops()
+        try:
+            positions = await self.probe.raw_open_positions()
+        except VenueReadHalted as error:
+            if await self._precheck_read_degraded(
+                report, error, endpoint="OPEN_POSITIONS", logicals=logicals,
+            ):
+                return report
+            raise
+        try:
+            stops = await self.probe.raw_open_stops()
+        except VenueReadHalted as error:
+            if await self._precheck_read_degraded(
+                report, error, endpoint="OPEN_STOPS", logicals=logicals, positions=positions,
+            ):
+                return report
+            raise
         if any(p["symbol"] not in owned for p in positions) or any(
             s["symbol"] not in owned for s in stops if s.get("state") == 1
         ):
@@ -410,9 +740,11 @@ class V40PortfolioApplication:
                     _new, total = await self.accounting.sync_funding(row)
                     report.funding_by_logical[row["logical_id"]] = str(total)
             for row in await self._logicals(include_closed_unaccounted=True):
-                report.events.append(
-                    f"{row['logical_id']}:{await self.accounting.finalize(row)}",
-                )
+                accounting_status = await self.accounting.finalize(row)
+                report.events.append(f"{row['logical_id']}:{accounting_status}")
+                if accounting_status == "V40_ACCOUNTING_FINAL_RECORDED":
+                    await self._notify("accounting_finalized", logical=row["logical_id"],
+                                       symbol=row["symbol"], status=accounting_status)
         except V40LogicalPositionExecutorHalted as error:
             return await self._halt(report, "V40_APP_MANAGEMENT_HALT", str(error))
         except V40PortfolioApplicationHalted as error:
@@ -442,7 +774,7 @@ class V40PortfolioApplication:
                         row["logical_id"], reference_price=await self._fair(row["symbol"]),
                         quota_free_usdt=free,
                     )
-                    await self._record(report, out)
+                    await self._record(report, out, symbol=row["symbol"])
                     if out.state == "REVIEW":
                         return report
             trimmed = await self._execute_risk_trims(report, trim_plans, bar_open)
@@ -458,9 +790,18 @@ class V40PortfolioApplication:
         report.slots_in_use = len(logicals)
         await self._entry(report, owned={r["symbol"] for r in logicals},
                           now_s=now_s, bar_open=bar_open)
+        if report.status == PRECHECK_READ_DEGRADED:
+            return report
         # Bookend 2: the same pinned account after everything above.
         if report.ordinary and not await self._bound():
             report.status = "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
+            report.account_identity_verified = False
+            if (getattr(self, "_uid_read_transient", False)
+                    and not report.order_post_may_have_occurred
+                    and report.slots_in_use == 0):
+                report.status = PRECHECK_READ_DEGRADED
+                report.events.append("precheck:ACCOUNT_UID:TRANSIENT_READ_UNAVAILABLE")
+            return report
         report.account_identity_verified = report.status != "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
         return report
 
@@ -470,12 +811,17 @@ class V40PortfolioApplication:
         await self._notify("halt", code=code)
         return report
 
-    async def _record(self, report: V40AppCycleReport, out: V40LogicalOutcome) -> None:
+    async def _record(self, report: V40AppCycleReport, out: V40LogicalOutcome,
+                      *, symbol: str | None = None) -> None:
         report.events.append(f"{out.logical_id}:{out.status}")
         report.order_post_may_have_occurred |= out.order_post_may_have_occurred
         if out.state in ("CLOSED", "REVIEW", "CLOSING") or out.order_post_may_have_occurred:
             await self._notify(out.status, logical=out.logical_id,
-                               stop=str(out.native_stop_price))
+                               symbol=symbol or report.symbol or "unknown",
+                               state=out.state, stop=str(out.native_stop_price),
+                               filled_contracts=str(out.filled_contracts),
+                               hold_contracts=str(out.hold_contracts),
+                               status=out.status)
         if out.state == "REVIEW":
             report.status = "V40_APP_OPERATOR_REVIEW_REQUIRED"
 
@@ -495,7 +841,7 @@ class V40PortfolioApplication:
                 quota_free_usdt=quota,
             )
             if out.status not in ("V40_LOGICAL_POSITION_PROTECTED", "V40_LOGICAL_NO_ACTION"):
-                await self._record(report, out)
+                await self._record(report, out, symbol=row["symbol"])
             if out.state != "OPEN":
                 return None
         if row["state"] == "CLOSING":
@@ -514,7 +860,7 @@ class V40PortfolioApplication:
                 permit, row["logical_id"], bar, price_tick=tick, now_ts=now_s,
                 market_price=await self._fair(row["symbol"]), quota_free_usdt=quota_now,
             )
-            await self._record(report, out)
+            await self._record(report, out, symbol=row["symbol"])
             if out.state != "OPEN" or report.status != "V40_APP_CYCLE_COMPLETE":
                 return None
         return "PENDING" if pending else None
@@ -731,38 +1077,45 @@ class V40PortfolioApplication:
         report.child_count = len(children)
         limit = frozen_lot_risk_limit_exceeded(intent, SimpleNamespace(
             portfolio_notional_usdt=gross, current_account_equity_usdt=equity,
-            realized_today_loss_usdt=await self.daily_loss(),
+            realized_today_loss_usdt=(
+                None if self.caps.strategy_sizing_only else await self.daily_loss()
+            ),
         ), self.caps)
         if limit is not None:
             report.status = "V40_APP_" + limit
             return
-        # Observed leverage evidence (never asserted): account short-CROSS
-        # setting, the account's current risk tier, the contract limits.
+        # Per-order leverage policy: MEXC's order/create accepts and requires
+        # the explicit leverage when opening a position.  The current
+        # position/leverage preference may still be an unopened contract's
+        # default 1x; only contract/risk support for the configured 3x CROSS
+        # order is authoritative here.  No account setting is mutated.
         settings = await self.probe.raw_position_leverage(signal.symbol)
         short = [r for r in settings if r["positionType"] == 2]
         tiers = (await self.probe.raw_account_risk_limits(signal.symbol))[signal.symbol]
         tier = [t for t in tiers if t["positionType"] == 2]
         if len(short) != 1 or len(tier) != 1:
-            report.status = "V40_APP_ACCOUNT_LEVERAGE_EVIDENCE_INCOMPLETE"
+            report.status = STATUS_EVIDENCE_INCOMPLETE
             return
-        short, tier = short[0], tier[0]
-        cross_mode = short["openType"] == 2 and tier.get("openType", 2) == 2
-        if not cross_mode or short["leverage"] != self.caps.leverage:
-            report.status = "V40_APP_ACCOUNT_LEVERAGE_NOT_CONFIGURED_LEVERAGE"
+        leverage_assessment = assess_v40_entry_leverage(
+            configured_leverage=self.caps.leverage,
+            contract_row=row,
+            leverage_short_row=short[0],
+            risk_short_row=tier[0],
+        )
+        if not leverage_assessment.feasible:
+            report.status = leverage_assessment.status
             return
-        tier_max = tier.get("maxLeverage")
-        view_max = short.get("maxLeverageView")
-        country = row.get("countryConfigContractMaxLeverage") or 0
-        tiers_verified = all(type(v) is int and v >= 1 for v in (
-            tier_max, view_max, row.get("maxLeverage"),
-        )) and type(tier.get("level")) is int and tier["level"] >= 1
-        if not tiers_verified:
-            report.status = "V40_APP_ACCOUNT_LEVERAGE_EVIDENCE_INCOMPLETE"
-            return
+        cross_mode = leverage_assessment.contract_cross_verified
         # Bookend: the pinned account again, immediately before planning/POST.
         identity_bookended = await self._bound()
         if not identity_bookended:
             report.status = "V40_APP_ACCOUNT_UID_BINDING_DRIFT"
+            report.account_identity_verified = False
+            if (getattr(self, "_uid_read_transient", False)
+                    and not report.order_post_may_have_occurred
+                    and report.slots_in_use == 0):
+                report.status = PRECHECK_READ_DEGRADED
+                report.events.append("precheck:ACCOUNT_UID:TRANSIENT_READ_UNAVAILABLE")
             return
         second_assets = await self._assets()
         margin_bookended = all(
@@ -777,17 +1130,20 @@ class V40PortfolioApplication:
             signed_available_initial_margin_usdt=D(str(second_assets["availableBalance"])),
             independent_fee_reserve_usdt=intent.notional_usdt * D("0.02"),
             required_remaining_margin_headroom_usdt=equity * D("0.05"),
-            observed_contract_max_cross_leverage=min(
-                int(row["maxLeverage"]), int(country) if int(country) > 0
-                else int(row["maxLeverage"]),
+            observed_contract_max_cross_leverage=(
+                leverage_assessment.contract_max_cross_leverage
             ),
-            observed_account_max_cross_leverage=min(int(tier_max), int(view_max)),
+            observed_account_max_cross_leverage=(
+                leverage_assessment.account_max_cross_leverage
+            ),
             operator_max_cross_leverage=self.caps.leverage,
             required_exchange_cross_leverage=self.caps.leverage,
             account_cross_mode_verified=cross_mode,
             account_identity_bookended_verified=identity_bookended,
             available_margin_private_signed_get_verified=margin_bookended,
-            per_contract_and_private_leverage_tiers_verified=tiers_verified,
+            per_contract_and_private_leverage_tiers_verified=(
+                leverage_assessment.leverage_tiers_verified
+            ),
             frozen_strategy_lot_and_signal_verified=(
                 intent.signal_id == signal.signal_id and intent.symbol == signal.symbol
                 and sum(children) == intent.volume_contracts
@@ -825,6 +1181,10 @@ class V40PortfolioApplication:
             exchange_leverage_plan=plan,
             projected_open_position_count_after_entry=report.slots_in_use + 1,
             current_contract_lots_ticks_and_liquidity_verified=True,
+            strategy_entry_contracts=intent.volume_contracts,
+        )
+        report.entry_permit_result = (
+            "UNAVAILABLE" if permit is None else "RETURNED"
         )
         if permit is None:
             report.status = "V40_APP_ENTRY_PERMIT_UNAVAILABLE"
@@ -835,6 +1195,17 @@ class V40PortfolioApplication:
             if failures:
                 report.events.append("permit_failures:" + ",".join(failures)[:900])
             return
+        diagnostic = getattr(self.permit_provider, "last_status", None)
+        if type(diagnostic) is str:
+            report.events.append(f"permit:{diagnostic}")
+        accepted = getattr(
+            permit, "owner_risk_accepted_unverified_fields", frozenset(),
+        )
+        if accepted:
+            report.events.append(
+                "permit_risk_accepted_unverified:"
+                + ",".join(sorted(accepted))[:900]
+            )
         try:
             out = await self.executor.open_logical_position(
                 permit, signal_id=signal.signal_id, symbol=signal.symbol,
@@ -858,17 +1229,20 @@ class V40PortfolioApplication:
 def portfolio_notice(kind: str, payload: dict[str, Any]):
     """Discord notice for significant lifecycle events (existing transport)."""
     from app.t100_live_ops_notifier import OpsNotice
+    from app.t100_v40_notification_routing import private_fields, private_title, portfolio_route
 
+    route = portfolio_route(kind, payload)
     severity = (
-        "error" if kind in ("review", "halt", "trim_required") or "REVIEW" in kind
-        else "success" if kind.endswith(("OPEN_PROTECTED", "SLOT_RELEASED"))
+        "success" if kind == "read_recovered" or kind.endswith(("OPEN_PROTECTED", "SLOT_RELEASED"))
+        else "error" if route == "errors"
+        else "warning" if kind in ("trim_required", "signal_skipped")
         else "info"
     )
-    safe = {k: str(v)[:120] for k, v in payload.items()}
+    safe = private_fields(payload)
     return OpsNotice(
         key=f"v40-app-{kind.lower()}"[:120].replace("_", "-"),
-        title=f"V40 portfolio: {kind}"[:200],
-        description=", ".join(f"{k}={v}" for k, v in sorted(safe.items()))[:900] or kind,
+        title=private_title(kind),
+        description=", ".join(f"{k}={v}" for k, v in sorted(safe.items()))[:900] or private_title(kind),
         severity=severity,
     )
 
@@ -892,11 +1266,54 @@ def production_permit_provider(
     )
 
 
+def release_evidence_startup_diagnostic(
+    env: dict[str, str], *, clock_s: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Read local evidence only; never issue permits or touch SQL/exchange."""
+    from app.t100_live_authorization import owner_authorized_full_live
+    from app.t100_v40_production_permit_provider import review_release_artifact
+
+    if owner_authorized_full_live(env):
+        return {
+            "status": "V40_APP_STARTUP_OWNER_AUTHORIZED_FULL_LIVE_READONLY",
+            "release_evidence_status": (
+                "V40_OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED"
+            ),
+            "release_evidence_verified": False,
+            "owner_authorized_full_live": True,
+            "blockers": [],
+            "owner_risk_accepted_unverified_fields": [],
+            "live_authorization": False,
+            "entry_permit_result": "NOT_REQUESTED",
+        }
+    try:
+        review = review_release_artifact(env, clock_s=clock_s)
+        evidence_status = review.status
+        verified = review.verified is True
+        failures = list(review.failures)
+        accepted = sorted(review.owner_risk_accepted_unverified_fields)
+    except Exception:  # noqa: BLE001 - diagnostic must not disrupt management
+        evidence_status = "V40_RELEASE_ARTIFACT_REVIEW_UNAVAILABLE"
+        verified = False
+        failures = ["unexpected_artifact_review_failure"]
+        accepted = []
+    return {
+        "status": "V40_APP_STARTUP_RELEASE_EVIDENCE_READONLY",
+        "release_evidence_status": evidence_status,
+        "release_evidence_verified": verified,
+        "owner_authorized_full_live": False,
+        "blockers": failures,
+        "owner_risk_accepted_unverified_fields": accepted,
+        "live_authorization": False,
+        "entry_permit_result": "NOT_REQUESTED",
+    }
+
+
 async def run_application_monitor(
     env: dict[str, str], *, max_cycles: int | None = None,
     pause: Callable[[float], Awaitable[Any]] | None = None,
 ) -> int:
-    """Gated continuous loop: ordinary outcomes repeat, anything else halts."""
+    """Gated loop: only ordinary outcomes and bounded precheck read recovery repeat."""
     import asyncio
     import json
     from dataclasses import asdict
@@ -905,11 +1322,12 @@ async def run_application_monitor(
     import httpx
 
     from app.mexc_trade import MexcTradeClient
-    from app.t100_v40_discord_events import send_v40_notice
+    from app.t100_v40_notification_routing import portfolio_route, send_routed
     from app.t100_v40_render_four_slot_portfolio_worker import (
         SOURCE_DSN,
         WRITER_DSN,
         _caps_from_env,
+        application_strategy_sizing_only,
         validate_portfolio_config,
     )
 
@@ -927,10 +1345,22 @@ async def run_application_monitor(
             return 0
         while True:
             await pause(3600.0)
-    configured = validate_portfolio_config(env)
+    strategy_sizing_only = application_strategy_sizing_only(env)
+    configured = validate_portfolio_config(env, strategy_sizing_only=strategy_sizing_only)
     if not configured.release_config_verified:
         print(json.dumps(asdict(configured), sort_keys=True), flush=True)
         return 2
+    print(json.dumps(release_evidence_startup_diagnostic(env), sort_keys=True), flush=True)
+    # Explicit nonsecret observation of validated mode; never an order permit.
+    print(json.dumps({
+        "status": "V40_APP_EXECUTION_MODE_OBSERVED",
+        "execution_mode": env.get("T100_EXECUTION_MODE", "paper"),
+        "trading_mode": env.get("TRADING_MODE", "paper"),
+        "execution_enabled": env.get("EXECUTION_ENABLED") == "true",
+        "strategy_sizing_only": strategy_sizing_only,
+        "live_kill_switch": env.get("T100_LIVE_KILL_SWITCH") == "true",
+        "live_order_api_enabled": env.get("T100_LIVE_ORDER_API_ENABLED") == "true",
+    }, sort_keys=True), flush=True)
     source = runtime = None
     try:
         source = await asyncpg.create_pool(
@@ -956,6 +1386,8 @@ async def run_application_monitor(
     raw_client = MexcTradeClient(
         "https://api.mexc.com",api_key=env["MEXC_API_KEY"],
         api_secret=env["MEXC_API_SECRET"],
+        get_retries=2,
+        public_get_retries=2,
     )
     client = (
         V40ReadOnlyMexcClient(raw_client)
@@ -965,7 +1397,7 @@ async def run_application_monitor(
                                follow_redirects=False, timeout=httpx.Timeout(10.0))
 
     async def notify(kind: str, payload: dict[str, Any]) -> None:
-        await send_v40_notice(env, portfolio_notice(kind, payload))
+        await send_routed(env, portfolio_route(kind, payload), portfolio_notice(kind, payload))
 
     from app.t100_v40_position_events import V40PositionEventChannel
 
@@ -974,7 +1406,7 @@ async def run_application_monitor(
     )
     app = V40PortfolioApplication(
         env=env, source_pool=source, runtime_pool=runtime, client=client,
-        public_get=public, caps=_caps_from_env(env),
+        public_get=public, caps=_caps_from_env(env, strategy_sizing_only=strategy_sizing_only),
         permit_provider=production_permit_provider(
             env, runtime_pool=runtime, public_get=public,
         ),
@@ -984,30 +1416,112 @@ async def run_application_monitor(
     )
     observer = asyncio.create_task(events.run())
     count = 0
+    degraded_streak = 0
+    notified_skips: set[tuple[int, str]] = set()
+    last_get_metrics = time.monotonic()
     try:
         while True:
             try:
                 report = await app.run_cycle()
             except Exception as error:  # noqa: BLE001 - redacted halt
+                from app.mexc_trade import get_failure_evidence
+                safe_events = [type(error).__name__]
+                reason = safe_venue_read_reason(error)
+                if reason is not None:
+                    safe_events.append("venue_reason:" + reason)
+                failure = get_failure_evidence(error)
+                if failure is not None:
+                    safe_events.append("venue_read:" + failure.endpoint + ":" + failure.failure_class)
                 report = V40AppCycleReport(
-                    "V40_APP_UNEXPECTED_HALT", events=[type(error).__name__],
+                    "V40_APP_UNEXPECTED_HALT", events=safe_events,
                     order_post_may_have_occurred=True,
                 )
             print(json.dumps(asdict(report), sort_keys=True, default=str), flush=True)
-            if not report.ordinary:
+            # Reporting only: drain newly committed native stop fills after
+            # the execution cycle, including when a later step halted.
+            # No new venue or SQL calls; failures never change a cycle result.
+            try:
+                pending = getattr(getattr(app, "executor", None), "notification_events", None)
+                if pending:
+                    items = pending[:]
+                    pending.clear()
+                    for item in items:
+                        await notify("native_stop_fill", item)
+                if (report.signal_id is not None and report.ordinary
+                        and report.status not in ("V40_APP_ENTRY_OPENED", "V40_APP_ENTRY_NOT_FILLED",
+                                                  "V40_APP_WAIT_GENUINE_STAGE2",
+                                                  "V40_APP_CYCLE_COMPLETE",
+                                                  "V40_APP_COMPLETED_CANDLE_PENDING",
+                                                  "V40_APP_LEADER_LEASE_HELD")):
+                    key = (report.signal_id, report.status)
+                    if key not in notified_skips:
+                        if len(notified_skips) >= 2048:
+                            notified_skips.clear()
+                        notified_skips.add(key)
+                        await notify("signal_skipped", {
+                            "signal_id": report.signal_id, "symbol": report.symbol,
+                            "status": report.status,
+                        })
+            except Exception:
+                print('{"status":"V40_NOTIFICATION_OBSERVATION_FAILED"}', flush=True)
+            # No extra requests, no effect on the strategy or evidence checks.
+            now_metrics = time.monotonic()
+            if now_metrics - last_get_metrics >= 60.0 or not report.ordinary:
+                try:
+                    counters = raw_client.take_get_metrics()
+                    if counters:
+                        print(json.dumps({
+                            "status": "MEXC_GET_METRICS",
+                            "window_seconds": round(now_metrics - last_get_metrics, 2),
+                            "endpoints": counters,
+                        }, sort_keys=True), flush=True)
+                except Exception:
+                    print('{"status":"MEXC_GET_METRICS_UNAVAILABLE"}', flush=True)
+                last_get_metrics = now_metrics
+            if report.status == PRECHECK_READ_DEGRADED and not report.order_post_may_have_occurred:
+                degraded_streak += 1
+                count += 1
+                if degraded_streak >= PRECHECK_RECOVERY_LIMIT or (
+                    max_cycles is not None and count >= max_cycles
+                ):
+                    try:
+                        await notify("halt", {"status": "V40_APP_PRECHECK_RECOVERY_EXHAUSTED"})
+                    except Exception:
+                        pass
+                    return 2
+                if degraded_streak == 1:
+                    try:
+                        await notify("read_degraded", {"status": report.status,
+                                                      "reason": ",".join(report.events[-1:])})
+                    except Exception:
+                        pass
+                await pause(5.0 * 2 ** (degraded_streak - 1) + random.uniform(0.0, 1.0))
+                continue
+            if not report.ordinary and not report.review_monitor_only:
                 try:
                     await notify("halt", {"status": report.status})
                 except Exception:
                     pass
                 return 2
-            events.mark_rest_reconciled(int(app.clock_s() * 1000))
+            if report.ordinary:
+                if not degraded_streak or report.account_identity_verified:
+                    events.mark_rest_reconciled(int(app.clock_s() * 1000))
+                if degraded_streak and report.account_identity_verified:
+                    degraded_streak = 0
+                    try:
+                        await notify("read_recovered", {"status": report.status})
+                    except Exception:
+                        pass
             count += 1
             if max_cycles is not None and count >= max_cycles:
-                return 0
+                return 2 if report.review_monitor_only or degraded_streak else 0
             # A verified private WebSocket event wakes the next REST cycle
             # early; otherwise the fixed cadence applies.
             try:
-                await asyncio.wait_for(events.wake.wait(), timeout=float(INTERVAL_SECONDS))
+                await asyncio.wait_for(
+                    events.wake.wait(),
+                    timeout=float(INTERVAL_SECONDS) + random.uniform(0.0, 2.0),
+                )
             except asyncio.TimeoutError:
                 pass
     finally:
@@ -1027,9 +1541,66 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", action="store_true")
     mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--emergency-recover", metavar="LOGICAL_ID")
+    mode.add_argument("--emergency-residual", metavar="LOGICAL_ID")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--websocket", action="store_true")
+    parser.add_argument("--approval-reference")
+    parser.add_argument("--approved-at-ms", type=int)
+    parser.add_argument("--residual-index", type=int)
+    parser.add_argument("--residual-contracts")
+    parser.add_argument("--residual-of-order-id")
     args = parser.parse_args()
+    if args.emergency_residual:
+        import json
+        from decimal import Decimal as D
+        from app.t100_v40_portfolio_emergency_recovery import (
+            V40ResidualApproval, run_application_emergency_recovery,
+        )
+        if (
+            not args.approval_reference or not args.residual_index
+            or not args.residual_contracts or not args.residual_of_order_id
+        ):
+            print(json.dumps({
+                "status": "V40_EMERGENCY_RESIDUAL_APPROVAL_INVALID",
+                "live_authorization": False,
+            }), flush=True)
+            return 2
+        result = asyncio.run(run_application_emergency_recovery(
+            dict(os.environ), logical_id=args.emergency_residual,
+            approval_reference=args.approval_reference,
+            approved_at_ms=args.approved_at_ms,
+            residual_approval=V40ResidualApproval(
+                logical_id=args.emergency_residual,
+                approved_by="ACCOUNT_OWNER",
+                approval_reference=args.approval_reference,
+                approved_at_ms=args.approved_at_ms or 0,
+                review_reason="",
+                residual_index=args.residual_index,
+                residual_contracts=D(args.residual_contracts),
+                residual_of_order_id=args.residual_of_order_id,
+            ),
+        ))
+        print(json.dumps(result, sort_keys=True, default=str), flush=True)
+        return 0 if result.get("status") in {
+            "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED",
+            "V40_EMERGENCY_ALREADY_CLOSED_NO_POST",
+        } else 2
+    if args.emergency_recover:
+        import json
+        from app.t100_v40_portfolio_emergency_recovery import (
+            run_application_emergency_recovery,
+        )
+        result = asyncio.run(run_application_emergency_recovery(
+            dict(os.environ), logical_id=args.emergency_recover,
+            approval_reference=args.approval_reference,
+            approved_at_ms=args.approved_at_ms,
+        ))
+        print(json.dumps(result, sort_keys=True, default=str), flush=True)
+        return 0 if result.get("status") in {
+            "V40_EMERGENCY_CLOSE_AND_ACCOUNTING_VERIFIED",
+            "V40_EMERGENCY_ALREADY_CLOSED_NO_POST",
+        } else 2
     if args.preflight:
         import json
         from dataclasses import asdict
@@ -1046,7 +1617,10 @@ def main() -> int:
             }, sort_keys=True), flush=True)
             return 2
         print(json.dumps(asdict(report), sort_keys=True), flush=True)
-        return 0 if report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW") else 2
+        return 0 if (
+            report.status.endswith("READY_FOR_INDEPENDENT_RELEASE_REVIEW")
+            or report.status.endswith("READY_OWNER_AUTHORIZED_LIVE")
+        ) else 2
     return asyncio.run(run_application_monitor(
         dict(os.environ), max_cycles=1 if args.once else None,
     ))

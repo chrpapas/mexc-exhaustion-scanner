@@ -8,8 +8,9 @@
 # Reviewed monitoring state is fail-closed and cannot submit orders:
 #   - complete strategy monitoring enabled in paper mode
 #   - kill switch on, execution and order API disabled
+#   - owner-authorized full-live is off by default
 #   - the code's release statuses (portfolio release, exchange adapter,
-#     native-stop amendment) are uncertified, so no portfolio permit exists.
+#     native-stop amendment) are uncertified, so no normal portfolio permit exists.
 # Use a MEXC key without order-write scope for defense in depth. Internal
 # fencing/strategy journal writes are not MEXC reads or live authorization.
 # Read deploy/README.v40-portfolio-application.md BEFORE the first deploy.
@@ -48,6 +49,12 @@ services:
       # Required only by the separate operator LIVE activation step.
       - key: T100_LIVE_OPERATOR_CONFIRM
         sync: false
+      # Explicit account-owner authorization for full real-money V40 operation
+      # without any pre-release artifact. Keep "false" for the normal
+      # artifact/certification path; set "true" only for the owner-authorized
+      # live mode. Runtime safety checks, caps and operator confirmation remain.
+      - key: T100_V40_OWNER_AUTHORIZED_FULL_LIVE
+        value: "false"
       # Optional Render secret file, digest-pinned and bound to this account and
       # exact RENDER_GIT_COMMIT. It never overrides code certification gates.
       - key: T100_V40_PORTFOLIO_RELEASE_EVIDENCE_PATH

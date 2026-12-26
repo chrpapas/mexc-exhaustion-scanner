@@ -57,6 +57,8 @@ class T100ExecutionControls:
     max_total_notional_usdt: Decimal | None
     max_daily_loss_usdt: Decimal | None
     leverage: int
+    # Only the integrated owner-authorized V40 application may opt into this.
+    strategy_sizing_only: bool = False
 
     @classmethod
     def from_env(cls, values: Mapping[str, str] | None = None) -> "T100ExecutionControls":
@@ -109,7 +111,7 @@ class T100ExecutionControls:
         base = cls.from_env({**dict(env), "T100_LIVE_LEVERAGE": "1"})
         return replace(base, leverage=selected)
 
-    def readiness_failures(self) -> tuple[str, ...]:
+    def readiness_failures(self, *, allow_strategy_sizing: bool = False) -> tuple[str, ...]:
         """Operator configuration checks; passing does NOT authorize trading."""
         if self.mode == "paper":
             return ()
@@ -120,6 +122,13 @@ class T100ExecutionControls:
             problems.append("kill_switch_engaged")
         if not self.operator_confirmed:
             problems.append("operator_confirmation_missing")
+        if self.strategy_sizing_only:
+            if not allow_strategy_sizing or any(value is not None for value in (
+                self.max_position_notional_usdt, self.max_total_notional_usdt,
+                self.max_daily_loss_usdt,
+            )):
+                problems.append("strategy_sizing_scope_invalid")
+            return tuple(problems)
         if self.max_position_notional_usdt is None:
             problems.append("missing_position_limit")
         if self.max_total_notional_usdt is None:

@@ -57,6 +57,22 @@ def _validation_artifact():
         "max_open_positions": 4,
         "max_portfolio_gross_after_entry_usdt": "1000",
     })
+    document["owner_risk_acceptance"] = {
+        "accepted_by": "ACCOUNT_OWNER",
+        "accepted_at": 100,
+        "accepted_unverified_fields": [],
+        "statement": authorization.OWNER_RISK_ACCEPTANCE_STATEMENT,
+    }
+    return document
+
+
+def _owner_risk_artifact():
+    document = _validation_artifact()
+    for name in authorization.OWNER_RISK_ACCEPTANCE_FIELDS:
+        document["evidence"][name] = False
+    document["owner_risk_acceptance"]["accepted_unverified_fields"] = sorted(
+        authorization.OWNER_RISK_ACCEPTANCE_FIELDS,
+    )
     return document
 
 
@@ -350,6 +366,129 @@ async def test_supervised_validation_defers_only_outcomes_and_marks_permit(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_owner_risk_acceptance_allows_unverified_attestations_and_marks_permit(tmp_path):
+    document = _owner_risk_artifact()
+    env = _env_with_artifact(tmp_path, document)
+    review = review_release_artifact(env, clock_s=lambda: NOW)
+    assert review.verified is True, review.failures
+    assert review.status == (
+        "V40_SUPERVISED_VALIDATION_ARTIFACT_VALID_OWNER_RISK_ACCEPTED_NONAUTHORIZING"
+    )
+    assert (
+        review.owner_risk_accepted_unverified_fields
+        == authorization.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    provider = _provider(env)
+    permit = await _entry(provider)
+    assert permit is not None, (provider.last_status, provider.last_failures)
+    assert permit.supervised_validation is True
+    assert permit.production_trial_accepted is False
+    assert (
+        permit.owner_risk_accepted_unverified_fields
+        == authorization.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    assert provider.last_status == (
+        "V40_SUPERVISED_VALIDATION_ENTRY_PERMIT_ISSUED_OWNER_RISK_ACCEPTED"
+    )
+    assert provider.last_owner_risk_accepted_unverified_fields == (
+        authorization.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    assert authorization.require_certified_transport_permit(permit) is permit
+
+    managed = await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    )
+    assert managed is not None, (provider.last_status, provider.last_failures)
+    assert managed.management_only is True
+    assert managed.owner_risk_accepted_unverified_fields == (
+        authorization.OWNER_RISK_ACCEPTANCE_FIELDS
+    )
+    assert provider.last_status == (
+        "V40_SUPERVISED_VALIDATION_MANAGEMENT_PERMIT_ISSUED_OWNER_RISK_ACCEPTED"
+    )
+
+
+@pytest.mark.asyncio
+async def test_owner_risk_acceptance_is_explicit_and_not_a_blanket_waiver(tmp_path):
+    # A false waivable field that is not listed still blocks.
+    document = _owner_risk_artifact()
+    document["owner_risk_acceptance"]["accepted_unverified_fields"].remove(
+        "full_strategy_108_trade_parity_verified",
+    )
+    review = review_release_artifact(
+        _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+    )
+    assert review.verified is False
+    assert "full_strategy_108_trade_parity_verified" in review.failures
+
+    # Non-waivable fields cannot be listed.
+    document = _owner_risk_artifact()
+    document["owner_risk_acceptance"]["accepted_unverified_fields"].append(
+        "operator_authorized_exact_full_portfolio_trial",
+    )
+    review = review_release_artifact(
+        _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+    )
+    assert review.verified is False
+    assert "artifact_owner_risk_acceptance_fields_invalid" in review.failures
+
+    # The listed field must actually be false; a true attestation is not
+    # relabeled as unverified.
+    document = _owner_risk_artifact()
+    document["evidence"]["full_strategy_108_trade_parity_verified"] = True
+    review = review_release_artifact(
+        _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+    )
+    assert review.verified is False
+    assert "artifact_owner_risk_acceptance_field_not_unverified" in review.failures
+
+    # Wrong owner, statement, or timestamp fails closed.
+    for mutator, expected in (
+        (lambda doc: doc["owner_risk_acceptance"].update(
+            accepted_by="NOT_THE_OWNER"), "artifact_owner_risk_acceptance_invalid"),
+        (lambda doc: doc["owner_risk_acceptance"].update(
+            statement="OK"), "artifact_owner_risk_acceptance_statement_invalid"),
+        (lambda doc: doc["owner_risk_acceptance"].update(
+            accepted_at=201), "artifact_owner_risk_acceptance_window_invalid"),
+    ):
+        document = _owner_risk_artifact()
+        mutator(document)
+        review = review_release_artifact(
+            _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+        )
+        assert review.verified is False
+        assert expected in review.failures
+
+
+@pytest.mark.asyncio
+async def test_owner_risk_acceptance_requires_supervised_and_operator_scope(tmp_path):
+    for field in (
+        "supervised_first_full_portfolio_validation",
+        "operator_authorized_exact_full_portfolio_trial",
+    ):
+        document = _owner_risk_artifact()
+        document["evidence"][field] = False
+        review = review_release_artifact(
+            _env_with_artifact(tmp_path, document), clock_s=lambda: NOW,
+        )
+        assert review.verified is False
+        assert field in review.failures
+        assert "full_strategy_108_trade_parity_verified" in review.failures
+
+    # The normal release schema does not accept the waiver key at all.
+    ordinary = _artifact()
+    ordinary["owner_risk_acceptance"] = _owner_risk_artifact()[
+        "owner_risk_acceptance"
+    ]
+    review = review_release_artifact(
+        _env_with_artifact(tmp_path, ordinary), clock_s=lambda: NOW,
+    )
+    assert review.verified is False
+    assert "artifact_schema_invalid" in review.failures
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("field", [
     "native_attached_market_stop_request_contract_reviewed",
     "supervised_first_full_portfolio_validation",
@@ -392,3 +531,225 @@ async def test_supervised_validation_rejects_unapproved_signal_or_gross(tmp_path
     provider = _provider(_env_with_artifact(tmp_path, document))
     assert await _entry(provider) is None
     assert provider.last_status == "V40_SUPERVISED_VALIDATION_SCOPE_EXCEEDED"
+
+@pytest.mark.parametrize("case,expected", [
+    ("missing", "artifact_path_or_digest_missing"),
+    ("mismatch", "artifact_digest_mismatch"),
+    ("expired", "artifact_authorization_window_invalid"),
+    ("incomplete", "exact_native_market_stop_lifecycle_verified"),
+    ("valid", None),
+])
+def test_startup_evidence_diagnostic_is_readonly_and_nonauthorizing(tmp_path, case, expected):
+    from app.t100_v40_portfolio_application import release_evidence_startup_diagnostic
+
+    document = _artifact()
+    if case == "expired":
+        document["expires_at"] = 140
+    if case == "incomplete":
+        document["evidence"]["exact_native_market_stop_lifecycle_verified"] = False
+    env = _env_with_artifact(tmp_path, document)
+    if case == "missing":
+        del env[EVIDENCE_DIGEST_KEY]
+    elif case == "mismatch":
+        env[EVIDENCE_DIGEST_KEY] = "0" * 64
+    report = release_evidence_startup_diagnostic(env, clock_s=lambda: NOW)
+    assert report["status"] == "V40_APP_STARTUP_RELEASE_EVIDENCE_READONLY"
+    assert report["live_authorization"] is False
+    assert report["entry_permit_result"] == "NOT_REQUESTED"
+    assert report["release_evidence_verified"] is (expected is None)
+    if expected is None:
+        assert report["blockers"] == []
+    else:
+        assert expected in report["blockers"]
+    assert env[EVIDENCE_PATH_KEY] not in json.dumps(report)
+
+
+def test_startup_evidence_diagnostic_redacts_unexpected_failures(monkeypatch):
+    from app import t100_v40_production_permit_provider as module
+    from app.t100_v40_portfolio_application import release_evidence_startup_diagnostic
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("sensitive-detail-not-for-logs")
+
+    monkeypatch.setattr(module, "review_release_artifact", fail)
+    report = release_evidence_startup_diagnostic({})
+    assert report["blockers"] == ["unexpected_artifact_review_failure"]
+    assert report["release_evidence_verified"] is False
+    assert report["live_authorization"] is False
+    assert "sensitive-detail" not in json.dumps(report)
+
+
+def _owner_env(**overrides):
+    env = _live_env(
+        RENDER_GIT_COMMIT=COMMIT,
+        T100_V40_OWNER_AUTHORIZED_FULL_LIVE="true",
+    )
+    env.update(overrides)
+    return env
+
+
+@pytest.mark.asyncio
+async def test_owner_authorized_full_live_entry_and_management_without_artifact():
+    provider = _provider(_owner_env())
+    permit = await _entry(provider)
+    assert permit is not None, (provider.last_status, provider.last_failures)
+    assert permit.scope == authorization.V40_PORTFOLIO_SCOPE
+    assert permit.supervised_validation is True
+    assert permit.owner_authorized_full_live is True
+    assert permit.management_only is False
+    assert permit.owner_risk_accepted_unverified_fields == frozenset()
+    assert provider.last_status == (
+        "V40_OWNER_AUTHORIZED_FULL_LIVE_ENTRY_PERMIT_ISSUED"
+    )
+    assert provider.last_owner_authorized_full_live is True
+    assert authorization.require_certified_transport_permit(permit) is permit
+
+    managed = await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    )
+    assert managed is not None, (provider.last_status, provider.last_failures)
+    assert managed.management_only is True
+    assert managed.owner_authorized_full_live is True
+    assert provider.last_status == (
+        "V40_OWNER_AUTHORIZED_FULL_LIVE_MANAGEMENT_PERMIT_ISSUED"
+    )
+    assert authorization.require_certified_transport_permit(managed) is managed
+
+
+@pytest.mark.asyncio
+async def test_owner_authorized_full_live_keeps_guardian_key_account_and_legacy_checks():
+    env = _owner_env()
+    provider = _provider(env, guardian_ok=False)
+    assert await _entry(provider) is None
+    assert provider.last_status == "V40_OWNER_AUTHORIZED_FULL_LIVE_NOT_AUTHORIZED"
+    assert "fresh_guardian_unlatched_and_outbox_clear" in provider.last_failures
+
+    base = _provider(env)
+    assert await base(
+        497, "SIREN_USDT", management=False, exchange_leverage_plan=_plan(),
+        projected_open_position_count_after_entry=3,
+        account_ownership_verified=False, legacy_recovery_verified=True,
+        current_contract_lots_ticks_and_liquidity_verified=True,
+    ) is None
+    assert "full_account_signed_get_ownership_verified" in base.last_failures
+
+    base = _provider(env)
+    assert await base(
+        497, "SIREN_USDT", management=False, exchange_leverage_plan=_plan(),
+        projected_open_position_count_after_entry=3,
+        account_ownership_verified=True, legacy_recovery_verified=False,
+        current_contract_lots_ticks_and_liquidity_verified=True,
+    ) is None
+    assert (
+        "recovered_four_slot_immutable_journal_and_fence_verified"
+        in base.last_failures
+    )
+
+    base = _provider(env)
+    assert await base(
+        497, "SIREN_USDT", management=False, exchange_leverage_plan=_plan(),
+        projected_open_position_count_after_entry=3,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+        current_contract_lots_ticks_and_liquidity_verified=False,
+    ) is None
+    assert (
+        "current_contract_lots_ticks_and_liquidity_verified"
+        in base.last_failures
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides,expected", [
+    ({"T100_LIVE_OPERATOR_CONFIRM": ""}, "operator_confirmation_missing"),
+    ({"T100_LIVE_KILL_SWITCH": "true"}, "kill_switch_engaged"),
+    ({"T100_LIVE_ORDER_API_ENABLED": "false"}, "order_api_switch_off"),
+])
+async def test_owner_authorized_full_live_keeps_operator_controls(overrides, expected):
+    provider = _provider(_owner_env(**overrides))
+    assert await _entry(provider) is None
+    assert provider.last_status == "V40_OWNER_AUTHORIZED_FULL_LIVE_NOT_AUTHORIZED"
+    assert any(expected in failure for failure in provider.last_failures)
+
+
+@pytest.mark.asyncio
+async def test_owner_authorized_full_live_keeps_plan_occupancy_and_management_target():
+    provider = _provider(_owner_env())
+    assert await provider(
+        497, "SIREN_USDT", management=False, exchange_leverage_plan=None,
+        projected_open_position_count_after_entry=3,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+        current_contract_lots_ticks_and_liquidity_verified=True,
+    ) is None
+    assert any(
+        "exact_frozen_notional_exchange_leverage_unverified" in failure
+        for failure in provider.last_failures
+    )
+
+    provider = _provider(_owner_env())
+    assert await provider(
+        497, "SIREN_USDT", management=False, exchange_leverage_plan=_plan(),
+        projected_open_position_count_after_entry=5,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+        current_contract_lots_ticks_and_liquidity_verified=True,
+    ) is None
+    assert any(
+        "four_slot_occupancy_invalid" in failure
+        for failure in provider.last_failures
+    )
+
+    provider = _provider(_owner_env())
+    async def no_open_logical(signal_id, symbol):
+        return 0
+    provider._open_logical = no_open_logical
+    assert await provider(
+        497, "SIREN_USDT", management=True,
+        account_ownership_verified=True, legacy_recovery_verified=True,
+    ) is None
+    assert any(
+        "exact_open_logical_position_invalid" in failure
+        for failure in provider.last_failures
+    )
+
+
+@pytest.mark.asyncio
+async def test_owner_authorized_full_live_emergency_recovery_without_artifact():
+    provider = _provider(_owner_env())
+    permit = await provider.emergency_recovery_permit(
+        497, "SIREN_USDT",
+        account_ownership_verified=True,
+        legacy_recovery_verified=True,
+        emergency_recovery_target_and_approval_verified=True,
+    )
+    assert permit is not None, (provider.last_status, provider.last_failures)
+    assert permit.management_only is True
+    assert permit.owner_authorized_full_live is True
+    assert provider.last_status == (
+        "V40_OWNER_AUTHORIZED_FULL_LIVE_EMERGENCY_RECOVERY_PERMIT_ISSUED"
+    )
+
+    provider = _provider(_owner_env())
+    assert await provider.emergency_recovery_permit(
+        497, "SIREN_USDT",
+        account_ownership_verified=True,
+        legacy_recovery_verified=True,
+        emergency_recovery_target_and_approval_verified=False,
+    ) is None
+    assert any(
+        "emergency_recovery_target_and_approval_verified" in failure
+        for failure in provider.last_failures
+    )
+
+
+def test_owner_authorized_startup_diagnostic_skips_artifact_requirement():
+    from app.t100_v40_portfolio_application import release_evidence_startup_diagnostic
+
+    report = release_evidence_startup_diagnostic(_owner_env(), clock_s=lambda: NOW)
+    assert report["status"] == "V40_APP_STARTUP_OWNER_AUTHORIZED_FULL_LIVE_READONLY"
+    assert report["owner_authorized_full_live"] is True
+    assert report["release_evidence_status"] == (
+        "V40_OWNER_AUTHORIZED_FULL_LIVE_NO_PRERELEASE_ARTIFACT_REQUIRED"
+    )
+    assert report["blockers"] == []
+    assert report["live_authorization"] is False
+    assert "artifact_path_or_digest_missing" not in json.dumps(report)

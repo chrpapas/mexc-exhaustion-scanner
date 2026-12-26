@@ -126,6 +126,48 @@ def test_preexisting_latch_stays_blocked_on_healthy_restoration():
     assert result.entry_allowed is False
 
 
+@pytest.mark.parametrize("detail",[
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_429_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_5XX_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_TIMEOUT_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_NETWORK_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_API_RATE_LIMIT_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_API_SERVER_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_HTTP_429_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_API_RATE_LIMIT_HALT",
+])
+def test_transient_exchange_failure_blocks_without_latch_and_recovers(detail):
+    transient=V40CanaryGuardianHeartbeat(detail)
+    result,db,notifier,logs=asyncio.run(run_one([transient],max_cycles=1))
+    assert result.status=="OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert result.observer_detail==detail
+    assert result.operational_recovery_status=="DEGRADED_EXCHANGE_CONNECTIVITY"
+    assert result.critical_latched is False
+    assert result.entry_allowed is False
+    assert db.events==[]
+
+    db2=FakeConnection()
+    recovered,db2,_,_=asyncio.run(run_one([transient,flat()],db=db2))
+    assert recovered.status=="OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+    assert recovered.operational_recovery_status=="HEALTHY_NO_LATCH"
+    assert recovered.critical_latched is False
+    assert all(event["severity"]=="warning" for event in db2.events)
+
+
+@pytest.mark.parametrize("detail",[
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_HTTP_400_HALT",
+    "V40_GUARDIAN_INVENTORY_FIRST_STOPS_SCHEMA_HALT",
+    "V40_GUARDIAN_HEDGE_POSITION_MODE_HTTP_403_HALT",
+    "V40_GUARDIAN_INDEPENDENT_DB_OR_VENUE_GET_FAILED_HALT",
+])
+def test_non_transient_observer_class_still_latches_critical(detail):
+    result,db,notifier,logs=asyncio.run(run_one([
+        V40CanaryGuardianHeartbeat(detail),
+    ]))
+    assert result.critical_latched is True
+    assert db.events and db.events[0]["severity"]=="critical"
+
+
 @pytest.mark.parametrize("changes",[
     {"T100_EXECUTION_MODE":"live"},
     {"T100_V40_GUARDIAN_DURABLE_ALERTS_ENABLED":"false"},
@@ -663,3 +705,312 @@ def test_retirement_diagnostic_reader_substitution_is_rejected():
     heartbeat = asyncio.run(_historical_finality_halt(object()))
     assert heartbeat.legacy_retirement_archive_verified is False
     assert heartbeat.incident_alert is True
+
+
+@pytest.mark.parametrize("uid_bound", [True, False])
+def test_scope013_selection_precedes_012_and_preserves_normal_gate(monkeypatch, uid_bound):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_012 as r12
+    from app import t100_v40_guardian_recovery_013 as r13
+
+    calls=[]
+    db=FakeConnection()
+    logs=[]
+    async def select13(_connection,*,env,observe,pause):
+        calls.append("013")
+        return r13.RECOVERY_SCOPE_013,"EXISTING_RECOVERY_013_SCOPE_STICKY"
+    async def select12(_connection,*,env,observe,pause):
+        calls.append("012")
+        raise AssertionError("013 approval must select the newest scope first")
+    async def connect(_dsn,_ca):
+        return db
+    async def observe(_env):
+        return replace(flat(), account_uid_bound=uid_bound)
+    monkeypatch.setattr(r13,"select_thirteenth_reviewed_scope",select13)
+    monkeypatch.setattr(r12,"select_twelfth_reviewed_scope",select12)
+    result=asyncio.run(m.run(
+        env(
+            T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED="true",
+            T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED="true",
+        ),
+        connect=connect,observe=observe,max_cycles=1,emit=logs.append,
+        notifier_factory=lambda *_args,**_kwargs:FakeNotifier(HOOK),
+    ))
+    assert calls==["013"]
+    assert result.status==(
+        "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET" if uid_bound else
+        "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    )
+    assert result.critical_latched is (not uid_bound)
+    if not uid_bound:
+        assert result.observer_detail=="V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+        assert db.events[0]["severity"]=="critical"
+    assert result.entry_allowed is result.live_authorization is False
+    assert result.mexc_posts==result.trading_database_writes==0
+    first=json.loads(logs[0])
+    assert first["status"]=="V40_AUDITED_GUARDIAN_REVIEWED_SCOPE_ACTIVE"
+    assert first["reviewed_reason"]=="EXISTING_RECOVERY_013_SCOPE_STICKY"
+    assert first["old_latch_untouched"] is True
+
+
+@pytest.mark.parametrize("uid_bound", [True, False])
+def test_scope014_selection_precedes_013_and_preserves_uid_gate(monkeypatch, uid_bound):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_013 as r13
+    from app import t100_v40_guardian_recovery_014 as r14
+
+    calls = []
+    db = FakeConnection()
+    logs = []
+
+    async def select14(_connection, *, env, observe, pause):
+        calls.append("014")
+        return (
+            r14.RECOVERY_SCOPE_014,
+            "EXISTING_RECOVERY_014_SCOPE_STICKY",
+        )
+
+    async def select13(_connection, *, env, observe, pause):
+        calls.append("013")
+        raise AssertionError("014 approval must select the newest scope first")
+
+    async def connect(_dsn, _ca):
+        return db
+
+    async def observe(_env):
+        return replace(flat(), account_uid_bound=uid_bound)
+
+    monkeypatch.setattr(r14, "select_fourteenth_reviewed_scope", select14)
+    monkeypatch.setattr(r13, "select_thirteenth_reviewed_scope", select13)
+    result = asyncio.run(m.run(
+        env(
+            T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED="true",
+            T100_V40_GUARDIAN_RECOVERY_014_OPERATOR_APPROVED="true",
+        ),
+        connect=connect, observe=observe, max_cycles=1, emit=logs.append,
+        notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
+    ))
+    assert calls == ["014"]
+    assert result.status == (
+        "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET" if uid_bound else
+        "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    )
+    assert result.critical_latched is (not uid_bound)
+    if not uid_bound:
+        assert result.observer_detail == (
+            "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+        )
+        assert db.events[0]["severity"] == "critical"
+    assert result.entry_allowed is result.live_authorization is False
+    assert result.mexc_posts == result.trading_database_writes == 0
+    first = json.loads(logs[0])
+    assert first["status"] == "V40_AUDITED_GUARDIAN_REVIEWED_SCOPE_ACTIVE"
+    assert first["reviewed_reason"] == "EXISTING_RECOVERY_014_SCOPE_STICKY"
+    assert first["old_latch_untouched"] is True
+
+
+@pytest.mark.parametrize("uid_bound", [True, False])
+def test_scope015_selection_precedes_014_and_preserves_uid_gate(monkeypatch, uid_bound):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_014 as r14
+    from app import t100_v40_guardian_recovery_015 as r15
+
+    calls = []
+    db = FakeConnection()
+    logs = []
+
+    async def select15(_connection, *, env, observe, pause):
+        calls.append("015")
+        return (
+            r15.RECOVERY_SCOPE_015,
+            "EXISTING_RECOVERY_015_SCOPE_STICKY",
+        )
+
+    async def select14(_connection, *, env, observe, pause):
+        calls.append("014")
+        raise AssertionError("015 approval must select the newest scope first")
+
+    async def connect(_dsn, _ca):
+        return db
+
+    async def observe(_env):
+        return replace(flat(), account_uid_bound=uid_bound, ledger_provenance_verified=True)
+
+    monkeypatch.setattr(r15, "select_fifteenth_reviewed_scope", select15)
+    monkeypatch.setattr(r14, "select_fourteenth_reviewed_scope", select14)
+    result = asyncio.run(m.run(
+        env(
+            T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_014_OPERATOR_APPROVED="true",
+            T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED="true",
+        ),
+        connect=connect, observe=observe, max_cycles=1, emit=logs.append,
+        notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
+    ))
+    assert calls == ["015"]
+    assert result.status == (
+        "OBSERVER_V40_CURRENT_HEALTH_RECHECK_REQUIRED" if uid_bound else
+        "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    )
+    assert result.critical_latched is (not uid_bound)
+    assert result.persistent_latch_enforced is False
+    assert result.current_health_verified is False
+    if not uid_bound:
+        assert result.observer_detail == (
+            "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+        )
+        assert db.events[0]["severity"] == "critical"
+    assert result.entry_allowed is result.live_authorization is False
+    assert result.mexc_posts == result.trading_database_writes == 0
+    first = json.loads(logs[0])
+    assert first["status"] == "V40_AUDITED_GUARDIAN_REVIEWED_SCOPE_ACTIVE"
+    assert first["reviewed_reason"] == "EXISTING_RECOVERY_015_SCOPE_STICKY"
+    assert first["old_latch_untouched"] is True
+
+
+def test_scope013_safe_halt_code_is_preserved_without_secrets(monkeypatch):
+    from app import t100_v40_guardian_recovery_013 as r13
+
+    db=FakeConnection()
+    async def select13(_connection,*,env,observe,pause):
+        raise r13.V40GuardianRecovery013Halted(
+            "V40_RECOVERY_013_HISTORICAL_REVIEW_INCOMPLETE"
+        )
+    async def connect(_dsn,_ca):
+        return db
+    monkeypatch.setattr(r13,"select_thirteenth_reviewed_scope",select13)
+    with pytest.raises(m.V40DurableGuardianHalted) as error:
+        asyncio.run(m.run(
+            env(
+                T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+                T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED="true",
+            ),
+            connect=connect,observe=lambda _:flat(),max_cycles=1,
+            notifier_factory=lambda *_args,**_kwargs:FakeNotifier(HOOK),
+        ))
+    assert str(error.value)=="V40_RECOVERY_013_HISTORICAL_REVIEW_INCOMPLETE"
+    assert m._redacted_startup_status(error.value)==str(error.value)
+    assert db.revision==0 and db.closed is True
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_scope013_uid_loss_after_healthy_observation_latches_even_after_restoration(
+    monkeypatch, protected,
+):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_013 as r13
+
+    db = FakeConnection()
+    logs = []
+    good = replace(owned_cross() if protected else flat(), account_uid_bound=True)
+    readings = iter([good, replace(good, account_uid_bound=False), good])
+
+    async def select13(_connection, *, env, observe, pause):
+        return r13.RECOVERY_SCOPE_013, "EXISTING_RECOVERY_013_SCOPE_STICKY"
+
+    async def connect(_dsn, _ca):
+        return db
+
+    async def observe(_env):
+        return next(readings)
+
+    async def pause(_seconds):
+        pass
+
+    monkeypatch.setattr(r13, "select_thirteenth_reviewed_scope", select13)
+    result = asyncio.run(m.run(
+        env(
+            T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED="true",
+        ),
+        connect=connect, observe=observe, pause=pause, max_cycles=3,
+        emit=logs.append,
+        notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
+    ))
+    reports = [json.loads(line) for line in logs[1:]]
+    assert [r["critical_latched"] for r in reports] == [False, True, True]
+    assert reports[1]["observer_detail"] == "V40_GUARDIAN_CURRENT_ACCOUNT_UID_UNVERIFIED_HALT"
+    assert reports[1]["status"] == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert result.critical_latched is True
+    assert result.entry_allowed is result.live_authorization is False
+    assert result.mexc_posts == 0
+
+
+
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("prior_latch", [False, True])
+def test_reviewed_uid_read_outage_recovers_without_erasing_critical_history(
+    monkeypatch, protected, prior_latch,
+):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_015 as r15
+
+    db = FakeConnection()
+    db.latch = prior_latch
+    logs = []
+    good = replace(owned_cross() if protected else flat(), account_uid_bound=True,
+                   ledger_provenance_verified=True)
+    degraded = replace(good, account_uid_bound=False, account_uid_read_transient=True)
+    readings = iter([good, good, degraded, good, good])
+
+    async def select15(_connection, *, env, observe, pause):
+        return r15.RECOVERY_SCOPE_015, "EXISTING_RECOVERY_015_SCOPE_STICKY"
+
+    async def connect(_dsn, _ca):
+        return db
+
+    async def observe(_env):
+        return next(readings)
+
+    async def pause(_seconds):
+        pass
+
+    monkeypatch.setattr(r15, "select_fifteenth_reviewed_scope", select15)
+    result = asyncio.run(m.run(
+        env(T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED="true"),
+        connect=connect, observe=observe, pause=pause, max_cycles=5,
+        emit=logs.append,
+        notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
+    ))
+    reports = [json.loads(line) for line in logs[1:]]
+    assert [r["critical_latched"] for r in reports] == [prior_latch]*5
+    assert [r["current_health_verified"] for r in reports] == [False, True, False, False, True]
+    assert all(not r["persistent_latch_enforced"] for r in reports)
+    assert reports[2]["observer_detail"] == "V40_GUARDIAN_CURRENT_ACCOUNT_UID_TRANSIENT_READ_HALT"
+    assert reports[2]["status"] == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
+    assert reports[2]["operational_recovery_status"] == "DEGRADED_EXCHANGE_CONNECTIVITY"
+    assert not reports[2]["account_flat_two_get"]
+    assert not reports[2]["owned_cross_native_sl_observed"]
+    assert all(not r["live_authorization"] and not r["entry_allowed"] for r in reports)
+    assert result.critical_latched is prior_latch
+    assert result.mexc_posts == 0
+    assert all(event["severity"] == "warning" for event in db.events)
+
+
+def test_transient_uid_cannot_mask_independent_unowned_exposure():
+    from dataclasses import replace
+    result, db, _, _ = asyncio.run(run_one([
+        replace(exposed(), account_uid_read_transient=True),
+    ]))
+    assert result.critical_latched
+    assert result.status == "OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER"
+
+
+
+def test_current_health_confirmation_resets_on_any_unhealthy_observation_and_time_gap():
+    from app.t100_v40_guardian_current_health import (
+        CurrentHealthConfirmation, CURRENT_FLAT, RECHECK,
+    )
+    raw = "OBSERVER_V40_CANARY_FLAT_DOUBLE_GET"
+    c = CurrentHealthConfirmation()
+    assert c.observe(raw, healthy=True, now=1) == RECHECK
+    assert c.observe(raw, healthy=True, now=11) == CURRENT_FLAT
+    assert c.observe("OBSERVER_BAD", healthy=False, now=12) == "OBSERVER_BAD"
+    assert c.observe(raw, healthy=True, now=13) == RECHECK
+    assert c.observe(raw, healthy=True, now=44) == RECHECK
+    assert c.observe(raw, healthy=True, now=53) == CURRENT_FLAT
+    c.reset()
+    assert c.observe(raw, healthy=True, now=54) == RECHECK

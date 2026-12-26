@@ -42,6 +42,9 @@ services:
         sync: false
       - key: T100_V40_GUARDIAN_READONLY_API_SECRET
         sync: false
+      # sha256(decimal UID) of the dedicated V40 sub-account. Signed GET only.
+      - key: T100_V40_ACCOUNT_UID_SHA256
+        sync: false
       # Dedicated SELECT-only ledger reader and separate incident writer.
       - key: T100_V40_GUARDIAN_REUSE_V40_RUNTIME_DB
         value: "false"
@@ -53,7 +56,7 @@ services:
         sync: false
       - key: T100_V40_GUARDIAN_INCIDENT_DB_CA_FILE
         sync: false
-      # Reviewed historical scope chain plus connection-isolation recovery 012.
+      # Reviewed historical scope chain plus history-limited recovery 013.
       - key: T100_V40_GUARDIAN_DB_TRANSIENT_RETRIES
         value: "2"
       - key: T100_V40_GUARDIAN_AUDITED_ROLLOVER
@@ -73,6 +76,12 @@ services:
       - key: T100_V40_GUARDIAN_RECOVERY_011_OPERATOR_APPROVED
         value: "true"
       - key: T100_V40_GUARDIAN_RECOVERY_012_OPERATOR_APPROVED
+        value: "true"
+      - key: T100_V40_GUARDIAN_RECOVERY_013_OPERATOR_APPROVED
+        value: "true"
+      - key: T100_V40_GUARDIAN_RECOVERY_014_OPERATOR_APPROVED
+        value: "true"
+      - key: T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED
         value: "true"
       # Durable, redacted alert delivery. Never shares the trading key.
       - key: T100_V40_GUARDIAN_DISCORD_WEBHOOK_URL

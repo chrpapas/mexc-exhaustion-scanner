@@ -28,7 +28,7 @@ UNRECORDED = [s for s in ordered_steps()
               if s in OLDER_CREATE_ONLY_ADOPTION
               or (s[:3].isdigit() and "031" <= s[:3] <= "047")]
 ABSENT = [s for s in ordered_steps()
-          if s[:3] in ("048", "049", "050", "051", "052", "053", "054", "055")]
+          if s[:3] in ("048", "049", "050", "051", "052", "053", "054", "055", "056", "057")]
 
 
 @pytest.mark.asyncio
