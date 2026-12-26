@@ -1,74 +1,83 @@
-# V40 manual intervention — staged implementation
+# V40 manual intervention — reconciliation implementation
 
-This branch implements the reporting foundation only. It does not authorize or
-adopt manual orders. The existing account ownership, fencing, guardian, and
-protection requirements remain unchanged. No production configuration changes.
+Reconciles manually executed strategy trades alongside automated trades inside
+the existing four-slot portfolio execution architecture. Every automated order,
+permit, sizing, leverage, native-stop and trailing-exit rule is preserved. The
+manual path never posts an order, issues a permit or mutates protection: it only
+reserves confirmed zero-fill attempts, adopts independently verified venue fills
+and journals verified external closes.
 
 ## Implemented
-- Record the original quantized EntryIntent and signed margin feasibility plan
-  after strategy admission, depth and legacy reconciliation checks.
-- Send that snapshot only to private portfolio Discord after the cycle, with
-  signal-specific outcome classification. Uncertain order outcomes never
-  imply a confirmed failure. No manual replacement instruction is emitted.
-- Report observed unowned position identity, direction, mode, size, average
-  entry and stop count to private errors. Stops counted are not certified.
 
-## Remaining implementation before manual intervention can be enabled
-- Durable intent reservation and identity for manual order and partial fills;
-  exactly-once transaction for exchange fill provenance and ownership.
-- Confirm terminal outcome of any automated attempt, independent signed
-  account inventory, paginated order/deal history, and no competing pending
-  orders. Match to an eligible admitted signal; reject unrelated inventory.
-- Persist actual entry fill quantity, price, fees, execution time, and verified
-  native full-volume stop. Preserve reference-price strategy semantics and
-  avoid retroactive trailing decisions before the actual entry.
-- Reconcile manual partial/full exits with distinct immutable exchange order
-  and deal identities, preserve quota and final funding/fee accounting.
-- Guardian, logical executor, permit providers and restart recovery must
-  agree on the same origin and conservation model. Count manual logicals
-  in four-slot capacity and portfolio risk only once.
-- Exercise all new paths against isolated PostgreSQL and MEXC fixtures, with
-  timeouts, races, restart, duplicate fills, protection mismatches and mixed
-  automated/manual slots, before any production change.
+- **Entry plan and failure reporting** — the exact quantized `EntryIntent` and
+  signed cross-margin feasibility plan are snapshotted after admission and sent
+  to the private portfolio Discord channel with a signal-specific outcome
+  classification (`PROTECTED_ENTRY_VERIFIED`, `NO_FILL_RECONCILED`,
+  `OUTCOME_UNCERTAIN_RECONCILE`, `NO_ENTRY_PERMIT`). Unowned venue inventory is
+  reported to the private errors channel without claiming adoption.
+- **Fill reconciliation** (`t100_v40_manual_fill_reconciliation.py`) — verifies
+  final order/deal sets against two stable REST inventory/history observations,
+  checks exact conservation of entry/exit quantity, side, cross mode, leverage,
+  entry average and remaining native-stop coverage, and classifies open,
+  partial-close and full-close evidence.
+- **Immutable evidence staging** — observed orders and deal IDs are bound to a
+  signal and venue position in one append-only transaction; retries are
+  idempotent and conflicting attribution rolls back (migration 058).
+- **Fenced lifecycle bridge** (`t100_v40_manual_lifecycle.py`) — durable
+  zero-fill reservation within the original admission bar, transactional
+  projection of a verified protected entry into the logical/child ledger (counted
+  once by the normal four-slot counter), and journaling of verified external
+  partial/full closes without resetting trailing state (migration 059).
+- **Cycle wiring** (`t100_v40_manual_reconciliation.py`) — a flag-gated
+  coordinator that reserves a confirmed zero-fill entry and adopts an unowned
+  venue position that exactly matches an open reservation. Off by default.
 
-## Second stage: verified fill evidence
-- The new read-only reconciliation module validates final order/deal sets
-  against two stable REST inventory/history observations, verifies conservation
-  of entry/exit quantities, side, cross mode, leverage, entry average and
-  remaining native stop coverage. It classifies open, partial-close and
-  full-close evidence without claiming adoption.
-- The draft staging schema binds observed orders and deal IDs to a signal and
-  venue position in one append-only transaction; retries are idempotent and
-  conflicting attribution rolls back. The schema is not a production migration.
-- A bare history array cannot prove absence of additional orders. Current
-  isolated venue fixtures return that shape; the new tests use explicit
-  metadata-bearing fixtures and reject bare arrays. Confirm the actual venue
-  pagination contract before connecting this observer to the live application.
-- Still required: durable admitted-intent reservation, authenticated matching
-  to the signal, independently verified terminal zero-fill automated attempts,
-  transactionally binding evidence to the live position/child ledger, native
-  stop lifecycle, manual exit quota/fees/funding, guardian integration,
-  production migration/catalog and restart/duplicate tests.
+## Historical-order API discrepancy (resolved)
 
-## Third stage: draft logical-ledger projection
-- Fenced reservation for a confirmed, durably journaled zero-fill automated
-  attempt only, within the original admission bar. No retry or order POST.
-- Fenced, transactional projection of staged protected entry evidence to the
-  existing logical/child ledger, counted by the normal four-slot counter.
-  Explicit local manual child keys are bound to actual exchange order IDs.
-- External partial/full close projection preserves trailing state and records
-  quantities/fees/bar for the existing quota journal; full close enters the
-  existing accounting path. Proven non-native order origins are required.
-- These operations are NOT called by the production application. Draft SQL is
-  intentionally outside migrations. Tests use synthetic verified fill evidence.
-- Remaining: real signed evidence provenance, independent native-origin checks,
-  reservation integration with admission and guardian, handling pending/ambiguous
-  automated attempts, automatic WebSocket-triggered invocation, end-to-end
-  accounting and stop management tests, production schema review. Arbitrary
-  unmatched positions and stale entries are not adopted.
+The production MEXC order-history shape diagnostic (PR #194, deployed to the
+Guardian) confirmed that the dedicated T100 subaccount returns a **bare array**
+for `GET /api/v1/private/order/list/history_orders` — no pagination metadata
+(`pageSize`/`totalCount`/`totalPage`/`currentPage`). The fill census now accepts
+both shapes as *positive* order evidence:
 
-The official MEXC historical-orders endpoint lists required symbol and states,
-optional time bounds and page metadata, but its example returns a bare array.
-The draft observer now explicitly scopes signed GETs to symbol, all states and
-the requested time window; it still rejects responses lacking page metadata.
-https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-all-historical-orders
+- a metadata-bearing object gives a verifiable complete paginated census;
+- a bare array whose page is short (< page size) is exhausted, and a full bare
+  page is followed by one more signed GET whose empty next page ends the census.
+
+A bare array never proves absence. The caller still requires a stable second
+census read, unchanged signed inventory witnesses, and the exact conservation
+check before any adoption or close is journaled.
+
+## Migration and catalog
+
+- `migrations/058_v40_manual_evidence.sql` — `t100_v40_manual_evidence`,
+  `t100_v40_manual_order_evidence`, `t100_v40_manual_deal_evidence` (append-only,
+  SELECT/INSERT to `t100_live_executor_runtime`).
+- `migrations/059_v40_manual_lifecycle.sql` — `t100_v40_manual_reservations` and
+  a widened `t100_v40_child_orders.external_oid` CHECK that admits the local
+  `v40m<venue order id>` ledger key for a RECONCILED manual child bound to its own
+  exchange order ID (a strict superset of the automated `v40e`/`v40x` keys).
+
+Regenerating the pinned schema catalog after a migration change:
+
+```
+T100_V40_WRITE_SCHEMA_CATALOG=yes python -m pytest \
+  tests/test_t100_v40_schema_reconciliation.py::test_expected_catalog_is_current
+```
+
+## Enabling manual reconciliation
+
+Manual reconciliation is gated by `T100_V40_MANUAL_RECONCILIATION_ENABLED=true`
+and remains off by default so the existing unowned-exposure halt and operator
+review paths are unchanged. Enable it only after the isolated PostgreSQL and
+MEXC fixture integration tests pass.
+
+## Remaining before live enablement
+
+- Determine the positively-verified non-native order IDs for external closes
+  (completed stop history plus order provenance), then call
+  `reconcile_external_close`; today that set must be supplied by an operator.
+- Exercise the flag-gated cycle wiring end-to-end against isolated PostgreSQL and
+  MEXC fixtures, including duplicate orders, partial exits, full exits, restart
+  recovery, protection mismatches and mixed automated/manual slots.
+- Regenerate the pinned schema catalog and review the production migration apply.
