@@ -97,9 +97,49 @@ async def test_stable_signed_read_contract():
         assert call.kwargs == dict(symbol="ALPHA_USDT",start_ms=1000,end_ms=2000,page=1,size=100)
 
 @pytest.mark.asyncio
-async def test_bare_history_array_cannot_prove_completeness():
-    with pytest.raises(ManualEvidenceError,match="PAGINATION_UNPROVEN"):
-        await observe(probe([order()]))
+async def test_bare_history_array_is_positive_order_evidence():
+    # Verified exchange evidence (PR #194): the dedicated T100 MEXC subaccount
+    # returns a bare array without pagination metadata. A short bare page is
+    # exhausted and its orders are positive evidence; absence is never inferred.
+    p = probe()
+    p.raw_scoped_history_orders_page = AsyncMock(return_value=[order()])
+    e = await observe(p)
+    assert e.kind == "OPEN_POSITION_OBSERVED"
+    assert e.unknown_order_ids == ("100",)
+    assert p.raw_scoped_history_orders_page.await_count == 2  # stable double-read kept
+
+
+@pytest.mark.asyncio
+async def test_empty_bare_history_array_fails_closed_without_fills():
+    p = probe()
+    p.raw_scoped_history_orders_page = AsyncMock(return_value=[])
+    with pytest.raises(ManualEvidenceError, match="FILL_HISTORY_EMPTY"):
+        await observe(p)
+
+
+@pytest.mark.asyncio
+async def test_malformed_bare_history_array_rejected():
+    p = probe()
+    p.raw_scoped_history_orders_page = AsyncMock(return_value=[order(), "not-a-dict"])
+    with pytest.raises(ManualEvidenceError, match="ROW_INVALID"):
+        await observe(p)
+
+
+@pytest.mark.asyncio
+async def test_full_bare_page_requests_next_page():
+    from app.t100_v40_manual_fill_reconciliation import _PAGE_SIZE, _census
+
+    seen = []
+    async def page(symbol, start_ms, end_ms, page, size):
+        seen.append(page)
+        if page == 1:
+            return [order(str(1000 + i)) for i in range(_PAGE_SIZE)]
+        return []
+
+    rows = await _census(SimpleNamespace(raw_scoped_history_orders_page=page),
+                         symbol="ALPHA_USDT", start_ms=1000, end_ms=2000)
+    assert seen == [1, 2]              # a full bare page cannot prove exhaustion
+    assert len(rows) == _PAGE_SIZE
 
 @pytest.mark.asyncio
 async def test_changed_inventory_and_pending_order_block():
