@@ -108,17 +108,6 @@ async def _finished_stop_order_ids(probe: Any, *, position_id: str) -> set[str]:
     if first != second:
         raise ManualEvidenceError("MANUAL_STOP_HISTORY_UNSTABLE")
     return first
-    native: set[str] = set()
-    for page in range(1, 1001):
-        batch = await probe.raw_stop_page(page, 100, is_finished=1)
-        if not batch:
-            return native
-        for stop in batch:
-            if str(stop.get("positionId")) == position_id and stop.get("state") == 3:
-                oid = str(stop.get("placeOrderId") or "")
-                if oid.isdigit() and int(oid) > 0:
-                    native.add(oid)
-    raise ManualEvidenceError("MANUAL_STOP_HISTORY_NOT_COMPLETE")
 
 
 async def verify_non_native_close_orders(

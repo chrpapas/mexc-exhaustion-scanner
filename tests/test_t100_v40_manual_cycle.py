@@ -1,10 +1,10 @@
 """Cycle-level manual intervention integration against isolated PG + MEXC venue.
 
 These tests run the REAL ``V40PortfolioApplication.run_cycle`` with
-``T100_V40_MANUAL_RECONCILIATION_ENABLED=true`` against the isolated PostgreSQL 
+``T100_V40_MANUAL_RECONCILIATION_ENABLED=true`` against the isolated PostgreSQL
 schema (all migrations) and the in-memory MEXC venue. The reservation expiry
 and the venue fill timestamps are real-time based, so the application clock is
-lispmingg and candles are shifted accordingly.
+aligned to the current Min30 bar; signals and candles are shifted accordingly.
 No production credentials or network access.
 """
 
