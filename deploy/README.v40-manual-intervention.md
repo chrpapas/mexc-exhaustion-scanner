@@ -66,3 +66,9 @@ protection requirements remain unchanged. No production configuration changes.
   automated attempts, automatic WebSocket-triggered invocation, end-to-end
   accounting and stop management tests, production schema review. Arbitrary
   unmatched positions and stale entries are not adopted.
+
+The official MEXC historical-orders endpoint lists required symbol and states,
+optional time bounds and page metadata, but its example returns a bare array.
+The draft observer now explicitly scopes signed GETs to symbol, all states and
+the requested time window; it still rejects responses lacking page metadata.
+https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-all-historical-orders

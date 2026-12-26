@@ -53,7 +53,7 @@ def _digest(payload: Any) -> str:
                                      default=str).encode()).hexdigest()
 
 
-async def _census(probe: Any) -> dict[str, dict[str, Any]]:
+async def _census(probe: Any, *, symbol: str, start_ms: int, end_ms: int) -> dict[str, dict[str, Any]]:
     """Only metadata-bearing pages prove census completeness.
 
     Some venue implementations return bare arrays. Those may be positive
@@ -62,7 +62,8 @@ async def _census(probe: Any) -> dict[str, dict[str, Any]]:
     rows: dict[str, dict[str, Any]] = {}
     total = pages = None
     for page in range(1, _MAX_PAGES + 1):
-        result = await probe.raw_history_orders_page(page=page, size=_PAGE_SIZE)
+        result = await probe.raw_scoped_history_orders_page(
+            symbol=symbol, start_ms=start_ms, end_ms=end_ms, page=page, size=_PAGE_SIZE)
         _require(type(result) is dict, "MANUAL_HISTORY_PAGINATION_UNPROVEN")
         count, number = result.get("totalCount"), result.get("totalPage")
         items = result.get("resultList")
@@ -78,6 +79,7 @@ async def _census(probe: Any) -> dict[str, dict[str, Any]]:
                  "MANUAL_HISTORY_PAGE_COUNT_MISMATCH")
         for item in items:
             _require(type(item) is dict, "MANUAL_HISTORY_ROW_INVALID")
+            _require(item.get("symbol") == symbol, "MANUAL_HISTORY_SYMBOL_MISMATCH")
             oid = _identity(item.get("orderId"))
             _require(oid not in rows, "MANUAL_HISTORY_DUPLICATE_ORDER")
             rows[oid] = item
@@ -214,7 +216,8 @@ async def observe_position_fills(probe: Any, *, position_id: str, symbol: str,
     # orders are not ignored: a further fill could invalidate this observation.
     _require(all(counts.get(k) == 0 for k in ("limitOrderCount", "planOrderCount", "trackOrderCount")),
              "MANUAL_PENDING_ORDER_PRESENT")
-    history = await _census(probe)
+    scope = dict(symbol=symbol, start_ms=earliest_fill_ms, end_ms=latest_fill_ms)
+    history = await _census(probe, **scope)
     sets = []
     for oid, row in history.items():
         if str(row.get("positionId")) != pid:
@@ -231,7 +234,7 @@ async def observe_position_fills(probe: Any, *, position_id: str, symbol: str,
             continue
         sets.append(build_verified_order_fill_set(order_id=oid, order=first, fills=deals,
                                                   require_strategy_fully_filled=False))
-    _require(await _census(probe) == history, "MANUAL_HISTORY_WITNESS_CHANGED")
+    _require(await _census(probe, **scope) == history, "MANUAL_HISTORY_WITNESS_CHANGED")
     after = await probe.raw_open_positions()
     after_stops = await probe.raw_open_stops()
     after_counts = await probe.raw_open_order_counts()

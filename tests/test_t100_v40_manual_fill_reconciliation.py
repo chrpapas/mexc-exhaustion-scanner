@@ -75,7 +75,7 @@ def probe(history=None, *, positions=None):
         raw_open_stops=AsyncMock(return_value=stops()),
         raw_open_order_counts=AsyncMock(return_value=dict(limitOrderCount=0,planOrderCount=0,
                                                           trackOrderCount=0,stopOrderCount=1,sumCount=1)),
-        raw_history_orders_page=AsyncMock(return_value=history),
+        raw_scoped_history_orders_page=AsyncMock(return_value=history),
         raw_order_by_id=AsyncMock(return_value=order()),
         raw_order_deal_details=AsyncMock(return_value=[deal()]),
     )
@@ -92,7 +92,9 @@ async def test_stable_signed_read_contract():
     e=await observe(p)
     assert e.digest == assess().digest
     assert p.raw_order_by_id.await_count == 2
-    assert p.raw_history_orders_page.await_count == 2
+    assert p.raw_scoped_history_orders_page.await_count == 2
+    for call in p.raw_scoped_history_orders_page.await_args_list:
+        assert call.kwargs == dict(symbol="ALPHA_USDT",start_ms=1000,end_ms=2000,page=1,size=100)
 
 @pytest.mark.asyncio
 async def test_bare_history_array_cannot_prove_completeness():
@@ -110,3 +112,12 @@ async def test_changed_inventory_and_pending_order_block():
                                               trackOrderCount=0,stopOrderCount=1,sumCount=2)
     with pytest.raises(ManualEvidenceError,match="PENDING_ORDER"):
         await observe(p)
+
+@pytest.mark.asyncio
+async def test_history_request_scope_is_explicit_and_get_only():
+    from app.t100_live_readonly_probe import ReadOnlyMexcProbe
+    client=SimpleNamespace(_private_get=AsyncMock(return_value=[]))
+    probe=ReadOnlyMexcProbe(client)
+    await probe.raw_scoped_history_orders_page(symbol="ALPHA_USDT",start_ms=1000,end_ms=2000,page=1,size=100)
+    client._private_get.assert_awaited_once_with("/api/v1/private/order/list/history_orders",
+        {"symbol":"ALPHA_USDT","states":"1,2,3,4,5","start_time":1000,"end_time":2000,"page_num":1,"page_size":100})
