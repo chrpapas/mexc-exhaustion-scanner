@@ -731,7 +731,7 @@ class V40PortfolioApplication:
         if self._manual_reconciliation_enabled() and any(
             p["symbol"] not in owned for p in positions
         ):
-            adopted = await self._adopt_manual_entries(positions)
+            adopted = await self._adopt_manual_entries(report, positions)
             if any(r.get("result") == "ADOPTED_PROTECTED" for r in adopted):
                 logicals = await self._logicals()
                 owned = {r["symbol"] for r in logicals}
@@ -744,14 +744,22 @@ class V40PortfolioApplication:
 
         pending_candles = False
         try:
-            # 1. Exit decisions of every completed bar (and reconciliation of
+            # 1. Flag-gated manual reconciliation: journal verified external
+            #    (manual) closes BEFORE normal management, so a manual close is
+            #    journaled while the logical is still OPEN and the subsequent
+            #    reconcile sees an already-closed row (no-op). A native-stop
+            #    close is excluded via the stable finished-stop history and is
+            #    journaled by the normal path instead.
+            if self._manual_reconciliation_enabled():
+                await self._reconcile_manual_exits(report, positions)
+            # 2. Exit decisions of every completed bar (and reconciliation of
             #    every position EVERY cycle, candle or not).
             for row in logicals:
                 if await self._manage(row, report, now_s, bar_open) == "PENDING":
                     pending_candles = True
                 if report.status != "V40_APP_CYCLE_COMPLETE":
                     return report
-            # 2. Funding settlements (durable) and final accounting.
+            # 3. Funding settlements (durable) and final accounting.
             for row in await self._logicals():
                 if row["state"] in ("OPEN", "CLOSING") and row["position_id"]:
                     _new, total = await self.accounting.sync_funding(row)
@@ -1022,7 +1030,18 @@ class V40PortfolioApplication:
             undecided, _ = frozen_eligible_queue(
                 pending, frozenset(self.frozen_rejections.values()),
             )
-            full = report.slots_in_use >= MAX_POSITIONS
+            # Flag-gated: an open manual zero-fill reservation occupies a slot
+            # for admission, matching the lifecycle capacity check. A reserved
+            # signal therefore blocks a frozen capacity decision exactly like a
+            # live logical position does.
+            reserved_slots = 0
+            if self._manual_reconciliation_enabled():
+                async with self.executor.pool.acquire() as conn:
+                    reserved_slots = await conn.fetchval(
+                        "SELECT count(*) FROM public.t100_v40_manual_reservations "
+                        "WHERE consumed_at IS NULL AND expires_at > clock_timestamp()",
+                    )
+            full = report.slots_in_use + reserved_slots >= MAX_POSITIONS
             for c in undecided:
                 if full or c.symbol in owned:
                     await self._latch(c)
@@ -1288,7 +1307,7 @@ class V40PortfolioApplication:
             report.events.append("manual:reserve:unavailable")
 
     async def _adopt_manual_entries(
-        self, positions: list[dict[str, Any]],
+        self, report: V40AppCycleReport, positions: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         """Adopt unowned positions matching an open reservation; never halts."""
         from app.t100_v40_manual_reconciliation import adopt_matching_entries
@@ -1303,11 +1322,73 @@ class V40PortfolioApplication:
         except Exception:
             pass
         for item in results:
+            report.events.append("manual:" + str(item.get("result")))
             await self._notify("manual_reconciled", **{
                 "signal_id": item.get("signal_id"), "symbol": item.get("symbol"),
                 "position_id": item.get("position_id"), "status": item.get("result"),
             })
         return results
+
+    async def _reconcile_manual_exits(
+        self, report: V40AppCycleReport, positions: list[dict[str, Any]],
+    ) -> None:
+        """Journal verified external (manual) closes; never changes the outcome.
+
+        Runs for OPEN logicals whose venue position disappeared or was reduced
+        outside the journal (a fast hold comparison skips unchanged positions).
+        A stable native-stop history is required: a missing or unstable stop
+        page fails closed, so an automated close can never be journaled as a
+        manual one. A fully journaled close (bot children or native stop) is a
+        no-op.
+        """
+        from app.t100_v40_manual_reconciliation import reconcile_external_close
+        from app.t100_v40_manual_fill_reconciliation import ManualEvidenceError
+
+        async with self.executor.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM public.t100_v40_logical_positions "
+                "WHERE state='OPEN' AND position_id IS NOT NULL "
+                "AND filled_contracts>0 ORDER BY logical_id",
+            )
+            candidates = [dict(r) for r in rows]
+        for row in candidates:
+            venue_position = next(
+                (p for p in positions
+                 if str(p.get("positionId")) == str(row["position_id"])), None,
+            )
+            if venue_position is not None and D(str(venue_position.get("holdVol"))) \
+                    == row["filled_contracts"]:
+                continue                 # unchanged venue hold: nothing to journal
+            try:
+                state = await self.executor.load(row["logical_id"])
+                known = frozenset(
+                    str(c["exchange_order_id"]) for c in state["children"]
+                    if c.get("exchange_order_id")
+                    and D(c["filled_contracts"] or 0) > 0
+                )
+                async with self.executor.pool.acquire() as conn:
+                    native_rows = await conn.fetch(
+                        "SELECT order_id FROM public.t100_v40_native_stop_fills "
+                        "WHERE logical_id=$1", row["logical_id"],
+                    )
+                known = known | frozenset(str(n["order_id"]) for n in native_rows)
+                tick = D(str((await self._contract(row["symbol"]))["priceUnit"]))
+                status = await reconcile_external_close(
+                    self, logical=row, known_order_ids=known, price_tick=tick,
+                    earliest_fill_ms=int(row["filled_at_ts"]) * 1000 - BAR_SECONDS * 1000,
+                    latest_fill_ms=int(self.clock_s()) * 1000,
+                )
+                report.events.append("manual:" + status)
+                await self._notify("manual_reconciled", **{
+                    "signal_id": row["signal_id"], "symbol": row["symbol"],
+                    "position_id": row["position_id"], "status": status,
+                })
+            except ManualEvidenceError as error:
+                # No unjournaled fill, native close already journaled, or an
+                # unverifiable stop history: the existing journal is unchanged.
+                report.events.append("manual:exit_unverified:" + str(error))
+            except Exception:
+                report.events.append("manual:exit_unavailable")
 
 
 def portfolio_notice(kind: str, payload: dict[str, Any]):

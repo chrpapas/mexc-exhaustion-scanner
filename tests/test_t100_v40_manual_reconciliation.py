@@ -65,13 +65,29 @@ async def test_verify_non_native_close_orders_excludes_native_stops():
         dict(positionId="10", state=3, placeOrderId="200"),
         dict(positionId="11", state=3, placeOrderId="999"),
     ]
-    probe = SimpleNamespace(raw_stop_page=AsyncMock(side_effect=[stops, []]))
+    # Two complete stable reads: page 1 then the empty page, twice.
+    probe = SimpleNamespace(raw_stop_page=AsyncMock(side_effect=[stops, [], stops, []]))
     result = await verify_non_native_close_orders(
         probe, position_id="10", unknown_order_ids={"101", "200", "300"},
     )
     assert result == frozenset({"101", "300"})
-    # Both paginated pages were read; the empty second page ended the census.
-    assert probe.raw_stop_page.await_count == 2
+    assert probe.raw_stop_page.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_unstable_native_stop_history_fails_closed():
+    """A missing/unstable stop page can never mark a native close as manual."""
+    from app.t100_v40_manual_reconciliation import ManualEvidenceError
+
+    # The first read sees a native close; the second read misses it.
+    probe = SimpleNamespace(raw_stop_page=AsyncMock(side_effect=[
+        [dict(positionId="10", state=3, placeOrderId="200")], [],
+        [], [],
+    ]))
+    with pytest.raises(ManualEvidenceError, match="STOP_HISTORY_UNSTABLE"):
+        await verify_non_native_close_orders(
+            probe, position_id="10", unknown_order_ids={"200"},
+        )
 
 
 @pytest.mark.asyncio
@@ -82,6 +98,9 @@ async def test_verify_non_native_close_orders_rejects_malformed_and_bounds():
     probe = SimpleNamespace(raw_stop_page=AsyncMock(side_effect=[[
         dict(positionId="10", state=3, placeOrderId=""),  # empty ID ignored
         dict(positionId="10", state=2, placeOrderId="400"),  # not triggered
+    ], [], [
+        dict(positionId="10", state=3, placeOrderId=""),
+        dict(positionId="10", state=2, placeOrderId="400"),
     ], []]))
     result = await verify_non_native_close_orders(
         probe, position_id="10", unknown_order_ids={"400"},

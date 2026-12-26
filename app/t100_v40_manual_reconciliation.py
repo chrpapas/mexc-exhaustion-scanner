@@ -73,15 +73,41 @@ async def reserve_zero_fill(app: Any, plan: dict[str, Any], price_tick: D) -> st
     )
 
 
-async def _finished_stop_order_ids(probe: Any, *, position_id: str) -> set[str]:
-    """Read every finished native-stop close order ID for one position.
+async def _read_finished_stop_ids(probe: Any, *, position_id: str) -> set[str]:
+    """One bounded read of a position's finished native-stop close order IDs.
 
     Mirrors the executor's bounded finished-stop pagination: an empty page ends
     the read. Only triggered (state=3) stops for this position contribute their
-    ``placeOrderId`` as a native close-order identity. A short page is not proof
-    of completeness, so the caller must still combine this with the exact order
-    census and conservation check before journaling anything.
+    ``placeOrderId`` as a native close-order identity. A bare list cannot prove
+    completeness, so this single pass is never used alone for classification.
     """
+    native: set[str] = set()
+    for page in range(1, 1001):
+        batch = await probe.raw_stop_page(page, 100, is_finished=1)
+        if not batch:
+            return native
+        for stop in batch:
+            if str(stop.get("positionId")) == position_id and stop.get("state") == 3:
+                oid = str(stop.get("placeOrderId") or "")
+                if oid.isdigit() and int(oid) > 0:
+                    native.add(oid)
+    raise ManualEvidenceError("MANUAL_STOP_HISTORY_NOT_COMPLETE")
+
+
+async def _finished_stop_order_ids(probe: Any, *, position_id: str) -> set[str]:
+    """Stable native-stop close order IDs, or fail closed.
+
+    Two complete reads must agree. A missing page, an unstable list or a
+    transport error therefore fails closed, so an automated native-stop close
+    can never be classified as a manual one on the basis of an incomplete
+    stop-history read. The caller still combines this with the exact order
+    census and the conservation check before journaling anything.
+    """
+    first = await _read_finished_stop_ids(probe, position_id=position_id)
+    second = await _read_finished_stop_ids(probe, position_id=position_id)
+    if first != second:
+        raise ManualEvidenceError("MANUAL_STOP_HISTORY_UNSTABLE")
+    return first
     native: set[str] = set()
     for page in range(1, 1001):
         batch = await probe.raw_stop_page(page, 100, is_finished=1)
