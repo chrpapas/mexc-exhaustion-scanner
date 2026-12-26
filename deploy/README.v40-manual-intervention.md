@@ -30,3 +30,22 @@ protection requirements remain unchanged. No production configuration changes.
 - Exercise all new paths against isolated PostgreSQL and MEXC fixtures, with
   timeouts, races, restart, duplicate fills, protection mismatches and mixed
   automated/manual slots, before any production change.
+
+## Second stage: verified fill evidence
+- The new read-only reconciliation module validates final order/deal sets
+  against two stable REST inventory/history observations, verifies conservation
+  of entry/exit quantities, side, cross mode, leverage, entry average and
+  remaining native stop coverage. It classifies open, partial-close and
+  full-close evidence without claiming adoption.
+- The draft staging schema binds observed orders and deal IDs to a signal and
+  venue position in one append-only transaction; retries are idempotent and
+  conflicting attribution rolls back. The schema is not a production migration.
+- A bare history array cannot prove absence of additional orders. Current
+  isolated venue fixtures return that shape; the new tests use explicit
+  metadata-bearing fixtures and reject bare arrays. Confirm the actual venue
+  pagination contract before connecting this observer to the live application.
+- Still required: durable admitted-intent reservation, authenticated matching
+  to the signal, independently verified terminal zero-fill automated attempts,
+  transactionally binding evidence to the live position/child ledger, native
+  stop lifecycle, manual exit quota/fees/funding, guardian integration,
+  production migration/catalog and restart/duplicate tests.
