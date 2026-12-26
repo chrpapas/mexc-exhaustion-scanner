@@ -104,6 +104,7 @@ _TITLES = {
     "review": "Operator review required",
     "entry_plan_observed": "Portfolio entry plan observed",
     "manual_inventory_observed": "Unowned venue position | reconciliation required",
+    "manual_reconciled": "Manual intervention reconciled",
 }
 
 
