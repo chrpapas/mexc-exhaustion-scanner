@@ -7,7 +7,6 @@ and the venue fill timestamps are real-time based, so the application clock is
 aligned to the current Min30 bar; signals and candles are shifted accordingly.
 No production credentials or network access.
 """
-
 from __future__ import annotations
 
 from decimal import Decimal as D
