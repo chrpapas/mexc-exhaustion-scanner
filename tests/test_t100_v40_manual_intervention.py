@@ -35,7 +35,7 @@ def test_exact_plan_uses_original_intent_without_resizing():
     assert observed["child_contracts"] == ["20", "20", "10"]
     msg = portfolio_notice("entry_plan_observed", {**observed, "status": "NO_ENTRY_PERMIT"})
     assert "not an instruction" in msg.description
-    assert "Manual adoption is not implemented" in msg.description
+    assert "reserved zero-fill attempt" in msg.description
     assert portfolio_route("entry_plan_observed", observed) == "trader"
 
 
