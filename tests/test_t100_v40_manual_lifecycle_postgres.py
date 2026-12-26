@@ -1,6 +1,5 @@
 """Draft lifecycle transaction tests: real ephemeral PG, no exchange POST."""
 from decimal import Decimal as D
-from pathlib import Path
 import time
 import pytest
 
@@ -16,8 +15,8 @@ async def test_manual_entry_and_close_project_to_existing_ledger(world):
     venue,build,clock,owner,_=world
     app=build()
     pool=app.executor.pool
-    await owner.execute(Path("sql/t100_v40_manual_evidence_draft.sql").read_text())
-    await owner.execute(Path("sql/t100_v40_manual_lifecycle_draft.sql").read_text())
+    # The manual evidence/reservation tables and the widened external_oid CHECK
+    # are provisioned by migrations 058/059 through the production runner.
     now=int(time.time())
     ts=now*1000
     bar=now//1800*1800
