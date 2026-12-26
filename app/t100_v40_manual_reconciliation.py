@@ -73,6 +73,79 @@ async def reserve_zero_fill(app: Any, plan: dict[str, Any], price_tick: D) -> st
     )
 
 
+async def _finished_stop_order_ids(probe: Any, *, position_id: str) -> set[str]:
+    """Read every finished native-stop close order ID for one position.
+
+    Mirrors the executor's bounded finished-stop pagination: an empty page ends
+    the read. Only triggered (state=3) stops for this position contribute their
+    ``placeOrderId`` as a native close-order identity. A short page is not proof
+    of completeness, so the caller must still combine this with the exact order
+    census and conservation check before journaling anything.
+    """
+    native: set[str] = set()
+    for page in range(1, 1001):
+        batch = await probe.raw_stop_page(page, 100, is_finished=1)
+        if not batch:
+            return native
+        for stop in batch:
+            if str(stop.get("positionId")) == position_id and stop.get("state") == 3:
+                oid = str(stop.get("placeOrderId") or "")
+                if oid.isdigit() and int(oid) > 0:
+                    native.add(oid)
+    raise ManualEvidenceError("MANUAL_STOP_HISTORY_NOT_COMPLETE")
+
+
+async def verify_non_native_close_orders(
+    probe: Any, *, position_id: str, unknown_order_ids: set[str],
+) -> frozenset[str]:
+    """Positively identify manual (non-native, non-bot) close order IDs.
+
+    A fill missing from the bot journal is not itself proof of a manual exit:
+    an unknown order must not be one of this position's finished native-stop
+    close orders. The caller additionally requires every returned ID to be a
+    CLOSE_SHORT order before journaling it as an external close.
+    """
+    native = await _finished_stop_order_ids(probe, position_id=position_id)
+    return frozenset(oid for oid in unknown_order_ids if oid not in native)
+
+
+async def reconcile_external_close(
+    app: Any, *, logical: dict[str, Any], known_order_ids: frozenset[str],
+    price_tick: D, earliest_fill_ms: int, latest_fill_ms: int,
+) -> str:
+    """Observe, stage and journal a verified external (manual) close.
+
+    ``known_order_ids`` is every bot-journaled child and native-stop close order
+    ID for this logical position. The observation requires stable REST bookends,
+    an exact order census and unchanged inventory witnesses; then each unknown
+    order is positively identified as non-native before it is journaled as a
+    CLOSE_SHORT exit child. Full closes enter the existing accounting path; no
+    trailing state is reset.
+    """
+    from app.t100_v40_manual_fill_reconciliation import (
+        PostgresManualEvidenceStore, observe_position_fills,
+    )
+    from app.t100_v40_manual_lifecycle import PostgresManualLifecycle
+
+    evidence = await observe_position_fills(
+        app.probe, position_id=logical["position_id"], symbol=logical["symbol"],
+        signal_id=int(logical["signal_id"]), known_order_ids=known_order_ids,
+        planned_contracts=D(str(logical["planned_contracts"])),
+        expected_stop=D(str(logical["native_stop_price"])),
+        expected_leverage=app.caps.leverage,
+        price_tick=price_tick, earliest_fill_ms=earliest_fill_ms,
+        latest_fill_ms=latest_fill_ms,
+    )
+    await PostgresManualEvidenceStore(app.executor.pool).persist(evidence)
+    verified = await verify_non_native_close_orders(
+        app.probe, position_id=evidence.position_id,
+        unknown_order_ids=set(evidence.unknown_order_ids),
+    )
+    return await PostgresManualLifecycle(app.executor.pool).reconcile_external_close(
+        lease=app.lease, evidence=evidence, verified_non_native_order_ids=verified,
+    )
+
+
 async def adopt_matching_entries(
     app: Any, *, positions: list[dict[str, Any]], owned_position_ids: set[str],
 ) -> list[dict[str, Any]]:
