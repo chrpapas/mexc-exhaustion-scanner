@@ -75,7 +75,7 @@ def public_signal_notice(receipt: Any) -> OpsNotice | None:
 
 def portfolio_route(kind: str, payload: Mapping[str, Any]) -> str:
     """Reviews, uncertainty and infrastructure incidents go to private errors."""
-    if (kind in ("halt", "review", "read_degraded", "read_recovered")
+    if (kind in ("halt", "review", "read_degraded", "read_recovered", "manual_inventory_observed")
             or payload.get("state") == "REVIEW"
             or any(part in kind.upper() for part in
                    ("REVIEW", "HALT", "UNKNOWN", "UNVERIFIED", "FAILED", "MISMATCH"))):
@@ -102,6 +102,8 @@ _TITLES = {
     "read_recovered": "MEXC read monitoring recovered",
     "halt": "Trading system halted",
     "review": "Operator review required",
+    "entry_plan_observed": "Portfolio entry plan observed",
+    "manual_inventory_observed": "Unowned venue position | reconciliation required",
 }
 
 
@@ -115,7 +117,10 @@ def private_fields(payload: Mapping[str, Any]) -> dict[str, str]:
                "state", "filled_contracts", "hold_contracts", "net_pnl_usdt",
                "native_stop_fills", "position_id", "fill_price", "order_id",
                "filled_at_ms", "notional", "inventory_status", "positions",
-               "coverage", "previous_stop"}
+               "coverage", "previous_stop", "direction", "margin_mode", "leverage",
+               "reference_price", "order_contracts", "contract_size", "estimated_initial_margin",
+               "child_count", "child_contracts", "slots_in_use", "slots_after_entry",
+               "observed_at_s", "observed_stop_count"}
     output = {}
     for key, raw in payload.items():
         if key not in allowed:

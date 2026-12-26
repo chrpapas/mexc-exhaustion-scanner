@@ -71,6 +71,9 @@ from app.t100_v40_logical_position import (
     assess_protection, frozen_risk_trim_notional, plan_child_volumes,
 )
 from app.t100_v40_portfolio_emergency_observation import compare_emergency_inventory
+from app.t100_v40_manual_intervention import (
+    entry_plan_snapshot, entry_observation_status, unowned_inventory_observations,
+)
 from app.t100_v40_logical_accounting import validate_closed_position_record
 from app.t100_v40_logical_position_executor import (
     V40LogicalOutcome,
@@ -210,6 +213,8 @@ class V40AppCycleReport:
     entry_permit_result: str = "NOT_REQUESTED"
     review_monitor_only: bool = False
     review_inventory: dict[str, Any] = field(default_factory=dict)
+    observed_entry_plan: dict[str, Any] = field(default_factory=dict)
+    unowned_inventory: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def ordinary(self) -> bool:
@@ -723,6 +728,7 @@ class V40PortfolioApplication:
             s["symbol"] not in owned for s in stops if s.get("state") == 1
         ):
             report.status = "V40_APP_UNOWNED_VENUE_EXPOSURE"
+            report.unowned_inventory = unowned_inventory_observations(logicals, positions, stops)
             return report
 
         pending_candles = False
@@ -1176,6 +1182,16 @@ class V40PortfolioApplication:
                 f"stable={legacy.origin_observations_stable}"
             )
             return
+        # Reporting only: use the already calculated exact lot and margin plan.
+        # Never make notification delivery a dependency of order execution.
+        try:
+            report.observed_entry_plan = entry_plan_snapshot(
+                intent, plan, children=children, contract_size=terms["size"],
+                leverage=self.caps.leverage, slots_in_use=report.slots_in_use,
+                observed_at_s=int(self.clock_s()),
+            )
+        except Exception:
+            report.events.append("V40_MANUAL_PLAN_REPORT_UNAVAILABLE")
         permit = await self._permit(
             signal.signal_id, signal.symbol, management=False,
             exchange_leverage_plan=plan,
@@ -1239,6 +1255,19 @@ def portfolio_notice(kind: str, payload: dict[str, Any]):
         else "info"
     )
     safe = private_fields(payload)
+    if kind == "entry_plan_observed":
+        sid = safe.get("signal_id", "unknown")
+        classification = safe.get("status", "NOT_AUTHORIZED_OR_UNVERIFIED")
+        return OpsNotice(
+            key=f"v40-entry-plan-{sid}-{classification.lower()}".replace("_", "-"),
+            title="Portfolio entry plan | " + safe.get("symbol", "unknown"),
+            description=("Recorded strategy plan, not an instruction to place an order. "
+                         "Manual adoption is not implemented. Do not duplicate or replace "
+                         "an uncertain order. Actual margin and execution price may differ."),
+            severity="info" if classification == "PROTECTED_ENTRY_VERIFIED" else "warning",
+            fields=tuple({"name": k.replace("_", " ").title(), "value": v, "inline": True}
+                         for k, v in safe.items()),
+        )
     return OpsNotice(
         key=f"v40-app-{kind.lower()}"[:120].replace("_", "-"),
         title=private_title(kind),
@@ -1418,6 +1447,7 @@ async def run_application_monitor(
     count = 0
     degraded_streak = 0
     notified_skips: set[tuple[int, str]] = set()
+    notified_plans: set[tuple[int, str]] = set()
     last_get_metrics = time.monotonic()
     try:
         while True:
@@ -1447,6 +1477,22 @@ async def run_application_monitor(
                     pending.clear()
                     for item in items:
                         await notify("native_stop_fill", item)
+                if report.observed_entry_plan:
+                    classification = entry_observation_status(
+                        report.status, report.order_post_may_have_occurred,
+                    )
+                    plan_key = (report.observed_entry_plan["signal_id"], classification)
+                    if plan_key not in notified_plans:
+                        if len(notified_plans) >= 2048:
+                            notified_plans.clear()
+                        notified_plans.add(plan_key)
+                        payload = dict(report.observed_entry_plan)
+                        # Send private fixed fields; do not dump lists or raw venue data.
+                        payload["child_contracts"] = ":".join(payload["child_contracts"])
+                        payload["status"] = classification
+                        await notify("entry_plan_observed", payload)
+                for item in report.unowned_inventory:
+                    await notify("manual_inventory_observed", item)
                 if (report.signal_id is not None and report.ordinary
                         and report.status not in ("V40_APP_ENTRY_OPENED", "V40_APP_ENTRY_NOT_FILLED",
                                                   "V40_APP_WAIT_GENUINE_STAGE2",
