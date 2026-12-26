@@ -192,6 +192,10 @@ async def test_default_permit_provider_never_posts(world):
     assert report.account_identity_verified is True
     assert report.child_count == 3 and report.order_contracts == "50"
     assert venue.posts == [] and report.order_post_may_have_occurred is False
+    assert report.observed_entry_plan["order_contracts"] == "50"
+    assert report.observed_entry_plan["margin_mode"] == "CROSS"
+    assert report.observed_entry_plan["leverage"] == 3
+    assert report.observed_entry_plan["child_count"] == 3
 
 
 @pytest.mark.asyncio
@@ -387,6 +391,9 @@ async def test_ambiguous_entry_child_reconciled_and_unowned_exposure_halts(world
     await venue_open_manual(venue)
     report = await app.run_cycle()
     assert report.status == "V40_APP_UNOWNED_VENUE_EXPOSURE"
+    assert len(report.unowned_inventory) == 1
+    assert report.unowned_inventory[0]["symbol"] == "DELTA_USDT"
+    assert report.unowned_inventory[0]["status"] == "UNOWNED_POSITION_RECONCILIATION_REQUIRED"
 
 
 async def venue_open_manual(venue):
