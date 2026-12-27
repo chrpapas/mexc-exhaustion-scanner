@@ -131,12 +131,13 @@ async def add_stage2(conn, signal_id, symbol, *, closes=None, amount=100000.0,
         stage1_atr7_pct, t100_tier, at + timedelta(seconds=8))
 
 
-async def add_bar(conn, symbol, index, *, open_, high, low, close):
+async def add_bar(conn, symbol, index, *, open_, high, low, close, offset_s=0):
     await conn.execute("""
         INSERT INTO public.candles (symbol, interval, open_time, open, high, low,
           close, volume, amount)
         VALUES ($1,'Min30',$2,$3,$4,$5,$6,1,100000)""",
-        symbol, T + timedelta(minutes=30 * index), open_, high, low, close)
+        symbol, T + timedelta(seconds=offset_s) + timedelta(minutes=30 * index),
+        open_, high, low, close)
 
 
 @pytest_asyncio.fixture
@@ -163,10 +164,13 @@ async def world(monkeypatch):
     async def daily_loss():
         return D("0")
 
-    def build(permit_provider=None, holder=None):
+    def build(permit_provider=None, holder=None, manual=False):
         extra = {} if holder is None else {"holder_id": holder}
+        env_ = dict(env())
+        if manual:
+            env_["T100_V40_MANUAL_RECONCILIATION_ENABLED"] = "true"
         return V40PortfolioApplication(
-            env=env(), source_pool=source, runtime_pool=runtime, client=client,
+            env=env_, source_pool=source, runtime_pool=runtime, client=client,
             public_get=venue.client(), caps=caps(), permit_provider=permit_provider,
             notifier=notifier, daily_loss=daily_loss, clock_s=lambda: clock["now"],
             **extra,
@@ -192,6 +196,10 @@ async def test_default_permit_provider_never_posts(world):
     assert report.account_identity_verified is True
     assert report.child_count == 3 and report.order_contracts == "50"
     assert venue.posts == [] and report.order_post_may_have_occurred is False
+    assert report.observed_entry_plan["order_contracts"] == "50"
+    assert report.observed_entry_plan["margin_mode"] == "CROSS"
+    assert report.observed_entry_plan["leverage"] == 3
+    assert report.observed_entry_plan["child_count"] == 3
 
 
 @pytest.mark.asyncio
@@ -387,6 +395,9 @@ async def test_ambiguous_entry_child_reconciled_and_unowned_exposure_halts(world
     await venue_open_manual(venue)
     report = await app.run_cycle()
     assert report.status == "V40_APP_UNOWNED_VENUE_EXPOSURE"
+    assert len(report.unowned_inventory) == 1
+    assert report.unowned_inventory[0]["symbol"] == "DELTA_USDT"
+    assert report.unowned_inventory[0]["status"] == "UNOWNED_POSITION_RECONCILIATION_REQUIRED"
 
 
 async def venue_open_manual(venue):

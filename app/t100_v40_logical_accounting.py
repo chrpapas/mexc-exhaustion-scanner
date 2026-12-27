@@ -235,6 +235,9 @@ class V40LogicalAccounting:
                 external = child.get("external_oid")
                 if not external or oid in orders:
                     return failure
+                # A draft external-fill journal key is local, not a MEXC externalOid.
+                if external == "v40m" + oid:
+                    external = None
                 orders[oid] = (external, volume)
             first_stops = await self.executor._finished_stops()
             second_stops = await self.executor._finished_stops()

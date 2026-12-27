@@ -71,6 +71,9 @@ from app.t100_v40_logical_position import (
     assess_protection, frozen_risk_trim_notional, plan_child_volumes,
 )
 from app.t100_v40_portfolio_emergency_observation import compare_emergency_inventory
+from app.t100_v40_manual_intervention import (
+    entry_plan_snapshot, entry_observation_status, unowned_inventory_observations,
+)
 from app.t100_v40_logical_accounting import validate_closed_position_record
 from app.t100_v40_logical_position_executor import (
     V40LogicalOutcome,
@@ -210,6 +213,8 @@ class V40AppCycleReport:
     entry_permit_result: str = "NOT_REQUESTED"
     review_monitor_only: bool = False
     review_inventory: dict[str, Any] = field(default_factory=dict)
+    observed_entry_plan: dict[str, Any] = field(default_factory=dict)
+    unowned_inventory: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def ordinary(self) -> bool:
@@ -719,22 +724,42 @@ class V40PortfolioApplication:
             ):
                 return report
             raise
+        # Flag-gated manual reconciliation: adopt an unowned venue position that
+        # exactly matches a durably reserved zero-fill attempt. A failed or
+        # ambiguous adoption leaves the unowned-exposure halt in place; a
+        # successful adoption re-owns the symbol and the cycle continues.
+        if self._manual_reconciliation_enabled() and any(
+            p["symbol"] not in owned for p in positions
+        ):
+            adopted = await self._adopt_manual_entries(report, positions)
+            if any(r.get("result") == "ADOPTED_PROTECTED" for r in adopted):
+                logicals = await self._logicals()
+                owned = {r["symbol"] for r in logicals}
         if any(p["symbol"] not in owned for p in positions) or any(
             s["symbol"] not in owned for s in stops if s.get("state") == 1
         ):
             report.status = "V40_APP_UNOWNED_VENUE_EXPOSURE"
+            report.unowned_inventory = unowned_inventory_observations(logicals, positions, stops)
             return report
 
         pending_candles = False
         try:
-            # 1. Exit decisions of every completed bar (and reconciliation of
+            # 1. Flag-gated manual reconciliation: journal verified external
+            #    (manual) closes BEFORE normal management, so a manual close is
+            #    journaled while the logical is still OPEN and the subsequent
+            #    reconcile sees an already-closed row (no-op). A native-stop
+            #    close is excluded via the stable finished-stop history and is
+            #    journaled by the normal path instead.
+            if self._manual_reconciliation_enabled():
+                await self._reconcile_manual_exits(report, positions)
+            # 2. Exit decisions of every completed bar (and reconciliation of
             #    every position EVERY cycle, candle or not).
             for row in logicals:
                 if await self._manage(row, report, now_s, bar_open) == "PENDING":
                     pending_candles = True
                 if report.status != "V40_APP_CYCLE_COMPLETE":
                     return report
-            # 2. Funding settlements (durable) and final accounting.
+            # 3. Funding settlements (durable) and final accounting.
             for row in await self._logicals():
                 if row["state"] in ("OPEN", "CLOSING") and row["position_id"]:
                     _new, total = await self.accounting.sync_funding(row)
@@ -1005,7 +1030,21 @@ class V40PortfolioApplication:
             undecided, _ = frozen_eligible_queue(
                 pending, frozenset(self.frozen_rejections.values()),
             )
-            full = report.slots_in_use >= MAX_POSITIONS
+            # Flag-gated: an open manual zero-fill reservation occupies a slot
+            # for admission, matching the lifecycle capacity check. A reserved
+            # signal therefore blocks a frozen capacity decision exactly like a
+            # live logical position does. Liveness follows the application
+            # clock, the same source the reservation's bar is defined in.
+            reserved_slots = 0
+            if self._manual_reconciliation_enabled():
+                async with self.executor.pool.acquire() as conn:
+                    reserved_slots = await conn.fetchval(
+                        "SELECT count(*) FROM public.t100_v40_manual_reservations "
+                        "WHERE consumed_at IS NULL AND expires_at > "
+                        "to_timestamp($1::double precision)",
+                        int(self.clock_s()),
+                    )
+            full = report.slots_in_use + reserved_slots >= MAX_POSITIONS
             for c in undecided:
                 if full or c.symbol in owned:
                     await self._latch(c)
@@ -1176,6 +1215,16 @@ class V40PortfolioApplication:
                 f"stable={legacy.origin_observations_stable}"
             )
             return
+        # Reporting only: use the already calculated exact lot and margin plan.
+        # Never make notification delivery a dependency of order execution.
+        try:
+            report.observed_entry_plan = entry_plan_snapshot(
+                intent, plan, children=children, contract_size=terms["size"],
+                leverage=self.caps.leverage, slots_in_use=report.slots_in_use,
+                observed_at_s=int(self.clock_s()),
+            )
+        except Exception:
+            report.events.append("V40_MANUAL_PLAN_REPORT_UNAVAILABLE")
         permit = await self._permit(
             signal.signal_id, signal.symbol, management=False,
             exchange_leverage_plan=plan,
@@ -1224,6 +1273,125 @@ class V40PortfolioApplication:
             "V40_LOGICAL_POSITION_OPEN_PROTECTED": "V40_APP_ENTRY_OPENED",
             "V40_LOGICAL_ENTRY_NOT_FILLED": "V40_APP_ENTRY_NOT_FILLED",
         }.get(out.status, "V40_APP_OPERATOR_REVIEW_REQUIRED")
+        # Flag-gated manual reconciliation: reserve a confirmed zero-fill
+        # attempt within its original admission bar so a manually opened
+        # replacement can later be adopted. Never automatic; a failed reserve
+        # never changes the cycle's outcome or the existing halt behaviour.
+        if (
+            report.status == "V40_APP_ENTRY_NOT_FILLED"
+            and report.observed_entry_plan
+            and self._manual_reconciliation_enabled()
+        ):
+            await self._reserve_manual_zero_fill(report)
+
+    # ------------------------------------------------------------------
+    # Manual intervention reconciliation (flag-gated; never automatic)
+    # ------------------------------------------------------------------
+    def _manual_reconciliation_enabled(self) -> bool:
+        from app.t100_v40_manual_reconciliation import enabled
+        return enabled(self.env)
+
+    async def _reserve_manual_zero_fill(self, report: V40AppCycleReport) -> None:
+        """Reserve a confirmed zero-fill attempt; never changes the outcome."""
+        from app.t100_v40_manual_reconciliation import reserve_zero_fill
+        from app.t100_v40_manual_fill_reconciliation import ManualEvidenceError
+        plan = report.observed_entry_plan
+        try:
+            tick = D(str((await self._contract(plan["symbol"]))["priceUnit"]))
+            status = await reserve_zero_fill(self, plan, tick)
+            report.events.append("manual:" + status)
+            await self._notify("manual_reconciled", **{
+                "signal_id": plan["signal_id"], "symbol": plan["symbol"],
+                "status": status,
+            })
+        except ManualEvidenceError as error:
+            report.events.append("manual:reserve:" + str(error))
+        except Exception:
+            report.events.append("manual:reserve:unavailable")
+
+    async def _adopt_manual_entries(
+        self, report: V40AppCycleReport, positions: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Adopt unowned positions matching an open reservation; never halts."""
+        from app.t100_v40_manual_reconciliation import adopt_matching_entries
+        # Only venue positions already bound to an open logical row are owned.
+        logicals = await self._logicals()
+        owned_position_ids = {str(r["position_id"]) for r in logicals if r.get("position_id")}
+        results = []
+        try:
+            results = await adopt_matching_entries(
+                self, positions=positions, owned_position_ids=owned_position_ids,
+            )
+        except Exception:
+            pass
+        for item in results:
+            report.events.append("manual:" + str(item.get("result")))
+            await self._notify("manual_reconciled", **{
+                "signal_id": item.get("signal_id"), "symbol": item.get("symbol"),
+                "position_id": item.get("position_id"), "status": item.get("result"),
+            })
+        return results
+
+    async def _reconcile_manual_exits(
+        self, report: V40AppCycleReport, positions: list[dict[str, Any]],
+    ) -> None:
+        """Journal verified external (manual) closes; never changes the outcome.
+
+        Runs for OPEN logicals whose venue position disappeared or was reduced
+        outside the journal (a fast hold comparison skips unchanged positions).
+        A stable native-stop history is required: a missing or unstable stop
+        page fails closed, so an automated close can never be journaled as a
+        manual one. A fully journaled close (bot children or native stop) is a
+        no-op.
+        """
+        from app.t100_v40_manual_reconciliation import reconcile_external_close
+        from app.t100_v40_manual_fill_reconciliation import ManualEvidenceError
+
+        async with self.executor.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM public.t100_v40_logical_positions "
+                "WHERE state='OPEN' AND position_id IS NOT NULL "
+                "AND filled_contracts>0 ORDER BY logical_id",
+            )
+            candidates = [dict(r) for r in rows]
+        for row in candidates:
+            venue_position = next(
+                (p for p in positions
+                 if str(p.get("positionId")) == str(row["position_id"])), None,
+            )
+            if venue_position is not None and D(str(venue_position.get("holdVol"))) \
+                    == row["filled_contracts"]:
+                continue                 # unchanged venue hold: nothing to journal
+            try:
+                state = await self.executor.load(row["logical_id"])
+                known = frozenset(
+                    str(c["exchange_order_id"]) for c in state["children"]
+                    if c.get("exchange_order_id")
+                    and D(c["filled_contracts"] or 0) > 0
+                )
+                async with self.executor.pool.acquire() as conn:
+                    native_rows = await conn.fetch(
+                        "SELECT order_id FROM public.t100_v40_native_stop_fills "
+                        "WHERE logical_id=$1", row["logical_id"],
+                    )
+                known = known | frozenset(str(n["order_id"]) for n in native_rows)
+                tick = D(str((await self._contract(row["symbol"]))["priceUnit"]))
+                status = await reconcile_external_close(
+                    self, logical=row, known_order_ids=known, price_tick=tick,
+                    earliest_fill_ms=int(row["filled_at_ts"]) * 1000 - BAR_SECONDS * 1000,
+                    latest_fill_ms=int(self.clock_s()) * 1000,
+                )
+                report.events.append("manual:" + status)
+                await self._notify("manual_reconciled", **{
+                    "signal_id": row["signal_id"], "symbol": row["symbol"],
+                    "position_id": row["position_id"], "status": status,
+                })
+            except ManualEvidenceError as error:
+                # No unjournaled fill, native close already journaled, or an
+                # unverifiable stop history: the existing journal is unchanged.
+                report.events.append("manual:exit_unverified:" + str(error))
+            except Exception:
+                report.events.append("manual:exit_unavailable")
 
 
 def portfolio_notice(kind: str, payload: dict[str, Any]):
@@ -1239,6 +1407,20 @@ def portfolio_notice(kind: str, payload: dict[str, Any]):
         else "info"
     )
     safe = private_fields(payload)
+    if kind == "entry_plan_observed":
+        sid = safe.get("signal_id", "unknown")
+        classification = safe.get("status", "NOT_AUTHORIZED_OR_UNVERIFIED")
+        return OpsNotice(
+            key=f"v40-entry-plan-{sid}-{classification.lower()}".replace("_", "-"),
+            title="Portfolio entry plan | " + safe.get("symbol", "unknown"),
+            description=("Recorded strategy plan, not an instruction to place an order. "
+                         "Do not duplicate or replace an uncertain order. Manual adoption "
+                         "requires a durably reserved zero-fill attempt and independently "
+                         "verified venue evidence. Actual margin and execution price may differ."),
+            severity="info" if classification == "PROTECTED_ENTRY_VERIFIED" else "warning",
+            fields=tuple({"name": k.replace("_", " ").title(), "value": v, "inline": True}
+                         for k, v in safe.items()),
+        )
     return OpsNotice(
         key=f"v40-app-{kind.lower()}"[:120].replace("_", "-"),
         title=private_title(kind),
@@ -1418,6 +1600,7 @@ async def run_application_monitor(
     count = 0
     degraded_streak = 0
     notified_skips: set[tuple[int, str]] = set()
+    notified_plans: set[tuple[int, str]] = set()
     last_get_metrics = time.monotonic()
     try:
         while True:
@@ -1447,6 +1630,22 @@ async def run_application_monitor(
                     pending.clear()
                     for item in items:
                         await notify("native_stop_fill", item)
+                if report.observed_entry_plan:
+                    classification = entry_observation_status(
+                        report.status, report.order_post_may_have_occurred,
+                    )
+                    plan_key = (report.observed_entry_plan["signal_id"], classification)
+                    if plan_key not in notified_plans:
+                        if len(notified_plans) >= 2048:
+                            notified_plans.clear()
+                        notified_plans.add(plan_key)
+                        payload = dict(report.observed_entry_plan)
+                        # Send private fixed fields; do not dump lists or raw venue data.
+                        payload["child_contracts"] = ":".join(payload["child_contracts"])
+                        payload["status"] = classification
+                        await notify("entry_plan_observed", payload)
+                for item in report.unowned_inventory:
+                    await notify("manual_inventory_observed", item)
                 if (report.signal_id is not None and report.ordinary
                         and report.status not in ("V40_APP_ENTRY_OPENED", "V40_APP_ENTRY_NOT_FILLED",
                                                   "V40_APP_WAIT_GENUINE_STAGE2",
