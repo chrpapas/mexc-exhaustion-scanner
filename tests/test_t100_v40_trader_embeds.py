@@ -362,3 +362,59 @@ def test_halt_and_skip_embeds_are_labelled():
         "signal_id": 42, "symbol": "ALPHA_USDT", "status": "V40_APP_FOUR_SLOTS_OCCUPIED"})
     assert skip.severity == "info"
     assert "V40_APP_FOUR_SLOTS_OCCUPIED" in skip.description
+
+
+# ---------------------------------------------------------------------------
+# TEST ONLY sample embed drill
+# ---------------------------------------------------------------------------
+
+def test_sample_notice_list_and_payloads_match():
+    from app.t100_v40_sample_embeds import _payloads, sample_notices
+    notices = sample_notices()
+    assert len(notices) == 7
+    assert [label for _, label in notices] == [
+        "Entry", "Failed entry", "Exit", "Failed exit", "Stop amendment",
+        "Manual reconciliation", "Final accounting",
+    ]
+    assert len(_payloads()) == 7
+
+
+def test_sample_embeds_are_marked_test_only_and_use_sample_identity():
+    from app.t100_v40_sample_embeds import _payloads, label_notice
+    from app.t100_v40_trader_embeds import build_notice
+    for kind, payload in _payloads():
+        notice = label_notice(kind, "Entry", build_notice(kind, payload))
+        assert notice.title.startswith("TEST ONLY - ")
+        assert "no exchange order was placed" in notice.description
+        rendered = str(notice)
+        assert "999999" in rendered          # sample signal identity
+        assert "SAMPLE_USDT" in rendered
+        if payload.get("position_id"):
+            assert "99999999" in rendered    # sample position identity
+
+
+@pytest.mark.asyncio
+async def test_sample_embed_drill_routes_without_exchange_or_database(monkeypatch):
+    from app.t100_v40_sample_embeds import send_sample_embeds
+    sent = []
+
+    async def fake_send(env, route, notice):
+        sent.append((route, notice))
+        return True
+
+    monkeypatch.setattr("app.t100_v40_notification_routing.send_routed", fake_send)
+    results = await send_sample_embeds({})
+    assert len(results) == 7
+    assert all("delivered" in r for r in results)
+    assert all(notice.title.startswith("TEST ONLY - ") for _, notice in sent)
+    routes = [route for route, _ in sent]
+    assert "trader" in routes
+    assert "errors" in routes  # failed exit and uncertain entry go to errors
+
+
+@pytest.mark.asyncio
+async def test_sample_embed_drill_never_raises_without_webhooks():
+    from app.t100_v40_sample_embeds import send_sample_embeds
+    results = await send_sample_embeds({})
+    assert len(results) == 7
+    assert all("not_delivered" in r for r in results)

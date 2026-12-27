@@ -1715,6 +1715,21 @@ async def run_application_monitor(
         "live_kill_switch": env.get("T100_LIVE_KILL_SWITCH") == "true",
         "live_order_api_enabled": env.get("T100_LIVE_ORDER_API_ENABLED") == "true",
     }, sort_keys=True), flush=True)
+    # TEST ONLY notification drill: send clearly labelled sample embeds exactly
+    # once when the explicit gate is set. No exchange, database or trading
+    # action; a failure never affects the monitoring loop.
+    if env.get("T100_V40_SAMPLE_EMBEDS_ONCE") == "true":
+        try:
+            from app.t100_v40_sample_embeds import send_sample_embeds
+            sample_results = await send_sample_embeds(env)
+            print(json.dumps({
+                "status": "V40_SAMPLE_EMBEDS_SENT",
+                "test_only": True,
+                "results": sample_results,
+            }, sort_keys=True), flush=True)
+        except Exception:
+            print(json.dumps({"status": "V40_SAMPLE_EMBEDS_UNAVAILABLE"},
+                             sort_keys=True), flush=True)
     source = runtime = None
     try:
         source = await asyncpg.create_pool(
