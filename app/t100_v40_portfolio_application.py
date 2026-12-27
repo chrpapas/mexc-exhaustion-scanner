@@ -214,6 +214,7 @@ class V40AppCycleReport:
     review_monitor_only: bool = False
     review_inventory: dict[str, Any] = field(default_factory=dict)
     observed_entry_plan: dict[str, Any] = field(default_factory=dict)
+    entry_outcome: dict[str, Any] = field(default_factory=dict)
     unowned_inventory: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -256,6 +257,7 @@ class V40PortfolioApplication:
         )
         self.accounting = V40LogicalAccounting(executor=self.executor)
         self.executor.notification_events = []
+        self._expiry_notified: set[int] = set()
         self.source_pool = source_pool
         self.source = PostgresV40Stage2Source(source_pool, restricted_source_reader=True)
         self.permit_provider = permit_provider or (lambda signal_id, symbol: None)
@@ -735,6 +737,10 @@ class V40PortfolioApplication:
             if any(r.get("result") == "ADOPTED_PROTECTED" for r in adopted):
                 logicals = await self._logicals()
                 owned = {r["symbol"] for r in logicals}
+        # Reporting only: one notice per unconsumed reservation whose
+        # admission bar has ended. Never changes a reservation or a decision.
+        if self._manual_reconciliation_enabled():
+            await self._report_expired_reservations()
         if any(p["symbol"] not in owned for p in positions) or any(
             s["symbol"] not in owned for s in stops if s.get("state") == 1
         ):
@@ -768,8 +774,10 @@ class V40PortfolioApplication:
                 accounting_status = await self.accounting.finalize(row)
                 report.events.append(f"{row['logical_id']}:{accounting_status}")
                 if accounting_status == "V40_ACCOUNTING_FINAL_RECORDED":
-                    await self._notify("accounting_finalized", logical=row["logical_id"],
-                                       symbol=row["symbol"], status=accounting_status)
+                    await self._notify(
+                        "accounting_finalized",
+                        **await self._accounting_notice_payload(row, report.slots_in_use),
+                    )
         except V40LogicalPositionExecutorHalted as error:
             return await self._halt(report, "V40_APP_MANAGEMENT_HALT", str(error))
         except V40PortfolioApplicationHalted as error:
@@ -799,7 +807,15 @@ class V40PortfolioApplication:
                         row["logical_id"], reference_price=await self._fair(row["symbol"]),
                         quota_free_usdt=free,
                     )
-                    await self._record(report, out, symbol=row["symbol"])
+                    await self._record(report, out, symbol=row["symbol"], extra={
+                        "position_id": str(row["position_id"]) if row.get("position_id") else None,
+                        "original_contracts": str(row["filled_contracts"]),
+                        "previous_stop": str(row["native_stop_price"]),
+                        "intended_close_contracts": str(out.filled_contracts),
+                        "closed_contracts": str(out.filled_contracts),
+                        "remaining_contracts": str(out.hold_contracts),
+                        "venue_hold_contracts": str(out.hold_contracts),
+                    })
                     if out.state == "REVIEW":
                         return report
             trimmed = await self._execute_risk_trims(report, trim_plans, bar_open)
@@ -837,16 +853,24 @@ class V40PortfolioApplication:
         return report
 
     async def _record(self, report: V40AppCycleReport, out: V40LogicalOutcome,
-                      *, symbol: str | None = None) -> None:
+                      *, symbol: str | None = None,
+                      extra: dict[str, Any] | None = None) -> None:
         report.events.append(f"{out.logical_id}:{out.status}")
         report.order_post_may_have_occurred |= out.order_post_may_have_occurred
         if out.state in ("CLOSED", "REVIEW", "CLOSING") or out.order_post_may_have_occurred:
-            await self._notify(out.status, logical=out.logical_id,
-                               symbol=symbol or report.symbol or "unknown",
-                               state=out.state, stop=str(out.native_stop_price),
-                               filled_contracts=str(out.filled_contracts),
-                               hold_contracts=str(out.hold_contracts),
-                               status=out.status)
+            payload = {
+                "logical": out.logical_id,
+                "symbol": symbol or report.symbol or "unknown",
+                "state": out.state, "stop": str(out.native_stop_price),
+                "filled_contracts": str(out.filled_contracts),
+                "hold_contracts": str(out.hold_contracts),
+                "status": out.status,
+                "children_posted": str(out.children_posted),
+                "order_post_may_have_occurred": out.order_post_may_have_occurred,
+            }
+            if extra:
+                payload.update(extra)
+            await self._notify(out.status, **payload)
         if out.state == "REVIEW":
             report.status = "V40_APP_OPERATOR_REVIEW_REQUIRED"
 
@@ -857,6 +881,20 @@ class V40PortfolioApplication:
     async def _manage(self, row: dict[str, Any], report: V40AppCycleReport,
                       now_s: int, bar_open: int) -> str | None:
         permit = await self._permit(row["signal_id"], row["symbol"])
+
+        def _row_extra(current: dict[str, Any], out: V40LogicalOutcome) -> dict[str, Any]:
+            """Pass-through reporting facts; never a fresh calculation."""
+            return {
+                "position_id": str(current["position_id"]) if current.get("position_id") else None,
+                "original_contracts": str(current["filled_contracts"]),
+                "previous_stop": str(current["native_stop_price"]),
+                "intended_close_contracts": str(out.filled_contracts),
+                "closed_contracts": str(out.filled_contracts),
+                "remaining_contracts": str(out.hold_contracts),
+                "venue_hold_contracts": str(out.hold_contracts),
+                "verified_stop": str(out.native_stop_price),
+            }
+
         if row["state"] in ("ENTERING", "OPEN"):
             async def quota() -> D:
                 return (await self._quota(row["symbol"], bar_open))[0]
@@ -866,7 +904,8 @@ class V40PortfolioApplication:
                 quota_free_usdt=quota,
             )
             if out.status not in ("V40_LOGICAL_POSITION_PROTECTED", "V40_LOGICAL_NO_ACTION"):
-                await self._record(report, out, symbol=row["symbol"])
+                await self._record(report, out, symbol=row["symbol"],
+                                   extra=_row_extra(row, out))
             if out.state != "OPEN":
                 return None
         if row["state"] == "CLOSING":
@@ -878,6 +917,7 @@ class V40PortfolioApplication:
         async def quota_now() -> D:
             return (await self._quota(row["symbol"], bar_open))[0]
 
+        current = state
         for bar in bars:
             # A fresh venue price resolves a tightened level the market has
             # already crossed (frozen exit at the open, never a halt).
@@ -885,7 +925,15 @@ class V40PortfolioApplication:
                 permit, row["logical_id"], bar, price_tick=tick, now_ts=now_s,
                 market_price=await self._fair(row["symbol"]), quota_free_usdt=quota_now,
             )
-            await self._record(report, out, symbol=row["symbol"])
+            extra = _row_extra(current, out)
+            fresh = await self.executor.load(row["logical_id"])
+            extra.update({
+                "protected_contracts": str(fresh["filled_contracts"]),
+                "best_profit_pct": str(fresh["best_profit_pct"]),
+                "trail_armed": fresh["trail_armed"] is True,
+            })
+            await self._record(report, out, symbol=row["symbol"], extra=extra)
+            current = fresh
             if out.state != "OPEN" or report.status != "V40_APP_CYCLE_COMPLETE":
                 return None
         return "PENDING" if pending else None
@@ -1267,12 +1315,34 @@ class V40PortfolioApplication:
             report.status = "V40_APP_ENTRY_HALT"
             report.events.append(str(error))
             return
-        await self._record(report, out)
         report.slots_in_use = await self.executor.open_slots_in_use()
         report.status = {
             "V40_LOGICAL_POSITION_OPEN_PROTECTED": "V40_APP_ENTRY_OPENED",
             "V40_LOGICAL_ENTRY_NOT_FILLED": "V40_APP_ENTRY_NOT_FILLED",
         }.get(out.status, "V40_APP_OPERATOR_REVIEW_REQUIRED")
+        # Reporting only: capture the reconciled fill facts for the entry
+        # notice. Never changes the execution outcome or the reservation path.
+        entry_extra: dict[str, Any] = {}
+        try:
+            filled_state = await self.executor.load(out.logical_id)
+            entry_extra = {
+                "position_id": str(filled_state["position_id"]) if filled_state.get("position_id") else None,
+                "verified_stop": str(filled_state["native_stop_price"]),
+                "protected_contracts": str(filled_state["filled_contracts"]),
+            }
+            report.entry_outcome = {
+                "status": out.status,
+                "filled_contracts": str(out.filled_contracts),
+                "avg_fill_price": (str(filled_state["entry_price"])
+                                   if filled_state.get("entry_price") else None),
+                "native_stop_price": str(filled_state["native_stop_price"]),
+            }
+        except Exception:
+            report.entry_outcome = {
+                "status": out.status,
+                "filled_contracts": str(out.filled_contracts),
+            }
+        await self._record(report, out, extra=entry_extra or None)
         # Flag-gated manual reconciliation: reserve a confirmed zero-fill
         # attempt within its original admission bar so a manually opened
         # replacement can later be adopted. Never automatic; a failed reserve
@@ -1291,6 +1361,81 @@ class V40PortfolioApplication:
         from app.t100_v40_manual_reconciliation import enabled
         return enabled(self.env)
 
+    async def _report_expired_reservations(self) -> None:
+        """Reporting only: notice unconsumed reservations that expired.
+
+        Uses the application clock, the same source the reservation's bar is
+        defined in. One notice per signal per process; never changes any
+        reservation, capacity decision or trading outcome.
+        """
+        try:
+            async with self.executor.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    "SELECT signal_id, symbol, contracts, stop_price, "
+                    "extract(epoch from expires_at)::bigint AS expiry_s "
+                    "FROM public.t100_v40_manual_reservations "
+                    "WHERE consumed_at IS NULL AND expires_at <= "
+                    "to_timestamp($1::double precision)",
+                    int(self.clock_s()),
+                )
+        except Exception:
+            return
+        for r in rows:
+            key = int(r["signal_id"])
+            if key in self._expiry_notified:
+                continue
+            self._expiry_notified.add(key)
+            await self._notify("manual_reservation_expired", **{
+                "signal_id": key, "symbol": r["symbol"],
+                "contracts": str(r["contracts"]), "stop_price": str(r["stop_price"]),
+                "reservation_expires_at_s": int(r["expiry_s"]),
+            })
+
+    async def _accounting_notice_payload(
+        self, row: dict[str, Any], slots_in_use: int,
+    ) -> dict[str, Any]:
+        """Pass-through reporting facts from the finalized accounting record."""
+        payload: dict[str, Any] = {
+            "logical": row["logical_id"], "symbol": row["symbol"],
+            "status": "V40_ACCOUNTING_FINAL_RECORDED",
+            "leverage": str(self.caps.leverage),
+            "slots_in_use": str(slots_in_use),
+        }
+        try:
+            state = await self.executor.load(row["logical_id"])
+            children = state.get("children") or []
+            if any(str(c.get("external_oid") or "").startswith("v40m")
+                   for c in children):
+                payload["manual"] = True
+        except Exception:
+            pass
+        try:
+            async with self.executor.pool.acquire() as conn:
+                record = await conn.fetchrow(
+                    "SELECT entry_contracts, entry_price, closed_contracts, "
+                    "close_avg_price, realised_usdt, fees_usdt, funding_usdt, "
+                    "funding_records, closed_at_ms FROM public.t100_v40_logical_accounting "
+                    "WHERE logical_id=$1", row["logical_id"],
+                )
+            if record is not None:
+                payload.update({
+                    "entry_contracts": str(record["entry_contracts"]),
+                    "entry_price": str(record["entry_price"]),
+                    "closed_contracts": str(record["closed_contracts"]),
+                    "close_avg_price": str(record["close_avg_price"]),
+                    "realised_usdt": str(record["realised_usdt"]),
+                    "fees_usdt": str(record["fees_usdt"]),
+                    "funding_usdt": str(record["funding_usdt"]),
+                    "closed_at_ms": int(record["closed_at_ms"]),
+                })
+                if row.get("filled_at_ts"):
+                    payload["duration_s"] = str(
+                        max(0, int(record["closed_at_ms"]) // 1000 - int(row["filled_at_ts"])),
+                    )
+        except Exception:
+            pass
+        return payload
+
     async def _reserve_manual_zero_fill(self, report: V40AppCycleReport) -> None:
         """Reserve a confirmed zero-fill attempt; never changes the outcome."""
         from app.t100_v40_manual_reconciliation import reserve_zero_fill
@@ -1300,14 +1445,37 @@ class V40PortfolioApplication:
             tick = D(str((await self._contract(plan["symbol"]))["priceUnit"]))
             status = await reserve_zero_fill(self, plan, tick)
             report.events.append("manual:" + status)
+            extra: dict[str, Any] = {}
+            try:  # Reporting-only read of the durable reservation row.
+                async with self.executor.pool.acquire() as conn:
+                    expires = await conn.fetchval(
+                        "SELECT extract(epoch from expires_at)::bigint FROM "
+                        "public.t100_v40_manual_reservations WHERE signal_id=$1",
+                        plan["signal_id"],
+                    )
+                if expires is not None:
+                    extra["reservation_expires_at_s"] = int(expires)
+                    extra["reservation_status"] = "RESERVED_ZERO_FILL"
+            except Exception:
+                pass
             await self._notify("manual_reconciled", **{
                 "signal_id": plan["signal_id"], "symbol": plan["symbol"],
-                "status": status,
+                "contracts": str(plan["order_contracts"]),
+                "stop_price": str(plan["stop"]),
+                "status": status, **extra,
             })
         except ManualEvidenceError as error:
             report.events.append("manual:reserve:" + str(error))
+            await self._notify("manual_reconciled", **{
+                "signal_id": plan["signal_id"], "symbol": plan["symbol"],
+                "status": "RESERVE_FAILED:" + str(error),
+            })
         except Exception:
             report.events.append("manual:reserve:unavailable")
+            await self._notify("manual_reconciled", **{
+                "signal_id": plan["signal_id"], "symbol": plan["symbol"],
+                "status": "RESERVE_FAILED:unavailable",
+            })
 
     async def _adopt_manual_entries(
         self, report: V40AppCycleReport, positions: list[dict[str, Any]],
@@ -1329,6 +1497,9 @@ class V40PortfolioApplication:
             await self._notify("manual_reconciled", **{
                 "signal_id": item.get("signal_id"), "symbol": item.get("symbol"),
                 "position_id": item.get("position_id"), "status": item.get("result"),
+                "contracts": str(item.get("contracts")) if item.get("contracts") is not None else None,
+                "stop_price": str(item.get("stop_price")) if item.get("stop_price") is not None else None,
+                "reservation_expires_at_s": item.get("reservation_expires_at_s"),
             })
         return results
 
@@ -1382,51 +1553,52 @@ class V40PortfolioApplication:
                     latest_fill_ms=int(self.clock_s()) * 1000,
                 )
                 report.events.append("manual:" + status)
+                extra: dict[str, Any] = {}
+                if venue_position is not None:
+                    extra["venue_hold_contracts"] = str(venue_position.get("holdVol"))
+                if status.startswith("EXTERNAL_"):
+                    try:  # Reporting-only read of the journaled exit children.
+                        async with self.executor.pool.acquire() as conn:
+                            closed = await conn.fetchval(
+                                "SELECT COALESCE(sum(filled_contracts),0) FROM "
+                                "public.t100_v40_child_orders WHERE logical_id=$1 "
+                                "AND purpose='EXIT'", row["logical_id"],
+                            )
+                        extra["journaled_exit_contracts"] = str(closed)
+                    except Exception:
+                        pass
                 await self._notify("manual_reconciled", **{
                     "signal_id": row["signal_id"], "symbol": row["symbol"],
-                    "position_id": row["position_id"], "status": status,
+                    "position_id": row["position_id"], "status": status, **extra,
                 })
             except ManualEvidenceError as error:
                 # No unjournaled fill, native close already journaled, or an
                 # unverifiable stop history: the existing journal is unchanged.
                 report.events.append("manual:exit_unverified:" + str(error))
+                await self._notify("manual_reconciled", **{
+                    "signal_id": row["signal_id"], "symbol": row["symbol"],
+                    "position_id": row["position_id"],
+                    "status": "exit_unverified:" + str(error),
+                })
             except Exception:
                 report.events.append("manual:exit_unavailable")
+                await self._notify("manual_reconciled", **{
+                    "signal_id": row["signal_id"], "symbol": row["symbol"],
+                    "position_id": row["position_id"],
+                    "status": "exit_unverified:MANUAL_EXIT_RECONCILIATION_UNAVAILABLE",
+                })
 
 
 def portfolio_notice(kind: str, payload: dict[str, Any]):
-    """Discord notice for significant lifecycle events (existing transport)."""
-    from app.t100_live_ops_notifier import OpsNotice
-    from app.t100_v40_notification_routing import private_fields, private_title, portfolio_route
+    """Rich private embed for significant lifecycle events (existing transport).
 
-    route = portfolio_route(kind, payload)
-    severity = (
-        "success" if kind == "read_recovered" or kind.endswith(("OPEN_PROTECTED", "SLOT_RELEASED"))
-        else "error" if route == "errors"
-        else "warning" if kind in ("trim_required", "signal_skipped")
-        else "info"
-    )
-    safe = private_fields(payload)
-    if kind == "entry_plan_observed":
-        sid = safe.get("signal_id", "unknown")
-        classification = safe.get("status", "NOT_AUTHORIZED_OR_UNVERIFIED")
-        return OpsNotice(
-            key=f"v40-entry-plan-{sid}-{classification.lower()}".replace("_", "-"),
-            title="Portfolio entry plan | " + safe.get("symbol", "unknown"),
-            description=("Recorded strategy plan, not an instruction to place an order. "
-                         "Do not duplicate or replace an uncertain order. Manual adoption "
-                         "requires a durably reserved zero-fill attempt and independently "
-                         "verified venue evidence. Actual margin and execution price may differ."),
-            severity="info" if classification == "PROTECTED_ENTRY_VERIFIED" else "warning",
-            fields=tuple({"name": k.replace("_", " ").title(), "value": v, "inline": True}
-                         for k, v in safe.items()),
-        )
-    return OpsNotice(
-        key=f"v40-app-{kind.lower()}"[:120].replace("_", "-"),
-        title=private_title(kind),
-        description=", ".join(f"{k}={v}" for k, v in sorted(safe.items()))[:900] or private_title(kind),
-        severity=severity,
-    )
+    Every reported value comes from the strategy plan, order payload, reconciled
+    venue evidence, ledger row or final accounting record already produced by
+    the execution cycle; nothing is recalculated here and a failure to render
+    can never change a trading outcome.
+    """
+    from app.t100_v40_trader_embeds import build_notice
+    return build_notice(kind, payload)
 
 
 INTERVAL_SECONDS = 15
@@ -1642,6 +1814,10 @@ async def run_application_monitor(
                         payload = dict(report.observed_entry_plan)
                         # Send private fixed fields; do not dump lists or raw venue data.
                         payload["child_contracts"] = ":".join(payload["child_contracts"])
+                        # Reconciled entry fill facts captured during the entry
+                        # step itself; never a fresh calculation or venue call.
+                        # The classification must win over the raw outcome code.
+                        payload.update(report.entry_outcome)
                         payload["status"] = classification
                         await notify("entry_plan_observed", payload)
                 for item in report.unowned_inventory:
