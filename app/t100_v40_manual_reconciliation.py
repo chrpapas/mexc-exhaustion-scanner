@@ -201,8 +201,14 @@ async def adopt_matching_entries(
                                                           now_s=now_s)
         except ManualEvidenceError as error:
             results.append({"signal_id": reservation["signal_id"], "symbol": symbol,
-                            "position_id": pid, "result": "UNVERIFIED_" + str(error)})
+                            "position_id": pid, "result": "UNVERIFIED_" + str(error),
+                            "contracts": str(reservation["contracts"]),
+                            "stop_price": str(reservation["stop_price"]),
+                            "reservation_expires_at_s": int(reservation["expiry_s"])})
             continue
         results.append({"signal_id": reservation["signal_id"], "symbol": symbol,
-                        "position_id": pid, "result": status})
+                        "position_id": pid, "result": status,
+                        "contracts": str(reservation["contracts"]),
+                        "stop_price": str(reservation["stop_price"]),
+                        "reservation_expires_at_s": int(reservation["expiry_s"])})
     return results

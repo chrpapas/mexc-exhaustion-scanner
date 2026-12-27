@@ -561,7 +561,11 @@ async def test_monitor_halt_notice_reaches_mocked_discord_transport(monkeypatch)
     assert len(delivered) == 1
     notice = delivered[0][1]
     assert notice.severity == "error"
-    assert "status=V40_APP_TEST_HALT_DELIVERY" in notice.description
+    # Labelled embed format: the halt code appears as a named field, never a
+    # raw comma-separated status dump.
+    field_values = {f["name"]: f["value"] for f in notice.fields}
+    assert "V40_APP_TEST_HALT_DELIVERY" in field_values.get("Code", "")
+    assert "Halt code:" in notice.description
 
 
 @pytest.mark.asyncio

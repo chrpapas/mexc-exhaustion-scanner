@@ -80,6 +80,15 @@ def portfolio_route(kind: str, payload: Mapping[str, Any]) -> str:
             or any(part in kind.upper() for part in
                    ("REVIEW", "HALT", "UNKNOWN", "UNVERIFIED", "FAILED", "MISMATCH"))):
         return "errors"
+    # Manual intervention outcomes carry their exact status in the payload:
+    # verified reservations/adoptions/journaled closes stay in the trader
+    # channel; anything unverified or failed needs operational attention.
+    if kind == "manual_reconciled":
+        status = str(payload.get("status", ""))
+        if status.startswith("UNVERIFIED_") or status.startswith("exit_unverified:"):
+            return "errors"
+        if any(part in status.upper() for part in ("FAILED", "MISMATCH", "HALT")):
+            return "errors"
     return "trader"
 
 
@@ -121,7 +130,16 @@ def private_fields(payload: Mapping[str, Any]) -> dict[str, str]:
                "coverage", "previous_stop", "direction", "margin_mode", "leverage",
                "reference_price", "order_contracts", "contract_size", "estimated_initial_margin",
                "child_count", "child_contracts", "slots_in_use", "slots_after_entry",
-               "observed_at_s", "observed_stop_count"}
+               "observed_at_s", "observed_stop_count", "avg_fill_price",
+               "entry_contracts", "entry_price", "closed_contracts", "close_avg_price",
+               "realised_usdt", "fees_usdt", "funding_usdt", "funding_records",
+               "closed_at_ms", "duration_s", "original_contracts",
+               "intended_close_contracts", "remaining_contracts", "venue_hold_contracts",
+               "journaled_exit_contracts", "protected_contracts", "best_profit_pct",
+               "verified_stop", "reservation_status", "reservation_expires_at_s",
+               "contracts", "stop_price", "children_posted",
+               "order_post_may_have_occurred", "account_equity_usdt",
+               "position_value_usdt", "net_return_on_margin", "initial_margin_usdt"}
     output = {}
     for key, raw in payload.items():
         if key not in allowed:
