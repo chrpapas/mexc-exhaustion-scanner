@@ -1065,9 +1065,12 @@ def main()->int:
         )),sort_keys=True))
         return 0
     try:
-        state=asyncio.run(run(
-            dict(os.environ),max_cycles=1 if args.once else None,
-        ))
+        env=dict(os.environ)
+        if env.get("T100_V40_ORDER_HISTORY_SHAPE_DIAGNOSTIC_ONCE")=="true" and not args.once:
+            from app.t100_v40_order_history_shape_diagnostic import run_with_diagnostic
+            state=asyncio.run(run_with_diagnostic(run(env),env))
+        else:
+            state=asyncio.run(run(env,max_cycles=1 if args.once else None))
     except (V40DurableGuardianHalted,V40CanaryGuardianHalted) as error:
         print(json.dumps(asdict(V40DurableGuardianStatus(
             _redacted_startup_status(error)
