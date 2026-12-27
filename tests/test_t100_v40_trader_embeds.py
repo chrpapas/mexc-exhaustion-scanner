@@ -418,3 +418,4 @@ async def test_sample_embed_drill_never_raises_without_webhooks():
     results = await send_sample_embeds({})
     assert len(results) == 7
     assert all("not_delivered" in r for r in results)
+
