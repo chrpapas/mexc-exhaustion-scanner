@@ -37,11 +37,11 @@ async def test_manual_entry_and_close_project_to_existing_ledger(world):
     evidence_store=PostgresManualEvidenceStore(pool)
     plan=dict(signal_id=41,symbol="ALPHA_USDT",direction="SHORT",margin_mode="CROSS",
               leverage=3,order_contracts="5",stop="175",observed_at_s=now)
-    assert await lifecycle.reserve_zero_fill(lease=lease,plan=plan,price_tick=D(".01"))=="RESERVED_ZERO_FILL"
+    assert await lifecycle.reserve_zero_fill(lease=lease,plan=plan,price_tick=D(".01"),now_s=now)=="RESERVED_ZERO_FILL"
     e=assess(fill_sets=(fills(ts=ts),),earliest_fill_ms=ts,latest_fill_ms=ts+1000)
     await evidence_store.persist(e)
-    assert await lifecycle.adopt_reserved_entry(lease=lease,evidence=e)=="ADOPTED_PROTECTED"
-    assert await lifecycle.adopt_reserved_entry(lease=lease,evidence=e)=="ALREADY_ADOPTED"
+    assert await lifecycle.adopt_reserved_entry(lease=lease,evidence=e,now_s=now)=="ADOPTED_PROTECTED"
+    assert await lifecycle.adopt_reserved_entry(lease=lease,evidence=e,now_s=now)=="ALREADY_ADOPTED"
     assert await app.executor.open_slots_in_use()==1
     row=await app.executor.load("v40l41")
     assert row["state"]=="OPEN" and row["filled_contracts"]==5
@@ -76,4 +76,4 @@ async def test_manual_entry_and_close_project_to_existing_ledger(world):
     assert not venue.posts
     await leases.release(lease)
     with pytest.raises(ManualEvidenceError,match="LEASE_STALE"):
-        await lifecycle.adopt_reserved_entry(lease=lease,evidence=e)
+        await lifecycle.adopt_reserved_entry(lease=lease,evidence=e,now_s=now)

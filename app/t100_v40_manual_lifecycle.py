@@ -86,26 +86,31 @@ class PostgresManualLifecycle:
                 fs.order_id,evidence.signal_id,evidence.position_id,fs.fill_digest_sha256)
             _require(match == 1, "MANUAL_ORDER_EVIDENCE_NOT_STAGED")
 
-    async def _capacity(self, conn: Any, *, signal_id: int) -> None:
+    async def _capacity(self, conn: Any, *, signal_id: int, now_s: int) -> None:
         count = await conn.fetchval(
             "SELECT count(*) FROM public.t100_v40_logical_positions WHERE state<>'CLOSED'")
         reserved = await conn.fetchval(
             "SELECT count(*) FROM public.t100_v40_manual_reservations "
-            "WHERE consumed_at IS NULL AND expires_at>clock_timestamp() AND signal_id<>$1",
-            signal_id)
+            "WHERE consumed_at IS NULL AND expires_at>to_timestamp($2::double precision) "
+            "AND signal_id<>$1",
+            signal_id, now_s)
         _require(count + reserved < 4, "MANUAL_NO_PORTFOLIO_SLOT")
 
     async def reserve_zero_fill(self, *, lease: LeaderLease, plan: dict,
-                                price_tick: D) -> str:
+                                price_tick: D, now_s: int) -> str:
         """Reserve only a durably reconciled zero-fill attempt, never UNKNOWN.
 
         Expiry is the end of the original admission bar. A later manual fill
-        cannot be represented as the same frozen admission.
+        cannot be represented as the same frozen admission. ``now_s`` is the
+        application clock: the reservation's bar is an application-clock
+        concept, so its liveness is never judged against the database clock
+        (app/DB skew must not resurrect or expire a reservation mid-cycle).
         """
         sid = plan["signal_id"]
         observed = plan["observed_at_s"]
         _require(type(sid) is int and sid > 0 and type(observed) is int
-                 and observed > 0 and plan.get("direction") == "SHORT"
+                 and observed > 0 and type(now_s) is int and now_s > 0
+                 and plan.get("direction") == "SHORT"
                  and plan.get("margin_mode") == "CROSS"
                  and type(plan.get("leverage")) is int and 1 <= plan["leverage"] <= 125
                  and price_tick.is_finite() and price_tick > 0,
@@ -127,9 +132,11 @@ class PostgresManualLifecycle:
                                  and c["filled_contracts"]==0 and c["exchange_order_id"]
                                  for c in children),
                          "MANUAL_AUTOMATED_ZERO_FILL_UNPROVEN")
-                _require(await conn.fetchval("SELECT to_timestamp($1::double precision)>clock_timestamp()",expires),
+                _require(await conn.fetchval(
+                             "SELECT to_timestamp($1::double precision)"
+                             ">to_timestamp($2::double precision)",expires,now_s),
                          "MANUAL_RESERVATION_EXPIRED")
-                await self._capacity(conn,signal_id=sid)
+                await self._capacity(conn,signal_id=sid,now_s=now_s)
                 vals=(sid,row["symbol"],row["planned_contracts"],row["native_stop_price"],
                       plan["leverage"],price_tick,observed,expires)
                 await conn.execute(
@@ -167,8 +174,14 @@ class PostgresManualLifecycle:
             fs.order_id,fs.average_price,fee,bar)
 
     async def adopt_reserved_entry(self, *, lease: LeaderLease,
-                                   evidence: ManualPositionEvidence) -> str:
-        """Project an already-filled, protected replacement into the normal ledger."""
+                                   evidence: ManualPositionEvidence,
+                                   now_s: int) -> str:
+        """Project an already-filled, protected replacement into the normal ledger.
+
+        ``now_s`` is the application clock (single source for reservation
+        liveness; see ``reserve_zero_fill``).
+        """
+        _require(type(now_s) is int and now_s > 0, "MANUAL_RESERVATION_PLAN_INVALID")
         async with self.pool.acquire() as conn:
             async with conn.transaction():
                 await self._lock(conn,lease)
@@ -195,9 +208,11 @@ class PostgresManualLifecycle:
                          and evidence.last_fill_ms<reservation["expiry_s"]*1000,
                          "MANUAL_ADOPTION_PLAN_MISMATCH")
                 _require(await conn.fetchval(
-                    "SELECT expires_at>clock_timestamp() FROM public.t100_v40_manual_reservations "
-                    "WHERE signal_id=$1",evidence.signal_id),"MANUAL_RESERVATION_EXPIRED")
-                await self._capacity(conn,signal_id=evidence.signal_id)
+                    "SELECT expires_at>to_timestamp($2::double precision) "
+                    "FROM public.t100_v40_manual_reservations "
+                    "WHERE signal_id=$1",evidence.signal_id,now_s),
+                    "MANUAL_RESERVATION_EXPIRED")
+                await self._capacity(conn,signal_id=evidence.signal_id,now_s=now_s)
                 _require(await conn.fetchval(
                     "SELECT 1 FROM public.t100_v40_logical_positions WHERE position_id=$1",
                     evidence.position_id) is None,"MANUAL_POSITION_ID_ALREADY_OWNED")

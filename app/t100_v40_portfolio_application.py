@@ -1033,13 +1033,16 @@ class V40PortfolioApplication:
             # Flag-gated: an open manual zero-fill reservation occupies a slot
             # for admission, matching the lifecycle capacity check. A reserved
             # signal therefore blocks a frozen capacity decision exactly like a
-            # live logical position does.
+            # live logical position does. Liveness follows the application
+            # clock, the same source the reservation's bar is defined in.
             reserved_slots = 0
             if self._manual_reconciliation_enabled():
                 async with self.executor.pool.acquire() as conn:
                     reserved_slots = await conn.fetchval(
                         "SELECT count(*) FROM public.t100_v40_manual_reservations "
-                        "WHERE consumed_at IS NULL AND expires_at > clock_timestamp()",
+                        "WHERE consumed_at IS NULL AND expires_at > "
+                        "to_timestamp($1::double precision)",
+                        int(self.clock_s()),
                     )
             full = report.slots_in_use + reserved_slots >= MAX_POSITIONS
             for c in undecided:

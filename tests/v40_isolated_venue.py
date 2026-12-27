@@ -176,11 +176,14 @@ class IsolatedMexcVenue:
         self._faults: list[tuple[str, str]] = []
         self._ids = itertools.count(1000)
         self._clock_offset_ms = 0
+        self.frozen_ms: int | None = None
 
     # ------------------------------------------------------------------
     # Test controls (never reachable over HTTP)
     # ------------------------------------------------------------------
     def now_ms(self) -> int:
+        if self.frozen_ms is not None:
+            return self.frozen_ms
         return int(time.time() * 1000) + self._clock_offset_ms
 
     def list_contract(self, contract: Contract, *, price: str | D,

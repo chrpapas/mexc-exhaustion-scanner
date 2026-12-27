@@ -29,14 +29,15 @@ def enabled(env: Any) -> bool:
     return bool(env) and env.get(FLAG) == "true"
 
 
-async def _open_reservations(pool: Any) -> list[dict[str, Any]]:
+async def _open_reservations(pool: Any, *, now_s: int) -> list[dict[str, Any]]:
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT signal_id, symbol, contracts, stop_price, leverage, price_tick, "
             "observed_at_s, extract(epoch from expires_at)::bigint AS expiry_s "
             "FROM public.t100_v40_manual_reservations "
-            "WHERE consumed_at IS NULL AND expires_at > clock_timestamp() "
+            "WHERE consumed_at IS NULL AND expires_at > to_timestamp($1::double precision) "
             "ORDER BY signal_id",
+            now_s,
         )
     return [dict(r) for r in rows]
 
@@ -70,6 +71,7 @@ async def reserve_zero_fill(app: Any, plan: dict[str, Any], price_tick: D) -> st
     """
     return await PostgresManualLifecycle(app.executor.pool).reserve_zero_fill(
         lease=app.lease, plan=plan, price_tick=price_tick,
+        now_s=int(app.clock_s()),
     )
 
 
@@ -174,7 +176,8 @@ async def adopt_matching_entries(
     lifecycle = PostgresManualLifecycle(app.executor.pool)
     evidence_store = PostgresManualEvidenceStore(app.executor.pool)
     results: list[dict[str, Any]] = []
-    for reservation in await _open_reservations(app.executor.pool):
+    now_s = int(app.clock_s())
+    for reservation in await _open_reservations(app.executor.pool, now_s=now_s):
         position = match_unowned_position(reservation, positions,
                                           owned_position_ids=owned_position_ids)
         if position is None:
@@ -194,7 +197,8 @@ async def adopt_matching_entries(
             )
             await evidence_store.persist(evidence)
             status = await lifecycle.adopt_reserved_entry(lease=app.lease,
-                                                          evidence=evidence)
+                                                          evidence=evidence,
+                                                          now_s=now_s)
         except ManualEvidenceError as error:
             results.append({"signal_id": reservation["signal_id"], "symbol": symbol,
                             "position_id": pid, "result": "UNVERIFIED_" + str(error)})

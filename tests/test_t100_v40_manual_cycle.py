@@ -29,13 +29,26 @@ from tests.test_t100_v40_portfolio_application import (
 BAR = 1800
 
 
-def align_clock(clock) -> int:
+def align_clock(clock, venue) -> int:
     """Freeze the application clock 30s into the current real Min30 bar and
-    return the signal offset (seconds from the frozen fixture time T)."""
+    return the signal offset (seconds from the frozen fixture time T).
+
+    The venue clock is frozen in lockstep with the application clock, so every
+    venue fill/stop timestamp lives in the same frozen bar space. Without this,
+    a test that happens to start at a real bar edge would see venue timestamps
+    outside the reservation's admission bar and fail spuriously.
+    """
     real = int(time.time())
     bar_open = (real // BAR) * BAR
     clock["now"] = bar_open + 30
+    venue.frozen_ms = clock["now"] * 1000
     return int(clock["now"]) - 30 - int(T.timestamp())
+
+
+def advance(clock, venue, seconds: int) -> None:
+    """Advance the frozen application and venue clocks together."""
+    clock["now"] += seconds
+    venue.frozen_ms += seconds * 1000
 
 
 async def manual_open(venue, symbol, volumes, *, stop_price="175", price="100"):
@@ -74,10 +87,41 @@ async def manual_cancel_stop(venue, symbol, vol):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bar_pos_s", [0, 1790])
+async def test_adoption_is_independent_of_real_bar_position(world, monkeypatch, bar_pos_s):
+    """Regression: the cycle must adopt a manual fill at ANY real bar position.
+
+    This is the CI bar-boundary flake encoded as a deterministic test: with the
+    application clock frozen 30s into the bar and the venue clock frozen in
+    lockstep, the reservation liveness and the fill census must never depend on
+    where in the real 30-minute bar the test happens to run.
+    """
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    real = int(time.time())
+    bar_open = (real // BAR) * BAR
+    monkeypatch.setattr(time, "time", lambda: float(bar_open + bar_pos_s))
+    offset_s = align_clock(clock, venue)
+    await add_stage2(conn, 41, "ALPHA_USDT", offset_s=offset_s)
+    app = build(issue_test_permit, manual=True)
+
+    venue.price_protection = D(0)
+    report = await app.run_cycle()
+    assert report.status == "V40_APP_ENTRY_NOT_FILLED", report.events
+    venue.price_protection = D("0.05")
+
+    await manual_open(venue, "ALPHA_USDT", [17, 17, 16])
+    report = await app.run_cycle()
+    assert "manual:ADOPTED_PROTECTED" in report.events, report.events
+    row = await app.executor.load("v40l41")
+    assert row["state"] == "OPEN" and row["filled_contracts"] == 50
+
+
+@pytest.mark.asyncio
 async def test_zero_fill_reservation_adoption_and_manual_close_full_cycle(world, monkeypatch):
     venue, build, clock, conn, notices = world
     certify_in_test_only(monkeypatch)
-    offset_s = align_clock(clock)
+    offset_s = align_clock(clock, venue)
     await add_stage2(conn, 41, "ALPHA_USDT", offset_s=offset_s)
     app = build(issue_test_permit, manual=True)
 
@@ -122,8 +166,9 @@ async def test_zero_fill_reservation_adoption_and_manual_close_full_cycle(world,
 
     # 5. The operator manually closes the whole position.
     pid = row["position_id"]
-    await manual_close(venue, "ALPHA_USDT", pid, 50)
-    clock["now"] = int(time.time()) + 5       # keep the app clock past the fill
+    advance(clock, venue, 5)                   # advance before the fill: with a
+    await manual_close(venue, "ALPHA_USDT", pid, 50)  # frozen venue clock the
+    # close must land in a later second than the entry fills.
 
     # 6. The next cycle journals the verified external close and releases the
     #    slot; the venue history provides the final accounting.
@@ -152,7 +197,7 @@ async def test_zero_fill_reservation_adoption_and_manual_close_full_cycle(world,
 async def test_native_stop_close_is_never_journaled_as_manual(world, monkeypatch):
     venue, build, clock, conn, notices = world
     certify_in_test_only(monkeypatch)
-    offset_s = align_clock(clock)
+    offset_s = align_clock(clock, venue)
     await add_stage2(conn, 41, "ALPHA_USDT", offset_s=offset_s)
     app = build(issue_test_permit, manual=True)
 
@@ -163,7 +208,7 @@ async def test_native_stop_close_is_never_journaled_as_manual(world, monkeypatch
     pid = row["position_id"]
 
     # The venue's native stop triggers: the close order belongs to the stop.
-    clock["now"] = int(time.time()) + 5
+    advance(clock, venue, 5)
     venue.move_price("ALPHA_USDT", "176")
     assert all(s["state"] == 3 or s["state"] == 4 for s in venue.stops.values())
 
@@ -187,7 +232,7 @@ async def test_native_stop_close_is_never_journaled_as_manual(world, monkeypatch
 async def test_partial_manual_close_preserves_trailing_state(world, monkeypatch):
     venue, build, clock, conn, notices = world
     certify_in_test_only(monkeypatch)
-    offset_s = align_clock(clock)
+    offset_s = align_clock(clock, venue)
     await add_stage2(conn, 41, "ALPHA_USDT", offset_s=offset_s)
     app = build(issue_test_permit, manual=True)
 
@@ -197,7 +242,7 @@ async def test_partial_manual_close_preserves_trailing_state(world, monkeypatch)
     pid = row["position_id"]
 
     # One completed bar arms the trailing state and tightens the native stop.
-    clock["now"] = int(time.time()) + 3600 + 30
+    advance(clock, venue, 3600 + 30)
     await add_bar(conn, "ALPHA_USDT", 1, open_=99, high=100, low=85, close=85.1,
                   offset_s=offset_s)
     venue.move_price("ALPHA_USDT", "85.1")
@@ -207,7 +252,7 @@ async def test_partial_manual_close_preserves_trailing_state(world, monkeypatch)
     assert row["best_profit_pct"] > 0
 
     # The operator manually reduces the position and cancels the matching stop.
-    clock["now"] = int(time.time()) + 5
+    advance(clock, venue, 5)
     await manual_close(venue, "ALPHA_USDT", pid, 16, price="85")
     await manual_cancel_stop(venue, "ALPHA_USDT", 16)
 
@@ -234,7 +279,7 @@ async def test_partial_manual_close_preserves_trailing_state(world, monkeypatch)
 async def test_reservation_occupies_a_portfolio_slot(world, monkeypatch):
     venue, build, clock, conn, notices = world
     certify_in_test_only(monkeypatch)
-    offset_s = align_clock(clock)
+    offset_s = align_clock(clock, venue)
     for signal_id, symbol in zip(range(41, 44), ("ALPHA_USDT", "BRAVO_USDT", "CHARLIE_USDT")):
         await add_stage2(conn, signal_id, symbol, offset_s=offset_s)
     await add_stage2(conn, 44, "DELTA_USDT", offset_s=offset_s)
@@ -250,10 +295,11 @@ async def test_reservation_occupies_a_portfolio_slot(world, monkeypatch):
     venue.price_protection = D("0.05")
     assert await conn.fetchval(
         "SELECT count(*) FROM public.t100_v40_manual_reservations "
-        "WHERE consumed_at IS NULL AND expires_at > clock_timestamp()") == 1
+        "WHERE consumed_at IS NULL AND expires_at > "
+        "to_timestamp($1::double precision)", clock["now"]) == 1
 
     # A fifth signal is capacity-rejected: 3 open + 1 reservation = 4 slots.
-    clock["now"] = int(time.time()) + 5
+    advance(clock, venue, 5)
     await add_stage2(conn, 45, "ECHO_USDT", offset_s=offset_s)
     report = await app.run_cycle()
     assert report.status == "V40_APP_FOUR_SLOTS_OCCUPIED", report.events
@@ -261,13 +307,13 @@ async def test_reservation_occupies_a_portfolio_slot(world, monkeypatch):
 
     # After the manual position is adopted and closed, the slot frees again.
     await manual_open(venue, "DELTA_USDT", [17, 17, 16])
-    clock["now"] = int(time.time()) + 5
+    advance(clock, venue, 5)
     report = await app.run_cycle()
     assert "manual:ADOPTED_PROTECTED" in report.events, report.events
     assert await app.executor.open_slots_in_use() == 4
     delta = await app.executor.load("v40l44")
     await manual_close(venue, "DELTA_USDT", delta["position_id"], 50)
-    clock["now"] = int(time.time()) + 5
+    advance(clock, venue, 5)
     report = await app.run_cycle()
     assert "manual:EXTERNAL_FULL_CLOSE_JOURNALED" in report.events, report.events
     assert await app.executor.open_slots_in_use() == 3
@@ -277,7 +323,7 @@ async def test_reservation_occupies_a_portfolio_slot(world, monkeypatch):
 async def test_mixed_manual_and_automated_positions(world, monkeypatch):
     venue, build, clock, conn, notices = world
     certify_in_test_only(monkeypatch)
-    offset_s = align_clock(clock)
+    offset_s = align_clock(clock, venue)
     await add_stage2(conn, 41, "ALPHA_USDT", offset_s=offset_s)
     await add_stage2(conn, 42, "BRAVO_USDT", offset_s=offset_s)
     app = build(issue_test_permit, manual=True)
@@ -292,7 +338,7 @@ async def test_mixed_manual_and_automated_positions(world, monkeypatch):
 
     # The operator opens the manual replacement for 41; the cycle adopts it.
     await manual_open(venue, "ALPHA_USDT", [17, 17, 16])
-    clock["now"] = int(time.time()) + 5
+    advance(clock, venue, 5)
     report = await app.run_cycle()
     assert "manual:ADOPTED_PROTECTED" in report.events, report.events
 
