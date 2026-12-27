@@ -1,0 +1,40 @@
+# One-shot V40 schema migration runner (Blueprint).
+#
+# Deploys the operator-run schema reconciliation CLI against the production
+# mexc_exhaustion database using Render-managed credentials (fromDatabase).
+# It applies any ABSENT migrations from the pinned expected catalog
+# (deploy/v40_schema_expected_catalog.json) and then verifies the full catalog.
+# The apply path is idempotent: recorded/applied steps are never replayed, and
+# a PARTIAL/DRIFT state halts instead of repairing populated tables.
+#
+# Operating procedure:
+#   1. This service exists only to run migrations. Keep it SUSPENDED normally.
+#   2. To apply pending migrations: resume the service and trigger a deploy of
+#      the reviewed release-branch commit.
+#   3. Require V40_MIGRATIONS_VERIFIED in the deploy logs, then suspend again.
+#   4. Never keep this worker running as a long-lived process; it sleeps only
+#      to avoid a Render restart loop after a successful run.
+services:
+  - type: worker
+    name: v40-schema-migration-runner
+    runtime: python
+    plan: starter
+    region: frankfurt
+    repo: https://github.com/chrpapas/mexc-exhaustion-scanner.git
+    branch: release/v40-portfolio-baseline-20261214
+    autoDeployTrigger: off
+    buildCommand: pip install .
+    startCommand: >-
+      python -m app.t100_v40_schema_reconciliation --apply
+      --confirm "RECONCILE V40 SCHEMA AND GRANTS"
+      && python -m app.t100_v40_schema_reconciliation --verify
+      && echo V40_MIGRATIONS_VERIFIED
+      && exec sleep 86400
+    maxShutdownDelaySeconds: 30
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.11"
+      - key: T100_V40_SCHEMA_OWNER_DSN
+        fromDatabase:
+          name: mexc-exhaustion-db
+          property: connectionString
