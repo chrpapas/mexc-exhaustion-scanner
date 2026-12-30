@@ -84,6 +84,61 @@ class V40DurableGuardianStatus:
     current_health_verified: bool=False
 
 
+def guardian_incident_notice(code: str, severity: str, *, current_policy: bool) -> OpsNotice:
+    """Render a durable observation without changing its audit severity or authority."""
+    from app.t100_v40_guardian_current_health import (
+        CURRENT_FLAT, CURRENT_LOGICAL, CURRENT_OWNED, CURRENT_FENCED,
+    )
+
+    title = "V40 DEDICATED ACCOUNT GUARDIAN"
+    if severity == "critical":
+        description = (
+            " — critical account incident. "
+            "Entries blocked until current account and inventory are verified."
+            if current_policy else
+            " — durable critical account incident. "
+            "Block entries and inspect MEXC manually."
+        )
+    elif current_policy and code in CURRENT_STATES and code != RECHECK:
+        details = {
+            CURRENT_FLAT: "Account health verified; account was flat at observation.",
+            CURRENT_LOGICAL: "Account health and managed position lifecycle verified.",
+            CURRENT_OWNED: "Account health and owned position protection verified.",
+            CURRENT_FENCED: "Account health verified; a fenced pending entry was observed.",
+        }
+        title = "MEXC ACCOUNT MONITORING RECOVERED"
+        description = (
+            " — " + details[code] +
+            " Persistent historical latch is not enforced under current-health policy. "
+            "This is a Guardian observation, not an entry authorization."
+        )
+        severity = "success"
+    elif current_policy and code == RECHECK:
+        title = "MEXC ACCOUNT HEALTH RECHECK"
+        description = (
+            " — Collecting fresh consecutive account observations. "
+            "Recovery verification is pending; this is not a permanent latch."
+        )
+    elif current_policy and code == "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID":
+        title = "MEXC ACCOUNT MONITORING DEGRADED"
+        description = (
+            " — Account read or verification failed at observation. "
+            "Guardian will recheck current health. This notice does not establish "
+            "whether a trader entry was attempted or rejected."
+        )
+    elif current_policy:
+        description = " — Guardian account warning at observation; current health must be rechecked."
+    else:
+        description = (
+            " — durable account guard warning. "
+            "Entries remain blocked until fresh healthy observations."
+        )
+    return OpsNotice(
+        key="v40-canary-" + code, title=title,
+        description=code + description, severity=severity,
+    )
+
+
 class V40DurableGuardianHalted(RuntimeError):
     pass
 
@@ -865,21 +920,9 @@ async def run(
                     await outbox.mark_attempt(pending.seq)
                     try:
                         sent=await asyncio.wait_for(
-                            notifier.send(OpsNotice(
-                                key="v40-canary-"+pending.code,
-                                title="V40 DEDICATED ACCOUNT GUARDIAN",
-                                description=(
-                                    pending.code+
-                                    ((" — critical account incident. "
-                                      "Entries blocked until current account and inventory are verified."
-                                      if current_policy else
-                                      " — durable critical account incident. "
-                                      "Block entries and inspect MEXC manually.")
-                                     if pending.severity=="critical" else
-                                     " — durable account guard warning. "
-                                     "Entries remain blocked until fresh healthy observations.")
-                                ),
-                                severity=pending.severity,
+                            notifier.send(guardian_incident_notice(
+                                pending.code, pending.severity,
+                                current_policy=current_policy,
                             ),force=True),
                             timeout=8,
                         )
