@@ -950,6 +950,7 @@ def test_reviewed_uid_read_outage_recovers_without_erasing_critical_history(
     db = FakeConnection()
     db.latch = prior_latch
     logs = []
+    notifier = FakeNotifier(HOOK)
     good = replace(owned_cross() if protected else flat(), account_uid_bound=True,
                    ledger_provenance_verified=True)
     degraded = replace(good, account_uid_bound=False, account_uid_read_transient=True)
@@ -973,7 +974,7 @@ def test_reviewed_uid_read_outage_recovers_without_erasing_critical_history(
             T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED="true"),
         connect=connect, observe=observe, pause=pause, max_cycles=5,
         emit=logs.append,
-        notifier_factory=lambda *_args, **_kwargs: FakeNotifier(HOOK),
+        notifier_factory=lambda *_args, **_kwargs: notifier,
     ))
     reports = [json.loads(line) for line in logs[1:]]
     assert [r["critical_latched"] for r in reports] == [prior_latch]*5
@@ -988,6 +989,12 @@ def test_reviewed_uid_read_outage_recovers_without_erasing_critical_history(
     assert result.critical_latched is prior_latch
     assert result.mexc_posts == 0
     assert all(event["severity"] == "warning" for event in db.events)
+
+    recovery = [item for item in notifier.sent if item[1] == "MEXC ACCOUNT MONITORING RECOVERED"]
+    assert recovery and all(item[3] == "success" for item in recovery)
+    assert all("Entries remain blocked" not in item[2] for item in recovery)
+    assert any(item[1] == "MEXC ACCOUNT HEALTH RECHECK" for item in notifier.sent)
+    assert any(item[1] == "MEXC ACCOUNT MONITORING DEGRADED" for item in notifier.sent)
 
 
 def test_transient_uid_cannot_mask_independent_unowned_exposure():
@@ -1014,3 +1021,38 @@ def test_current_health_confirmation_resets_on_any_unhealthy_observation_and_tim
     assert c.observe(raw, healthy=True, now=53) == CURRENT_FLAT
     c.reset()
     assert c.observe(raw, healthy=True, now=54) == RECHECK
+
+
+@pytest.mark.parametrize("code", [
+    "OBSERVER_V40_CURRENT_HEALTH_FLAT_VERIFIED",
+    "OBSERVER_V40_CURRENT_HEALTH_LOGICAL_VERIFIED",
+    "OBSERVER_V40_CURRENT_HEALTH_OWNED_PROTECTED_VERIFIED",
+    "OBSERVER_V40_CURRENT_HEALTH_FENCED_FLAT_VERIFIED",
+])
+def test_guardian_current_health_recovery_is_green_not_a_block_warning(code):
+    notice = m.guardian_incident_notice(code, "warning", current_policy=True)
+    assert notice.severity == "success"
+    assert notice.title == "MEXC ACCOUNT MONITORING RECOVERED"
+    assert notice.key == "v40-canary-" + code
+    assert "not an entry authorization" in notice.description
+    assert "Entries remain blocked" not in notice.description
+    assert "not enforced" in notice.description
+    critical = m.guardian_incident_notice(code, "critical", current_policy=True)
+    assert critical.severity == "critical"
+
+
+def test_guardian_recheck_degraded_and_legacy_notification_semantics():
+    recheck = m.guardian_incident_notice(
+        "OBSERVER_V40_CURRENT_HEALTH_RECHECK_REQUIRED", "warning", current_policy=True,
+    )
+    assert recheck.severity == "warning"
+    assert "not a permanent latch" in recheck.description
+    degraded = m.guardian_incident_notice(
+        "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID", "warning", current_policy=True,
+    )
+    assert degraded.severity == "warning"
+    assert "MONITORING DEGRADED" in degraded.title
+    assert "Entries remain blocked" not in degraded.description
+    legacy = m.guardian_incident_notice("OBSERVER_BAD", "warning", current_policy=False)
+    assert "Entries remain blocked" in legacy.description
+    assert legacy.title == "V40 DEDICATED ACCOUNT GUARDIAN"
