@@ -182,3 +182,46 @@ async def test_trim_escalates_when_merged_stop_cannot_be_resized(world, monkeypa
     assert "v40l42:V40_LOGICAL_TRIM_STOP_COVERAGE_NOT_RESTORABLE" in report.events
     bravo = [b for _, b in venue.posts if b.get("symbol") == "BRAVO_USDT" and b["side"] == 2]
     assert bravo == []                                     # nothing sent for it
+
+
+@pytest.mark.asyncio
+async def test_open_funding_total_mismatch_retries_without_new_exposure(world, monkeypatch):
+    venue, build, clock, conn, notices = world
+    certify_in_test_only(monkeypatch)
+    app = await _open(build, conn)
+    await add_stage2(conn, 42, "BRAVO_USDT")
+    venue.settle_funding("ALPHA_USDT", "0.0001")
+    original_page = app.accounting.probe.raw_funding_page
+    async def scoped_without_id(*args, **kwargs):
+        raw = await original_page(*args, **kwargs)
+        return dict(raw, resultList=[
+            {k: v for k, v in row.items() if k != "positionId"}
+            for row in raw["resultList"]
+        ])
+    monkeypatch.setattr(app.accounting.probe, "raw_funding_page", scoped_without_id)
+    position = next(p for p in venue.positions.values() if p.symbol == "ALPHA_USDT")
+    actual = position.funding
+    position.funding = actual + D("0.01")
+    posts = len(venue.posts)
+    stops = [dict(s) for s in venue.stops.values() if s["state"] == 1]
+    first = await app.run_cycle()
+    assert first.status == "V40_APP_OPEN_FUNDING_RECONCILIATION_PENDING", first.events
+    assert first.ordinary and first.account_identity_verified
+    assert first.entry_permit_result == "NOT_REQUESTED"
+    assert first.funding_pending["v40l41"]["symbol"] == "ALPHA_USDT"
+    assert D(first.funding_pending["v40l41"]["records_total_usdt"]) == actual
+    assert D(first.funding_pending["v40l41"]["venue_hold_fee_usdt"]) == actual + D("0.01")
+    assert "v40l41" not in first.funding_by_logical
+    assert not await _rows(conn, "SELECT * FROM public.t100_v40_funding_settlements")
+    second = await app.run_cycle()
+    assert second.status == first.status
+    assert len(venue.posts) == posts
+    assert [s for s in venue.stops.values() if s["state"] == 1] == stops
+    assert sum(kind == "funding_accounting_mismatch" for kind, _ in notices) == 1
+    position.funding = actual
+    recovered = await app.run_cycle()
+    assert recovered.status == "V40_APP_ENTRY_OPENED", recovered.events
+    assert not recovered.funding_pending
+    assert D(recovered.funding_by_logical["v40l41"]) == actual
+    assert len(await _rows(conn, "SELECT * FROM public.t100_v40_funding_settlements")) == 1
+    assert sum(kind == "funding_accounting_recovered" for kind, _ in notices) == 1
