@@ -74,7 +74,9 @@ from app.t100_v40_portfolio_emergency_observation import compare_emergency_inven
 from app.t100_v40_manual_intervention import (
     entry_plan_snapshot, entry_observation_status, unowned_inventory_observations,
 )
-from app.t100_v40_logical_accounting import validate_closed_position_record
+from app.t100_v40_logical_accounting import (
+    V40OpenFundingTotalMismatch, validate_closed_position_record,
+)
 from app.t100_v40_logical_position_executor import (
     V40LogicalOutcome,
     V40LogicalPositionExecutor,
@@ -168,6 +170,7 @@ ORDINARY = frozenset({
     "V40_APP_ENTRY_NOT_FILLED", "V40_APP_COMPLETED_CANDLE_PENDING",
     "V40_APP_LEADER_LEASE_HELD", "V40_APP_FROZEN_LOT_UNQUANTIZABLE_REJECTED",
     "V40_APP_LEGACY_RECOVERY_REQUIRED",
+    "V40_APP_OPEN_FUNDING_RECONCILIATION_PENDING",
 })
 
 
@@ -204,6 +207,7 @@ class V40AppCycleReport:
     order_contracts: str | None = None
     child_count: int | None = None
     funding_by_logical: dict[str, str] = field(default_factory=dict)
+    funding_pending: dict[str, dict[str, Any]] = field(default_factory=dict)
     trim_required_usdt: str | None = None
     account_identity_verified: bool = False
     order_post_may_have_occurred: bool = False
@@ -258,6 +262,7 @@ class V40PortfolioApplication:
         self.accounting = V40LogicalAccounting(executor=self.executor)
         self.executor.notification_events = []
         self._expiry_notified: set[int] = set()
+        self._funding_pending_notified: set[str] = set()
         self.source_pool = source_pool
         self.source = PostgresV40Stage2Source(source_pool, restricted_source_reader=True)
         self.permit_provider = permit_provider or (lambda signal_id, symbol: None)
@@ -768,8 +773,28 @@ class V40PortfolioApplication:
             # 3. Funding settlements (durable) and final accounting.
             for row in await self._logicals():
                 if row["state"] in ("OPEN", "CLOSING") and row["position_id"]:
-                    _new, total = await self.accounting.sync_funding(row)
-                    report.funding_by_logical[row["logical_id"]] = str(total)
+                    logical_id = row["logical_id"]
+                    try:
+                        _new, total = await self.accounting.sync_funding(row)
+                    except V40OpenFundingTotalMismatch as error:
+                        # Known, owned open position; complete GETs disagree on
+                        # monetary total. Retry without publishing unverified
+                        # funding or admitting new exposure. Existing position
+                        # reconciliation and protection continue every cycle.
+                        report.funding_pending[logical_id] = {
+                            "symbol": row["symbol"], **error.diagnostic,
+                        }
+                        report.events.append(f"{logical_id}:V40_OPEN_FUNDING_RECONCILIATION_PENDING")
+                        if logical_id not in self._funding_pending_notified:
+                            self._funding_pending_notified.add(logical_id)
+                            await self._notify("funding_accounting_mismatch",
+                                logical=logical_id, symbol=row["symbol"], code=str(error))
+                        continue
+                    report.funding_by_logical[logical_id] = str(total)
+                    if logical_id in self._funding_pending_notified:
+                        self._funding_pending_notified.discard(logical_id)
+                        await self._notify("funding_accounting_recovered",
+                            logical=logical_id, symbol=row["symbol"])
             for row in await self._logicals(include_closed_unaccounted=True):
                 accounting_status = await self.accounting.finalize(row)
                 report.events.append(f"{row['logical_id']}:{accounting_status}")
@@ -829,8 +854,13 @@ class V40PortfolioApplication:
 
         logicals = await self._logicals()
         report.slots_in_use = len(logicals)
-        await self._entry(report, owned={r["symbol"] for r in logicals},
-                          now_s=now_s, bar_open=bar_open)
+        if report.funding_pending:
+            # Funding economics are not settled: keep admission paused, not
+            # the position manager. Normal exit/trim logic above remains intact.
+            report.status = "V40_APP_OPEN_FUNDING_RECONCILIATION_PENDING"
+        else:
+            await self._entry(report, owned={r["symbol"] for r in logicals},
+                              now_s=now_s, bar_open=bar_open)
         if report.status == PRECHECK_READ_DEGRADED:
             return report
         # Bookend 2: the same pinned account after everything above.
