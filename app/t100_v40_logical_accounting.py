@@ -16,17 +16,20 @@ Funding (migration 049, t100_v40_funding_settlements):
 Final accounting (t100_v40_logical_accounting), once per CLOSED logical
 position: the venue's closed-position record (state 3, closeVol equal to the
 logical entry quantity) supplies close price, realised P&L and fees; funding
-is the persisted settlement sum and must equal the venue's position funding
-(holdFee). GET-only; no exchange mutation.
+is the persisted settlement sum and must reconcile with the venue's position
+funding (holdFee), including verified four-decimal truncation. GET-only; no
+exchange mutation.
 """
 from __future__ import annotations
 
 import json
 import re
-from decimal import Decimal as D
+from decimal import Decimal as D, ROUND_DOWN
 from typing import Any
 
 PAGE = 100
+FUNDING_EXACT_TOLERANCE = D("0.00000001")
+VENUE_HOLD_FEE_QUANTUM = D("0.0001")
 
 
 class V40LogicalAccountingHalted(RuntimeError):
@@ -61,6 +64,29 @@ def _money(value: Any) -> D:
     if not out.is_finite():
         raise V40LogicalAccountingHalted("V40_ACCOUNTING_NON_DECIMAL")
     return out
+
+
+def funding_total_matches(rows: list[dict[str, Any]], total: D, venue_total: D) -> bool:
+    """Compare precise settlement cashflows to the venue holdFee display.
+
+    Observed RED_USDT on 2027-01-01: -0.75086361468 vs -0.7508.
+    Accept the existing exact tolerance or the precise four-place truncation
+    toward zero, only with independently corroborated short funding formulae.
+    Never accept arbitrary proximity or opposite signs; retain full precision.
+    """
+    if abs(total - venue_total) <= FUNDING_EXACT_TOLERANCE:
+        return True
+    if not rows or venue_total != total.quantize(VENUE_HOLD_FEE_QUANTUM, rounding=ROUND_DOWN):
+        return False
+    if total * venue_total < 0:
+        return False
+    for row in rows:
+        value = _money(row.get("positionValue"))
+        rate = _money(row.get("rate"))
+        amount = _money(row.get("funding"))
+        if value < 0 or abs(value * rate - amount) > FUNDING_EXACT_TOLERANCE:
+            return False
+    return True
 
 
 def validate_closed_position_record(
@@ -204,7 +230,7 @@ class V40LogicalAccounting:
             raise V40LogicalAccountingHalted("V40_FUNDING_SCOPED_POSITION_UNVERIFIED")
         total = sum((_money(row.get("funding")) for row in rows), D(0))
         venue_total = _money(matches[0].get("holdFee"))
-        if abs(total - venue_total) > D("0.00000001"):
+        if not funding_total_matches(rows, total, venue_total):
             # Diagnostic only: the documented short cashflow is value * rate.
             # Do not silently invert signs or substitute an unverified total.
             formula_total = sum((_money(row.get("positionValue")) * _money(row.get("rate"))
@@ -399,7 +425,7 @@ class V40LogicalAccounting:
                 ):
                     raise V40LogicalAccountingHalted("V40_ACCOUNTING_LOGICAL_STATE_CHANGED")
                 _new, funding = await self._persist_funding(conn, logical, rows)
-                if abs(funding - _money(record.get("holdFee"))) > D("0.00000001"):
+                if not funding_total_matches(rows, funding, _money(record.get("holdFee"))):
                     raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
                 values = (
                     logical["logical_id"], logical["position_id"], logical["symbol"], entry,
@@ -460,7 +486,7 @@ class V40LogicalAccounting:
                 ):
                     raise V40LogicalAccountingHalted("V40_ACCOUNTING_LOGICAL_STATE_CHANGED")
                 _new, funding = await self._persist_funding(conn, logical, rows)
-                if abs(funding - _money(record.get("holdFee"))) > D("0.00000001"):
+                if not funding_total_matches(rows, funding, _money(record.get("holdFee"))):
                     raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
                 values = (
                     logical["logical_id"], logical["position_id"], logical["symbol"], entry,

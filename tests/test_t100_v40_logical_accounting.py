@@ -253,3 +253,39 @@ async def test_idless_funding_is_not_persisted_if_open_holdfee_conflicts():
     with pytest.raises(V40LogicalAccountingHalted, match="V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE"):
         await instance.sync_funding(LOGICAL)
     pool.acquire.assert_not_called()
+
+
+@pytest.mark.parametrize("cashflow,hold_fee,expected", [
+    ("-0.75086361468", "-0.7508", True),
+    ("0.75086361468", "0.7508", True),
+    ("-0.75086361468", "-0.7509", False),
+    ("-0.75086361468", "0.7508", False),
+    ("-0.75086361468", "-0.7507", False),
+    ("-0.75086361468", "-0.75081", False),
+    ("-0.75086361468", "-0.75086361468", True),
+    ("0.00006361468", "0", True),
+])
+def test_holdfee_precision_observed_in_production(cashflow, hold_fee, expected):
+    from decimal import Decimal as D
+    from app.t100_v40_logical_accounting import funding_total_matches
+    rows = [{"positionValue": "1", "rate": cashflow, "funding": cashflow}]
+    assert funding_total_matches(rows, D(cashflow), D(hold_fee)) is expected
+
+
+def test_holdfee_precision_requires_independent_funding_formula():
+    from decimal import Decimal as D
+    from app.t100_v40_logical_accounting import funding_total_matches
+    rows = [{"positionValue": "1", "rate": "0.75086361468",
+             "funding": "-0.75086361468"}]
+    assert not funding_total_matches(rows, D("-0.75086361468"), D("-0.7508"))
+
+
+@pytest.mark.asyncio
+async def test_live_red_precision_allows_scoped_open_funding_verification():
+    from unittest.mock import AsyncMock
+    row = {"positionId": 9001, "symbol": "ALPHA_USDT", "positionType": 2,
+           "holdVol": 10, "holdFee": "-0.7508"}
+    funding = dict(FUNDING, positionValue="100", rate="-0.0075086361468",
+                   funding="-0.75086361468")
+    probe = SimpleNamespace(raw_open_positions=AsyncMock(return_value=[row]))
+    await accounting(probe)._verify_scoped_open_funding_total(LOGICAL, [funding])
