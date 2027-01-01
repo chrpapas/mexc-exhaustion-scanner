@@ -140,3 +140,116 @@ async def test_observe_exact_recorded_close_deals(scenario):
     executor._execute.assert_not_awaited()
     if scenario == "valid":
         assert result["order_count"] == result["deal_count"] == 1
+
+
+# MEXC's documented funding response is scoped by the signed position_id
+# request and does not necessarily repeat positionId in each row.
+FUNDING = {
+    "id": 123, "symbol": "ALPHA_USDT", "positionType": 2,
+    "positionValue": "5000", "funding": "0.5",
+    "rate": "0.0001", "settleTime": 1798819200000,
+}
+
+
+def funding_page(rows, *, count=None, total_pages=None):
+    n = len(rows) if count is None else count
+    return {
+        "pageSize": 100, "currentPage": 1,
+        "totalCount": n, "totalPage": (n + 99) // 100 if total_pages is None else total_pages,
+        "resultList": rows,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_position_id", [False, True])
+async def test_position_scoped_funding_rows_without_repeated_position_id(include_position_id):
+    from unittest.mock import AsyncMock
+    row = FUNDING | ({"positionId": 9001} if include_position_id else {})
+    probe = SimpleNamespace(raw_funding_page=AsyncMock(return_value=funding_page([row])))
+    assert await accounting(probe).collect_funding("9001", "ALPHA_USDT") == [row]
+    assert probe.raw_funding_page.await_count == 2
+    for call in probe.raw_funding_page.await_args_list:
+        assert call.args == ("9001",)
+        assert call.kwargs == {"page": 1, "size": 100}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"positionId": 9002}, {"positionId": None}, {"symbol": "BRAVO_USDT"},
+    {"positionType": 1}, {"positionType": None}, {"id": 0}, {"settleTime": 0},
+])
+async def test_scoped_funding_still_rejects_foreign_or_invalid_rows(change):
+    from unittest.mock import AsyncMock
+    probe = SimpleNamespace(raw_funding_page=AsyncMock(
+        return_value=funding_page([FUNDING | change])))
+    with pytest.raises(V40LogicalAccountingHalted,
+                       match="V40_FUNDING_HISTORY_INCOMPLETE_OR_FOREIGN"):
+        await accounting(probe).collect_funding("9001", "ALPHA_USDT")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows,count", [([FUNDING], 2), ([FUNDING, FUNDING], 2)])
+async def test_scoped_funding_rejects_missing_or_duplicate_rows(rows, count):
+    from unittest.mock import AsyncMock
+    probe = SimpleNamespace(raw_funding_page=AsyncMock(
+        return_value=funding_page(rows, count=count)))
+    with pytest.raises(V40LogicalAccountingHalted,
+                       match="V40_FUNDING_HISTORY_INCOMPLETE_OR_FOREIGN"):
+        await accounting(probe).collect_funding("9001", "ALPHA_USDT")
+
+
+@pytest.mark.asyncio
+async def test_scoped_funding_rejects_drift_between_two_passes():
+    from unittest.mock import AsyncMock
+    probe = SimpleNamespace(raw_funding_page=AsyncMock(side_effect=[
+        funding_page([FUNDING]), funding_page([FUNDING | {"funding": "0.6"}])]))
+    with pytest.raises(V40LogicalAccountingHalted,
+                       match="V40_FUNDING_HISTORY_DRIFT_BETWEEN_PASSES"):
+        await accounting(probe).collect_funding("9001", "ALPHA_USDT")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("total_pages", [0, 1])
+async def test_empty_funding_page_documented_variants(total_pages):
+    from unittest.mock import AsyncMock
+    probe = SimpleNamespace(raw_funding_page=AsyncMock(
+        return_value=funding_page([], total_pages=total_pages)))
+    assert await accounting(probe).collect_funding("9001", "ALPHA_USDT") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change,expected", [
+    ({}, None),
+    ({"holdFee": "0.4"}, "V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE"),
+    ({"positionId": 9002}, "V40_FUNDING_SCOPED_POSITION_UNVERIFIED"),
+    ({"symbol": "BRAVO_USDT"}, "V40_FUNDING_SCOPED_POSITION_UNVERIFIED"),
+    ({"positionType": 1}, "V40_FUNDING_SCOPED_POSITION_UNVERIFIED"),
+    ({"holdVol": 0}, "V40_FUNDING_SCOPED_POSITION_UNVERIFIED"),
+])
+async def test_idless_funding_requires_exact_open_position_and_matching_holdfee(change, expected):
+    from unittest.mock import AsyncMock
+    row = {"positionId": 9001, "symbol": "ALPHA_USDT", "positionType": 2,
+           "holdVol": 10, "holdFee": "0.5"} | change
+    probe = SimpleNamespace(raw_open_positions=AsyncMock(return_value=[row]))
+    if expected is None:
+        await accounting(probe)._verify_scoped_open_funding_total(LOGICAL, [FUNDING])
+    else:
+        with pytest.raises(V40LogicalAccountingHalted, match=expected):
+            await accounting(probe)._verify_scoped_open_funding_total(LOGICAL, [FUNDING])
+    probe.raw_open_positions.assert_awaited_once_with("ALPHA_USDT")
+
+
+@pytest.mark.asyncio
+async def test_idless_funding_is_not_persisted_if_open_holdfee_conflicts():
+    from unittest.mock import AsyncMock, MagicMock
+    row = {"positionId": 9001, "symbol": "ALPHA_USDT", "positionType": 2,
+           "holdVol": 10, "holdFee": "0.4"}
+    probe = SimpleNamespace(
+        raw_funding_page=AsyncMock(return_value=funding_page([FUNDING])),
+        raw_open_positions=AsyncMock(return_value=[row]),
+    )
+    pool = MagicMock()
+    instance = V40LogicalAccounting(executor=SimpleNamespace(probe=probe, pool=pool))
+    with pytest.raises(V40LogicalAccountingHalted, match="V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE"):
+        await instance.sync_funding(LOGICAL)
+    pool.acquire.assert_not_called()
