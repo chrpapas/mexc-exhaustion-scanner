@@ -514,6 +514,13 @@ def _generic_notice(kind: str, payload: Mapping[str, Any]) -> OpsNotice:
         severity, title, detail = RED, "Trading system halted", (
             f"Halt code: {_text(payload.get('code') or payload.get('status')) or _UNAVAILABLE}. "
             "Trading decisions stopped; existing native stops remain untouched.")
+    elif kind == "funding_accounting_mismatch":
+        severity, title, detail = YELLOW, "Funding reconciliation pending", (
+            "Open-position funding totals disagree. Existing position management continues; "
+            "new entries remain paused until funding is reconciled. No unverified funding was recorded.")
+    elif kind == "funding_accounting_recovered":
+        severity, title, detail = BLUE, "Funding reconciliation recovered", (
+            "Open-position funding totals now agree. Normal entry checks may resume.")
     elif kind == "review":
         severity, title, detail = RED, "Operator review required", (
             "A REVIEW state needs operator verification. No automatic action.")
@@ -545,7 +552,7 @@ def _generic_notice(kind: str, payload: Mapping[str, Any]) -> OpsNotice:
         _add(fields, "Held contracts", payload.get("hold_contracts"))
         _add(fields, "Fill price (USDT)", payload.get("fill_price"))
         _add(fields, "Live stops observed", payload.get("observed_stop_count"))
-    if kind in ("halt", "review"):
+    if kind in ("halt", "review", "funding_accounting_mismatch"):
         _add(fields, "Code", payload.get("code", payload.get("status")))
     return OpsNotice(
         key=f"v40-app-{text_kind.lower()}"[:120].replace("_", "-"),
