@@ -33,6 +33,26 @@ class V40LogicalAccountingHalted(RuntimeError):
     """Fixed nonsecret status codes only."""
 
 
+class V40OpenFundingTotalMismatch(V40LogicalAccountingHalted):
+    """Exact open position is verified, but two funding totals disagree.
+
+    Do not persist a purported complete snapshot. The application may keep
+    protecting the already owned position and retry the read-only accounting.
+    This is distinct from a foreign position, incomplete page or ledger conflict.
+    """
+
+    def __init__(self, *, records_total: D, venue_total: D,
+                 formula_total: D, row_count: int) -> None:
+        super().__init__("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
+        self.diagnostic = {
+            "record_count": row_count,
+            "records_total_usdt": str(records_total),
+            "venue_hold_fee_usdt": str(venue_total),
+            "difference_usdt": str(records_total - venue_total),
+            "short_value_times_rate_usdt": str(formula_total),
+        }
+
+
 def _money(value: Any) -> D:
     try:
         out = D(str(value))
@@ -183,8 +203,16 @@ class V40LogicalAccounting:
         ):
             raise V40LogicalAccountingHalted("V40_FUNDING_SCOPED_POSITION_UNVERIFIED")
         total = sum((_money(row.get("funding")) for row in rows), D(0))
-        if abs(total - _money(matches[0].get("holdFee"))) > D("0.00000001"):
-            raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
+        venue_total = _money(matches[0].get("holdFee"))
+        if abs(total - venue_total) > D("0.00000001"):
+            # Diagnostic only: the documented short cashflow is value * rate.
+            # Do not silently invert signs or substitute an unverified total.
+            formula_total = sum((_money(row.get("positionValue")) * _money(row.get("rate"))
+                                 for row in rows), D(0))
+            raise V40OpenFundingTotalMismatch(
+                records_total=total, venue_total=venue_total,
+                formula_total=formula_total, row_count=len(rows),
+            )
 
     async def sync_funding(self, logical: dict[str, Any]) -> tuple[int, D]:
         """Persist a complete verified funding snapshot atomically."""
