@@ -5,6 +5,10 @@ Funding (migration 049, t100_v40_funding_settlements):
 * completeness: every page of /position/funding_records is read with strict
   metadata (pageSize, currentPage, totalPage, totalCount), rows must be unique
   and belong to the position/symbol, and two complete passes must be equal;
+* MEXC's position-scoped funding endpoint may omit positionId in each row.
+  Only that documented absence is accepted; explicit conflicting IDs are
+  rejected, symbol/short side must match, and open-position holdFee is
+  independently reconciled before those rows are persisted;
 * exactly once: INSERT ... ON CONFLICT DO NOTHING, then every venue row must
   match its persisted row exactly (a conflicting identity halts);
 * restart: a re-run inserts nothing new and verifies the same identities.
@@ -81,7 +85,8 @@ class V40LogicalAccounting:
                 any(type(v) is not int for v in meta)
                 or raw["pageSize"] != PAGE or raw["currentPage"] != page
                 or raw["totalCount"] < 0 or raw["totalPage"] < 0
-                or raw["totalPage"] != (raw["totalCount"] + PAGE - 1) // PAGE
+                or (raw["totalPage"] not in (0, 1) if raw["totalCount"] == 0
+                    else raw["totalPage"] != (raw["totalCount"] + PAGE - 1) // PAGE)
                 or (total_pages is not None and
                     (raw["totalPage"], raw["totalCount"]) != (total_pages, total_count))
                 or len(raw["resultList"]) > PAGE
@@ -96,9 +101,13 @@ class V40LogicalAccounting:
         if (
             len(rows) != total_count or len(set(ids)) != len(ids)
             or any(not i.isdigit() or int(i) <= 0 for i in ids)
-            or any(str(r.get("positionId")) != position_id or r.get("symbol") != symbol
-                   or type(r.get("settleTime")) is not int or r["settleTime"] <= 0
-                   for r in rows)
+            or any(
+                ("positionId" in r and str(r["positionId"]) != position_id)
+                or r.get("symbol") != symbol
+                or type(r.get("positionType")) is not int or r["positionType"] != 2
+                or type(r.get("settleTime")) is not int or r["settleTime"] <= 0
+                for r in rows
+            )
         ):
             raise V40LogicalAccountingHalted("V40_FUNDING_HISTORY_INCOMPLETE_OR_FOREIGN")
         return rows
@@ -151,9 +160,37 @@ class V40LogicalAccounting:
             raise V40LogicalAccountingHalted("V40_FUNDING_PERSISTED_NOT_ON_VENUE")
         return inserted, sum((r["amount_usdt"] for r in stored.values()), D(0))
 
+    async def _verify_scoped_open_funding_total(
+        self, logical: dict[str, Any], rows: list[dict[str, Any]],
+    ) -> None:
+        """For ID-less rows, corroborate the scoped result against venue holdFee.
+
+        The signed funding GET is already filtered by the exact position_id.
+        Do not invent a row ID, accept a foreign ID, or assume missing fees
+        are zero. A concurrent settlement/close must be observed again.
+        """
+        positions = await self.probe.raw_open_positions(logical["symbol"])
+        matches = [
+            p for p in positions
+            if str(p.get("positionId")) == logical["position_id"]
+        ]
+        if (
+            len(matches) != 1
+            or matches[0].get("symbol") != logical["symbol"]
+            or type(matches[0].get("positionType")) is not int
+            or matches[0]["positionType"] != 2
+            or _money(matches[0].get("holdVol")) <= 0
+        ):
+            raise V40LogicalAccountingHalted("V40_FUNDING_SCOPED_POSITION_UNVERIFIED")
+        total = sum((_money(row.get("funding")) for row in rows), D(0))
+        if abs(total - _money(matches[0].get("holdFee"))) > D("0.00000001"):
+            raise V40LogicalAccountingHalted("V40_FUNDING_TOTAL_DIFFERS_FROM_VENUE")
+
     async def sync_funding(self, logical: dict[str, Any]) -> tuple[int, D]:
         """Persist a complete verified funding snapshot atomically."""
         rows = await self.collect_funding(logical["position_id"], logical["symbol"])
+        if any("positionId" not in row for row in rows):
+            await self._verify_scoped_open_funding_total(logical, rows)
         async with self.executor.pool.acquire() as conn:
             async with conn.transaction():
                 await self.executor._verified(conn)
