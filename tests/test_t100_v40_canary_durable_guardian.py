@@ -1014,3 +1014,64 @@ def test_current_health_confirmation_resets_on_any_unhealthy_observation_and_tim
     assert c.observe(raw, healthy=True, now=53) == CURRENT_FLAT
     c.reset()
     assert c.observe(raw, healthy=True, now=54) == RECHECK
+
+
+@pytest.mark.parametrize("failures", [1, 2, 3])
+def test_current_scope_inventory_instability_warns_then_escalates_and_recovers(monkeypatch, failures):
+    from dataclasses import replace
+    from app import t100_v40_guardian_recovery_015 as r15
+    from app.t100_v40_guardian_current_health import CURRENT_FLAT, RECHECK
+
+    db = FakeConnection()
+    logs = []
+    notifier = FakeNotifier(HOOK)
+    good = replace(flat(), account_uid_bound=True, ledger_provenance_verified=True)
+    unstable = m.V40CanaryGuardianHeartbeat(
+        "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT")
+    readings = iter([good, good] + [unstable] * failures + [good, good])
+
+    async def select15(_connection, *, env, observe, pause):
+        return r15.RECOVERY_SCOPE_015, "EXISTING_RECOVERY_015_SCOPE_STICKY"
+
+    async def connect(_dsn, _ca):
+        return db
+
+    async def observe(_env):
+        return next(readings)
+
+    async def pause(_seconds):
+        pass
+
+    monkeypatch.setattr(r15, "select_fifteenth_reviewed_scope", select15)
+    result = asyncio.run(m.run(
+        env(T100_V40_GUARDIAN_AUDITED_ROLLOVER="true",
+            T100_V40_GUARDIAN_RECOVERY_015_OPERATOR_APPROVED="true"),
+        connect=connect, observe=observe, pause=pause, max_cycles=failures+4,
+        emit=logs.append, notifier_factory=lambda *_a, **_kw: notifier,
+    ))
+    reports = [json.loads(line) for line in logs[1:]]
+    assert [r["current_health_verified"] for r in reports] == (
+        [False, True] + [False] * failures + [False, True])
+    assert [r["status"] for r in reports[-2:]] == [RECHECK, CURRENT_FLAT]
+    assert all(not r["live_authorization"] and not r["entry_allowed"] for r in reports)
+    assert result.critical_latched is (failures >= 3)
+    assert result.mexc_posts == result.trading_database_writes == 0
+    assert sum(item[3] == "critical" for item in notifier.sent) == int(failures >= 3)
+    assert notifier.sent[-1][3] == "success"
+    assert "verification succeeded" in notifier.sent[-1][2]
+
+
+def test_current_scope_notification_truthful_and_legacy_unchanged():
+    from app.t100_live_guardian_incident_outbox import PendingGuardianIncident
+    from app.t100_v40_guardian_current_health import CURRENT_STATES, RECHECK
+
+    for code in CURRENT_STATES:
+        pending = PendingGuardianIncident(1, code, "warning", 0)
+        notice = m._incident_notice(pending, current_policy=True)
+        assert notice.severity == ("info" if code == RECHECK else "success")
+        assert "Entries remain blocked" not in notice.description
+        legacy = m._incident_notice(pending, current_policy=False)
+        assert legacy.severity == "warning"
+        assert "Entries remain blocked" in legacy.description
+    critical = PendingGuardianIncident(2, "OBSERVER_V40_CANARY_NONFLAT_UNKNOWN_OWNER", "critical", 0)
+    assert m._incident_notice(critical, current_policy=True).severity == "critical"

@@ -33,7 +33,7 @@ from app.t100_live_guardian_durable_worker import (
     default_alert_connection,verify_alert_writer_role,
 )
 from app.t100_live_guardian_incident_outbox import (
-    GuardianIncidentHalted,GuardianIncidentOutbox,
+    GuardianIncidentHalted,GuardianIncidentOutbox,PendingGuardianIncident,
 )
 from app.t100_live_ops_notifier import OpsNotice,T100LiveOpsNotifier
 from app.t100_v40_canary_account_guardian import (
@@ -557,6 +557,40 @@ def _status_for_outbox(heartbeat:V40CanaryGuardianHeartbeat)->str:
     return "OBSERVER_V40_CANARY_SIGNED_GET_OR_ACCOUNT_INVALID"
 
 
+def _incident_notice(pending: PendingGuardianIncident, *, current_policy: bool) -> OpsNotice:
+    """Format the recorded transition, not a claim about future order permission.
+
+    The durable event is ACKed only after Discord acknowledges delivery.
+    Legacy scopes retain their exact historical messages and severity.
+    """
+    code = pending.code
+    severity = pending.severity
+    if current_policy and code in CURRENT_STATES and code != RECHECK and severity != "critical":
+        severity = "success"
+        description = (code + " — account and inventory verification succeeded "
+                       "after two fresh healthy observations. No persistent latch "
+                       "is enforced; normal signal-specific trader checks still apply.")
+    elif current_policy and code == RECHECK and severity != "critical":
+        severity = "info"
+        description = (code + " — first healthy observation recorded; "
+                       "awaiting a second independent observation. This is a recovery progress update.")
+    elif current_policy and severity == "critical":
+        description = (code + " — account or inventory verification failed. "
+                       "Fresh verified observations are required before new entries. "
+                       "The failure is not by itself proof of a position or account fault.")
+    elif current_policy:
+        description = (code + " — temporary account verification issue. "
+                       "New entries remain paused until fresh healthy observations.")
+    else:
+        description = (code + (" — durable critical account incident. "
+                               "Block entries and inspect MEXC manually."
+                               if severity == "critical" else
+                               " — durable account guard warning. "
+                               "Entries remain blocked until fresh healthy observations."))
+    return OpsNotice(key="v40-canary-"+code, title="V40 DEDICATED ACCOUNT GUARDIAN",
+                     description=description, severity=severity)
+
+
 async def run(
     env:Mapping[str,str],
     *,
@@ -790,6 +824,7 @@ async def run(
         uncommitted_nonhealthy=None
         current_policy = reviewed and reviewed_scope == RECOVERY_SCOPE_015
         confirmation = CurrentHealthConfirmation()
+        unstable_streak = 0
         if current_policy:
             # Supersede any pre-restart ready marker before new observations.
             await outbox.observe(status=RECHECK, alert=False)
@@ -849,7 +884,16 @@ async def run(
                 # and block entries, but do not permanently latch the guardian.
                 # Every deliberate safety/identity/inventory/ledger failure and
                 # every unclassified failure remains a sticky critical incident.
-                critical_failure = (not healthy) and not transient_exchange
+                # A changing snapshot is not proof of unknown ownership or
+                # broken protection. Keep the same nonhealthy status and
+                # fresh-evidence entry gate, but in current-health mode warn
+                # for the first two consecutive unstable observations.
+                # Persistent instability escalates; other faults are unchanged.
+                unstable = (current_policy and not healthy and observer_detail ==
+                            "V40_GUARDIAN_LOGICAL_INVENTORY_UNSTABLE_HALT")
+                unstable_streak = unstable_streak + 1 if unstable else 0
+                critical_failure = ((not healthy) and not transient_exchange
+                                    and not (unstable and unstable_streak < 3))
                 raw_code = code
                 if current_policy:
                     code = confirmation.observe(raw_code, healthy=healthy, now=time.monotonic())
@@ -865,22 +909,8 @@ async def run(
                     await outbox.mark_attempt(pending.seq)
                     try:
                         sent=await asyncio.wait_for(
-                            notifier.send(OpsNotice(
-                                key="v40-canary-"+pending.code,
-                                title="V40 DEDICATED ACCOUNT GUARDIAN",
-                                description=(
-                                    pending.code+
-                                    ((" — critical account incident. "
-                                      "Entries blocked until current account and inventory are verified."
-                                      if current_policy else
-                                      " — durable critical account incident. "
-                                      "Block entries and inspect MEXC manually.")
-                                     if pending.severity=="critical" else
-                                     " — durable account guard warning. "
-                                     "Entries remain blocked until fresh healthy observations.")
-                                ),
-                                severity=pending.severity,
-                            ),force=True),
+                            notifier.send(_incident_notice(pending, current_policy=current_policy),
+                                          force=True),
                             timeout=8,
                         )
                     except Exception:
