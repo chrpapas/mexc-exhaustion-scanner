@@ -6,6 +6,14 @@
   "account_uid_sha256": "<64-lowercase-hex-account-uid-pin>",
   "issued_at": "<unix-seconds-integer>",
   "expires_at": "<unix-seconds-integer-at-most-issued-plus-86400>",
+  "owner_risk_acceptance": {
+    "accepted_by": "ACCOUNT_OWNER",
+    "accepted_at": "<unix-seconds-integer-inside-the-window-not-in-the-future>",
+    "accepted_unverified_fields": [
+      "<optional-subset-of-the-six-waivable-field-names>"
+    ],
+    "statement": "ACCOUNT_OWNER_ACCEPTS_UNVERIFIED_SUPERVISED_TRIAL_RISK"
+  },
   "evidence": {
     "full_strategy_108_trade_parity_verified": "<independent-reviewer-attestation-required>",
     "genuine_stage2_ordering_and_candidate_selection_verified": "<independent-reviewer-attestation-required>",

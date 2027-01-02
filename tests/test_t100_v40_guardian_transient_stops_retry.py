@@ -73,10 +73,32 @@ async def test_second_stops_5xx_is_critical_and_not_retried_third_time(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure,expected_delay",[
+    ((400,{"success":False,"code":510,"msg":"hidden"}),3.0),
+    ((400,{"success":False,"code":501,"msg":"hidden"}),1.0),
+    ({"success":False,"code":510,"data":None,"msg":"hidden"},3.0),
+    ({"success":False,"code":501,"data":None,"msg":"hidden"},1.0),
+])
+async def test_stops_known_rate_limit_and_server_codes_retry(
+    monkeypatch,failure,expected_delay,
+):
+    reader,client=new_client([failure,200],retry_stops=True)
+    pauses=[]
+    async def pause(d):pauses.append(d)
+    monkeypatch.setattr(m.asyncio,"sleep",pause)
+    assert await reader._private_get(_STOPS)==[]
+    assert len(client.calls)==2 and pauses==[expected_delay]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad",[
     401,403,404,
+    (400,{"success":False,"code":602,"msg":"hidden"}),
+    (400,{"success":False,"code":701,"msg":"hidden"}),
+    (400,{"success":False,"code":9999,"msg":"hidden"}),
+    (400,{"success":False,"code":0,"msg":"hidden"}),
     {"success":False,"code":602,"data":None},
-    {"success":False,"code":510,"data":None},
+    {"success":False,"code":9999,"data":None},
     {"success":True,"code":0,"data":"BAD_SCHEMA"},
 ])
 async def test_stops_auth_api_and_schema_rejection_do_not_retry(monkeypatch,bad):

@@ -53,6 +53,11 @@ def transport(**changes):
     (429,"POSITION_MODE_HTTP_429"),
     (500,"POSITION_MODE_HTTP_5XX"),
     (503,"POSITION_MODE_HTTP_5XX"),
+    (408,"POSITION_MODE_HTTP_REQUEST_TIMEOUT"),
+    (400,"POSITION_MODE_HTTP_400"),
+    (404,"POSITION_MODE_HTTP_404"),
+    (409,"POSITION_MODE_HTTP_409"),
+    (422,"POSITION_MODE_HTTP_422"),
     (418,"POSITION_MODE_HTTP_OTHER"),
 ])
 @pytest.mark.asyncio
@@ -79,6 +84,29 @@ async def test_api_failure_codes_are_bounded_and_redacted(code,expected):
         await tr._private_get(ENDPOINT)
     assert "SECRET" not in str(exc.value)
     assert classify_mode_api_rejection({"code":code})==expected
+
+
+@pytest.mark.parametrize("status,code,expected", [
+    (400,510,"POSITION_MODE_API_RATE_LIMIT"),
+    (400,501,"POSITION_MODE_API_SERVER"),
+    (400,602,"POSITION_MODE_API_AUTH"),
+    (400,701,"POSITION_MODE_API_PERMISSION"),
+    (400,9999,"POSITION_MODE_API_REJECTION"),
+    (400,0,"POSITION_MODE_HTTP_400"),
+])
+@pytest.mark.asyncio
+async def test_non_2xx_body_is_classified_without_leaking_text(
+    status, code, expected,
+):
+    tr, client = transport(
+        status=status,
+        payload={"success":False,"code":code,"msg":"SECRET BODY"},
+    )
+    assert client.calls == 0
+    with pytest.raises(GuardianOnceHalted, match="^"+expected+"$") as exc:
+        await tr._private_get(ENDPOINT)
+    assert "SECRET" not in str(exc.value)
+    assert client.calls == 1
 
 
 @pytest.mark.asyncio

@@ -148,6 +148,15 @@ def _decimal(value: Any) -> D:
     return result
 
 
+def _position_identity(value: Any) -> str | None:
+    if type(value) not in (int, str):
+        return None
+    identity = str(value)
+    if not identity.isascii() or not identity.isdecimal() or identity.startswith("0"):
+        return None
+    return identity
+
+
 def _child_fill(child: dict[str, Any], orders: dict[str, Any]) -> D:
     state = child.get("state")
     if state == "UNKNOWN":
@@ -183,6 +192,19 @@ def assess_logical_guardian(
 ) -> V40CanaryGuardianHeartbeat:
     """Pure conservation/protection assessment over one stable witness window."""
     try:
+        # Fail closed on incomplete/unbound observations. Never use this
+        # assessment to authorize recovery, order submission or adoption.
+        if snapshot.readonly_repeatable_read is not True:
+            return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+        logical_ids = {r["logical_id"] for r in snapshot.positions}
+        if (
+            len(logical_ids) != len(snapshot.positions)
+            or any(r["logical_id"] not in logical_ids for rows in (
+                snapshot.children, snapshot.native_fills,
+                snapshot.accounting, snapshot.funding,
+            ) for r in rows)
+        ):
+            return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
         children_by: dict[str, list[dict[str, Any]]] = {}
         native_by: dict[str, list[dict[str, Any]]] = {}
         for child in snapshot.children:
@@ -190,16 +212,41 @@ def assess_logical_guardian(
         for fill in snapshot.native_fills:
             native_by.setdefault(fill["logical_id"], []).append(fill)
         accounting = {row["logical_id"]: row for row in snapshot.accounting}
-        funding_count: dict[str, int] = {}
+        if len(accounting) != len(snapshot.accounting):
+            return _halt("V40_GUARDIAN_LOGICAL_ACCOUNTING_HALT")
+        funding_by: dict[str, list[dict[str, Any]]] = {}
         for row in snapshot.funding:
-            funding_count[row["logical_id"]] = funding_count.get(row["logical_id"], 0) + 1
+            funding_by.setdefault(row["logical_id"], []).append(row)
+        # One exchange position ID must never be attributed to two logical
+        # rows, even if one of the rows is already CLOSED.
+        ledger_position_ids: set[str] = set()
+        for row in snapshot.positions:
+            if row.get("position_id") is not None:
+                pid = _position_identity(row["position_id"])
+                if pid is None or pid in ledger_position_ids:
+                    return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+                ledger_position_ids.add(pid)
         venue_by_symbol: dict[str, dict[str, Any]] = {}
+        venue_position_ids: set[str] = set()
         for position in positions:
             symbol = position.get("symbol")
-            if symbol in venue_by_symbol or position.get("positionType") != 2:
+            position_id = str(position.get("positionId", ""))
+            if (
+                symbol in venue_by_symbol
+                or position_id in venue_position_ids
+                or not position_id.isascii() or not position_id.isdecimal()
+                or int(position_id) <= 0
+                or position.get("positionType") != 2
+                or position.get("openType") != 2
+                or position.get("state") != 1
+                or _decimal(position.get("holdVol")) <= 0
+            ):
                 return _halt("V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT")
             venue_by_symbol[symbol] = position
+            venue_position_ids.add(position_id)
         active_rows = [r for r in snapshot.positions if r["state"] != "CLOSED"]
+        if len(active_rows) > 4:
+            return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
         active_symbols = {r["symbol"] for r in active_rows}
         if len(active_symbols) != len(active_rows):
             return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
@@ -212,7 +259,14 @@ def assess_logical_guardian(
                 for r in active_rows if r["symbol"] not in venue_by_symbol
             ) or any(symbol not in active_symbols for symbol in venue_by_symbol):
                 return _halt("V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT")
-        live_symbols = {s.get("symbol") for s in stops if s.get("state") == 1}
+        live_stops = [s for s in stops if s.get("state") == 1]
+        live_symbols = {s.get("symbol") for s in live_stops}
+        stop_ids = [str(s.get("id", "")) for s in live_stops]
+        if len(set(stop_ids)) != len(stop_ids) or any(
+            not sid.isascii() or not sid.isdecimal() or int(sid) <= 0
+            for sid in stop_ids
+        ):
+            return _halt("V40_GUARDIAN_LOGICAL_AGGREGATE_PROTECTION_HALT")
         if any(symbol not in venue_by_symbol for symbol in live_symbols):
             return _halt("V40_GUARDIAN_LOGICAL_ORPHAN_STOP_HALT")
         delayed_without_stops = False
@@ -226,27 +280,74 @@ def assess_logical_guardian(
             expected_hold = entry - exits - native
             if expected_hold < 0:
                 return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+            if row["state"] == "CLOSED":
+                # Historical rows are checked against their own immutable
+                # venue ID, not the symbol of a later, separately owned trade.
+                # Keep full quantity, order and final-accounting requirements.
+                pid = _position_identity(row.get("position_id"))
+                native_rows = native_by.get(logical, [])
+                funding_rows = funding_by.get(logical, [])
+                if (
+                    expected_hold != 0
+                    or any(
+                        c["state"] != "RECONCILED"
+                        or c.get("purpose") not in ("ENTRY", "EXIT")
+                        or c.get("filled_contracts") is None
+                        for c in children
+                    )
+                    or any(_decimal(f["filled_contracts"]) < 0 for f in native_rows)
+                    or (pid is not None and pid in venue_position_ids)
+                ):
+                    return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+                if pid is not None and any(
+                    _position_identity(stop.get("positionId")) == pid
+                    for stop in live_stops
+                ):
+                    return _halt("V40_GUARDIAN_LOGICAL_ORPHAN_STOP_HALT")
+                if entry > 0:
+                    if pid is None:
+                        return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+                    if any(
+                        _position_identity(f.get("position_id")) != pid
+                        or f.get("symbol") != symbol
+                        for f in native_rows
+                    ):
+                        return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+                    final = accounting.get(logical)
+                    if (
+                        final is None
+                        or _position_identity(final.get("position_id")) != pid
+                        or final.get("symbol") != symbol
+                        or final["entry_contracts"] != entry
+                        or final["closed_contracts"] != entry
+                        or final["funding_records"] != len(funding_rows)
+                        or any(
+                            _position_identity(f.get("position_id")) != pid
+                            or f.get("symbol") != symbol
+                            for f in funding_rows
+                        )
+                    ):
+                        return _halt("V40_GUARDIAN_LOGICAL_ACCOUNTING_HALT")
+                elif pid is not None or native_rows or funding_rows or logical in accounting:
+                    return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+                continue
             position = venue_by_symbol.get(symbol)
             venue_hold = _decimal(position["holdVol"]) if position is not None else D(0)
             if venue_hold != expected_hold:
                 return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
-            own_stops = [s for s in stops if s.get("symbol") == symbol and s.get("state") == 1]
-            if row["state"] == "CLOSED":
-                if position is not None or own_stops or any(c["state"] != "RECONCILED" for c in children):
-                    return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
-                if entry > 0:
-                    final = accounting.get(logical)
-                    if (
-                        final is None
-                        or final["entry_contracts"] != entry
-                        or final["funding_records"] != funding_count.get(logical, 0)
-                    ):
-                        return _halt("V40_GUARDIAN_LOGICAL_ACCOUNTING_HALT")
-                continue
+            own_stops = [s for s in live_stops if s.get("symbol") == symbol]
             if position is None:
                 if row["state"] == "ENTERING" and expected_hold == 0 and not own_stops:
                     continue
                 return _halt("V40_GUARDIAN_LOGICAL_CONSERVATION_HALT")
+            # An ENTERING row may not yet have a venue ID persisted.
+            # Once OPEN/CLOSING, symbol and quantity alone are not ownership.
+            stored_id = row.get("position_id")
+            if (
+                (row["state"] in ("OPEN", "CLOSING") or stored_id is not None)
+                and str(stored_id) != str(position.get("positionId"))
+            ):
+                return _halt("V40_GUARDIAN_LOGICAL_UNOWNED_EXPOSURE_HALT")
             if row["state"] in ("ENTERING", "OPEN"):
                 protection = assess_protection(
                     position=position, stops=stops, symbol=symbol,

@@ -357,6 +357,44 @@ class ReadOnlyMexcProbe:
             raise VenueReadHalted("HISTORY_POSITIONS_PAGINATION_CONTRADICTION")
         return raw
 
+    async def raw_history_orders_page(self, *, page: int, size: int) -> Any:
+        """Signed GET of one historical-order page; never a POST.
+
+        A metadata-bearing page can support a complete census. A bare array is
+        only positive order evidence and cannot prove that no other order
+        occurred, which is required before clearing an order-origin unknown.
+        """
+        if (
+            type(page) is not int or page < 1
+            or type(size) is not int or not 1 <= size <= 100
+        ):
+            raise VenueReadHalted("INVALID_HISTORY_ORDER_PAGE_ARGUMENTS")
+        return await self._client._private_get(
+            "/api/v1/private/order/list/history_orders",
+            {"page_num": page, "page_size": size},
+        )
+
+    async def raw_scoped_history_orders_page(
+        self, *, symbol: str, start_ms: int, end_ms: int, page: int, size: int,
+    ) -> Any:
+        """Explicit market, time and all-state scope for manual reconciliation.
+
+        The response is intentionally not promoted to complete history here.
+        """
+        if (
+            type(symbol) is not str or re.fullmatch(r"[A-Z0-9]+_USDT", symbol) is None
+            or type(start_ms) is not int or type(end_ms) is not int
+            or not 0 < start_ms <= end_ms
+            or type(page) is not int or page < 1
+            or type(size) is not int or not 1 <= size <= 100
+        ):
+            raise VenueReadHalted("INVALID_HISTORY_ORDER_PAGE_ARGUMENTS")
+        return await self._client._private_get(
+            "/api/v1/private/order/list/history_orders",
+            {"symbol": symbol, "states": "1,2,3,4,5", "start_time": start_ms,
+             "end_time": end_ms, "page_num": page, "page_size": size},
+        )
+
     async def raw_order_by_external_oid(
         self, symbol: str, external_oid: str,
     ) -> dict[str, Any] | None:

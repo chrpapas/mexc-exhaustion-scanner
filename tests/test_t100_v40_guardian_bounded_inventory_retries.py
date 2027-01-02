@@ -75,10 +75,32 @@ async def test_after_exactly_two_retries_fail_closed_with_original_safe_code(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure,delays",[
+    ((400,{"success":False,"code":510,"msg":"hidden"}),[3.0,6.0]),
+    ((400,{"success":False,"code":501,"msg":"hidden"}),[1.0,2.0]),
+    ({"success":False,"code":510,"data":None},[3.0,6.0]),
+    ({"success":False,"code":501,"data":None},[1.0,2.0]),
+])
+async def test_known_rate_limit_and_server_codes_use_bounded_retries(
+    monkeypatch,failure,delays,
+):
+    reader,fake=transport([failure,failure,200])
+    pauses=[]
+    async def pause(t):pauses.append(t)
+    monkeypatch.setattr(m.asyncio,"sleep",pause)
+    assert await reader._private_get(PATHS[1])==[]
+    assert len(fake.calls)==3 and pauses==delays
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad",[
     401,403,404,
+    (400,{"success":False,"code":602,"msg":"hidden"}),
+    (400,{"success":False,"code":701,"msg":"hidden"}),
+    (400,{"success":False,"code":9999,"msg":"hidden"}),
+    (400,{"success":False,"code":0,"msg":"hidden"}),
     {"success":False,"code":602,"data":None},
-    {"success":False,"code":510,"data":None},
+    {"success":False,"code":9999,"data":None},
 ])
 async def test_never_retry_authorization_and_api_rejection(monkeypatch,bad):
     reader,fake=transport([bad,200])

@@ -26,6 +26,12 @@ class FakeSequence:
         event=self.events.pop(0)
         if isinstance(event,Exception):
             raise event
+        if isinstance(event,tuple):
+            status,payload=event
+            return httpx.Response(
+                status,request=httpx.Request("GET","https://api.mexc.com"+path),
+                json=payload,
+            )
         if isinstance(event,int):
             return httpx.Response(
                 event,request=httpx.Request("GET","https://api.mexc.com"+path),
@@ -82,10 +88,31 @@ async def test_one_opt_in_retry_requires_second_fresh_signed_get(monkeypatch,fai
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure,expected_delay",[
+    ((400,{"success":False,"code":510,"msg":"hidden"}),3.0),
+    ((400,{"success":False,"code":501,"msg":"hidden"}),1.0),
+    ({"success":False,"code":510,"data":None,"msg":"hidden"},3.0),
+    ({"success":False,"code":501,"data":None,"msg":"hidden"},1.0),
+])
+async def test_known_rate_limit_and_server_codes_are_retried(
+    monkeypatch,failure,expected_delay,
+):
+    t,c=client([failure,200],retry=True)
+    pauses=[]
+    async def sleep(d):pauses.append(d)
+    monkeypatch.setattr(m.asyncio,"sleep",sleep)
+    assert await t._private_get(_POS)==[]
+    assert len(c.calls)==2 and pauses==[expected_delay]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure",[
-    401,403,418,
-    {"success":False,"code":510,"data":None,"msg":"hidden"},
+    401,403,418,(400,{"success":False,"code":602,"msg":"hidden"}),
+    (400,{"success":False,"code":701,"msg":"hidden"}),
+    (400,{"success":False,"code":9999,"msg":"hidden"}),
+    (400,{"success":False,"code":0,"msg":"hidden"}),
     {"success":False,"code":602,"data":None},
+    {"success":False,"code":9999,"data":None},
     {"success":True,"code":0,"data":"BAD_FORMAT"},
 ])
 async def test_permission_api_and_schema_failures_never_get_retried(monkeypatch,failure):

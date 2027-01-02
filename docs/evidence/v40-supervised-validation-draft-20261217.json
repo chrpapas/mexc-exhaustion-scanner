@@ -1,0 +1,33 @@
+{
+  "schema": "t100-v40-four-slot-supervised-validation-evidence/v1",
+  "code_revision": "69e13a5c5b217402f5d4119e80567b250450d6fd",
+  "account_scope_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "account_uid_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "issued_at": 0,
+  "expires_at": 1,
+  "owner_risk_acceptance": {
+    "accepted_by": "ACCOUNT_OWNER",
+    "accepted_at": 0,
+    "accepted_unverified_fields": [],
+    "statement": "ACCOUNT_OWNER_ACCEPTS_UNVERIFIED_SUPERVISED_TRIAL_RISK"
+  },
+  "evidence": {
+    "full_strategy_108_trade_parity_verified": false,
+    "genuine_stage2_ordering_and_candidate_selection_verified": false,
+    "exact_native_market_stop_lifecycle_verified": false,
+    "independent_current_cross_margin_tiers_verified": false,
+    "live_liquidation_survival_through_sl75_verified": false,
+    "per_position_trailing_and_delayed_exit_verified": false,
+    "stop_amendment_terminal_reconciliation_verified": false,
+    "four_slot_positive_close_and_funding_reconciliation_verified": false,
+    "emergency_exit_and_orphan_position_recovery_verified": false,
+    "independent_live_release_review_verified": false,
+    "operator_authorized_exact_full_portfolio_trial": true,
+    "modeled_sl75_stress_collateral_surplus_usdt": "0.01",
+    "native_attached_market_stop_request_contract_reviewed": false,
+    "supervised_first_full_portfolio_validation": true,
+    "approved_signal_ids": [],
+    "max_open_positions": 1,
+    "max_portfolio_gross_after_entry_usdt": "0.01"
+  }
+}

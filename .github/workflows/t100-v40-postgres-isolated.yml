@@ -25,6 +25,14 @@ on:
       - 'tests/test_t100_live_shared_postgres_integration.py'
       - 'tests/test_t100_v40_paper_runtime_postgres.py'
       - 'app/t100_v40_portfolio_application.py'
+      - 'app/t100_v40_manual_fill_reconciliation.py'
+      - 'app/t100_v40_manual_lifecycle.py'
+      - 'app/t100_v40_manual_reconciliation.py'
+      - 'tests/test_t100_v40_manual_lifecycle_postgres.py'
+      - 'tests/test_t100_v40_manual_evidence_postgres.py'
+      - 'tests/test_t100_v40_manual_cycle.py'
+      - 'app/t100_v40_entry_leverage_policy.py'
+      - 'app/t100_v40_portfolio_emergency_recovery.py'
       - 'app/t100_v40_production_permit_provider.py'
       - 'app/t100_v40_production_runtime_preflight.py'
       - 'app/t100_v40_legacy_recovery_guard.py'
@@ -51,6 +59,9 @@ on:
       - 'migrations/*.sql'
       - 'deploy/v40_schema_expected_catalog.json'
       - 'tests/test_t100_v40_application*.py'
+      - 'tests/test_t100_v40_entry_leverage_policy.py'
+      - 'tests/test_t100_v40_portfolio_emergency_recovery.py'
+      - 'tests/test_t100_v40_emergency_recovery_permit.py'
       - 'tests/test_t100_v40_production_*.py'
       - 'tests/test_t100_v40_logical_guardian.py'
       - 'tests/test_t100_v40_logical_accounting.py'
@@ -83,7 +94,7 @@ permissions:
 jobs:
   real-postgres-ephemeral-no-orders:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     services:
       postgres:
         image: postgres:16
@@ -123,12 +134,18 @@ jobs:
         run: python -m pytest -q tests/test_t100_v40_paper_runtime_postgres.py
       - name: Install the application package for the integrated V40 application tests
         run: python -m pip install .
+      - name: Verify manual evidence append-only staging and rollback
+        run: python -m pytest -q tests/test_t100_v40_manual_evidence_postgres.py
       - name: Verify the integrated V40 application, logical positions and full schema
         run: >-
           python -m pytest -q
           tests/test_t100_v40_application_postgres_harness.py
+          tests/test_t100_v40_manual_lifecycle_postgres.py
+          tests/test_t100_v40_manual_cycle.py
           tests/test_t100_v40_logical_position_execution.py
           tests/test_t100_v40_portfolio_application.py
+          tests/test_t100_v40_portfolio_emergency_recovery.py
+          tests/test_t100_v40_emergency_recovery_permit.py
           tests/test_t100_v40_application_defects.py
           tests/test_t100_v40_application_accounting_quota.py
           tests/test_t100_v40_position_events.py
@@ -154,4 +171,5 @@ jobs:
           tests/test_t100_v40_canary_durable_guardian.py
           tests/test_t100_v40_guardian_recovery_011.py
           tests/test_t100_v40_guardian_recovery_012.py
+          tests/test_t100_v40_guardian_recovery_013.py
           tests/test_t100_v40_guardian_connection_limits_postgres.py

@@ -22,6 +22,8 @@ SEVERITY_COLORS = {
     "success": 0x57F287,
     "warning": 0xFEE75C,
     "critical": 0xED4245,
+    # Portfolio notices use the existing error severity for terminal halts.
+    "error": 0xED4245,
 }
 
 

@@ -57,6 +57,21 @@ class OpsNotifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await notifier.send(notice, force=True))
         self.assertEqual(len(fake.calls), 2)
 
+    async def test_portfolio_error_severity_reaches_notification_sender(self):
+        fake = FakeTraderNotifier()
+        notifier = T100LiveOpsNotifier(None, sender=fake)
+        notice = OpsNotice(
+            key="v40-app-halt",
+            title="V40 portfolio: halt",
+            description="status=V40_APP_UNEXPECTED_HALT",
+            severity="error",
+        )
+        self.assertTrue(await notifier.send(notice))
+        self.assertEqual(fake.calls, [
+            (notice.title, notice.description, [], 0xED4245),
+        ])
+        await notifier.close()
+
     async def test_invalid_notice_rejected(self):
         notifier = T100LiveOpsNotifier(None, sender=FakeTraderNotifier())
         with self.assertRaises(ValueError):

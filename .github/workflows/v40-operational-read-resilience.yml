@@ -1,0 +1,39 @@
+name: V40 operational read resilience (offline)
+on:
+  pull_request:
+    paths:
+      - "app/mexc_trade.py"
+      - "app/t100_v40_portfolio_application.py"
+      - "tests/test_t100_v40_operational_resilience.py"
+      - "tests/test_mexc_trade_get_retry.py"
+      - ".github/workflows/v40-operational-read-resilience.yml"
+  push:
+    branches:
+      - "fix/v40-operational-resilience-*"
+permissions:
+  contents: read
+jobs:
+  read-resilience-no-orders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      T100_EXECUTION_MODE: paper
+      TRADING_MODE: paper
+      EXECUTION_ENABLED: 'false'
+      T100_LIVE_KILL_SWITCH: 'true'
+      T100_LIVE_ORDER_API_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev]"
+      - name: Compile touched modules
+        run: python -m compileall -q app/mexc_trade.py app/t100_v40_portfolio_application.py
+      - name: Mock-only transport and recovery tests
+        run: |
+          python -m pytest -q \
+            tests/test_mexc_trade.py \
+            tests/test_mexc_trade_get_retry.py \
+            tests/test_t100_v40_account_uid_binding.py \
+            tests/test_t100_v40_operational_resilience.py

@@ -716,6 +716,8 @@ class V40OneShotCoordinator:
         # Absolutely no PG writes, API GETs, lease renewal or POST before
         # independently issued permit and full historical strategy gate.
         require_certified_transport_permit(permit)
+        if getattr(permit, "strategy_sizing_only", False):
+            raise V40CoordinatorHalted("V40_STRATEGY_SIZING_INTEGRATED_EXECUTOR_REQUIRED")
         # The supervised-first-signal permit is NOT an autonomous feed
         # selector. It may only handle exactly its own operator-approved
         # genuine Stage2 identity and first-position flat-only mode.
